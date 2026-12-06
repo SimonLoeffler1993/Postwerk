@@ -383,3 +383,71 @@ describe('ActiveSync mit Postwerk-Datenbank', () => {
     }
   });
 });
+
+describe('ActiveSync über die HTTP-API', () => {
+  it('Postfach anlegen, Ordner, Liste, Lesen, Flags, Senden, Entwurf, Löschen', async () => {
+    const { buildApp } = await import('../src/app.js');
+    const { openDb } = await import('../src/db/index.js');
+    const mock = await new MockEasServer().start();
+    const { app } = await buildApp(openDb(':memory:'), { logger: false });
+    try {
+      mock.deliver('1', { subject: 'Willkommen', body: 'Hallo aus Exchange', attachment: { name: 'a.txt', content: 'AAA' } });
+      const setup = await app.inject({ method: 'POST', url: '/api/setup', payload: { username: 'admin', password: 'geheim123' } });
+      const cookie = String(setup.headers['set-cookie']).split(';')[0];
+      const csrf = JSON.parse(setup.body).csrfToken;
+      const req = async (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, payload?: unknown) => {
+        const res = await app.inject({ method, url, payload: payload as never, headers: { cookie, ...(method !== 'GET' ? { 'x-csrf-token': csrf } : {}) } });
+        return { status: res.statusCode, body: res.body ? JSON.parse(res.body) : null };
+      };
+      const input = (password: string) => ({
+        protocol: 'eas',
+        name: 'Exchange',
+        email: 'anna@example.org',
+        config: { serverUrl: mock.url, username: 'anna', authType: 'basic' },
+        password,
+      });
+
+      const bad = await req('POST', '/api/accounts', input('falsch'));
+      expect(bad.status).toBe(502);
+      const created = await req('POST', '/api/accounts', input('geheim'));
+      expect(created.status).toBe(200);
+      const id = created.body.id;
+      expect(created.body.config.deviceId).toMatch(/^PW[0-9A-F]{20}$/);
+      expect(created.body.config.password).toBeUndefined();
+
+      const boxes = await req('GET', `/api/accounts/${id}/mailboxes`);
+      expect(boxes.body.map((b: { role: string | null }) => b.role)).toContain('inbox');
+      const list = await req('GET', `/api/accounts/${id}/messages?mailbox=1&offset=0&limit=50`);
+      expect(list.body.items[0]).toMatchObject({ subject: 'Willkommen', hasAttachments: true });
+      const msgId = list.body.items[0].id;
+      // Fähigkeiten nach dem ersten Abgleich: EAS 16.1 → Entwürfe möglich
+      const accs = await req('GET', '/api/accounts');
+      expect(accs.body[0]).toMatchObject({ protocol: 'eas', capabilities: { drafts: true } });
+
+      const msg = await req('GET', `/api/accounts/${id}/messages/${encodeURIComponent(msgId)}`);
+      expect(msg.body.text).toContain('Hallo aus Exchange');
+      const att = await app.inject({ method: 'GET', url: `/api/accounts/${id}/messages/${encodeURIComponent(msgId)}/attachments/${msg.body.attachments[0].id}`, headers: { cookie } });
+      expect(att.body).toBe('AAA');
+
+      expect((await req('POST', `/api/accounts/${id}/messages/flags`, { ids: [msgId], seen: true })).status).toBe(200);
+      expect(mock.inFolder('1')[0].read).toBe(true);
+
+      const send = await req('POST', `/api/accounts/${id}/send`, { to: [{ address: 'bernd@example.org' }], subject: 'Über die API', html: '<p>Hi</p>', replyToMessageId: msgId });
+      expect(send.status).toBe(200);
+      expect(mock.sent.at(-1)?.cmd).toBe('SmartReply');
+
+      const draft = await req('POST', `/api/accounts/${id}/drafts`, { to: [], subject: 'Entwurf', html: '<p>…</p>' });
+      expect(draft.status).toBe(200);
+      expect(mock.inFolder('2').map((m) => m.subject)).toEqual(['Entwurf']);
+
+      expect((await req('POST', `/api/accounts/${id}/messages/delete`, { ids: [msgId] })).status).toBe(200);
+      expect(mock.inFolder('3')).toHaveLength(1);
+
+      // Konto löschen räumt den Cache auf
+      expect((await req('DELETE', `/api/accounts/${id}`)).status).toBe(200);
+    } finally {
+      await app.close();
+      await mock.stop();
+    }
+  });
+});
