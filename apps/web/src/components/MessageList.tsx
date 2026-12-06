@@ -17,7 +17,7 @@ import type { MessageSummaryDTO } from '@postwerk/shared';
 import { useMailboxes, useMessages, useFlagMutation } from '../api/hooks';
 import { useMailActions, useMailRoute } from '../lib/mail';
 import { displayName, formatListDate, groupMessages, mailboxLabel } from '../lib/format';
-import { useUi } from '../store/ui';
+import { toast, useUi } from '../store/ui';
 import { Avatar, Spinner, useMenu } from './primitives';
 import { DRAG_TYPE, folderMenuItems } from './NavPane';
 
@@ -168,6 +168,10 @@ export function MessageList() {
   };
 
   const onDragStart = (e: React.DragEvent, m: MessageSummaryDTO) => {
+    if (!actions.canWrite) {
+      e.preventDefault();
+      return;
+    }
     const ids = selected.has(m.id) ? [...selected] : [m.id];
     e.dataTransfer.setData(DRAG_TYPE, JSON.stringify({ accountId, mailboxId, ids }));
     e.dataTransfer.setData('text/plain', `${ids.length} E-Mail(s)`);
@@ -176,6 +180,10 @@ export function MessageList() {
 
   const onQuick = (action: 'delete' | 'seen' | 'flag', m: MessageSummaryDTO) => {
     if (!accountId) return;
+    if (action === 'seen' ? !actions.canSeen : !actions.canWrite) {
+      toast(t('share.readOnly'), { kind: 'error' });
+      return;
+    }
     if (action === 'seen') flag.mutate({ accountId, ids: [m.id], seen: !m.seen, mailboxId });
     if (action === 'flag') flag.mutate({ accountId, ids: [m.id], flagged: !m.flagged, mailboxId });
     if (action === 'delete') actions.remove(false, [m.id]);
@@ -197,14 +205,18 @@ export function MessageList() {
             'sep',
           ] as const)
         : []),
-      { label: t('ribbon.markRead'), icon: <MailOpen size={16} />, onClick: () => actions.setSeen(true) },
-      { label: t('ribbon.markUnread'), icon: <Mail size={16} />, onClick: () => actions.setSeen(false) },
-      { label: m.flagged ? t('ribbon.unflag') : t('ribbon.flag'), icon: <Flag size={16} />, onClick: actions.toggleFlag },
-      'sep',
-      { header: t('ribbon.moveTo') },
-      ...folderMenuItems(mailboxes ?? [], (id) => actions.moveTo(id), mailboxId),
-      'sep',
-      { label: t('ribbon.delete'), icon: <Trash2 size={16} />, danger: true, onClick: () => actions.remove() },
+      { label: t('ribbon.markRead'), icon: <MailOpen size={16} />, onClick: () => actions.setSeen(true), disabled: !actions.canSeen },
+      { label: t('ribbon.markUnread'), icon: <Mail size={16} />, onClick: () => actions.setSeen(false), disabled: !actions.canSeen },
+      { label: m.flagged ? t('ribbon.unflag') : t('ribbon.flag'), icon: <Flag size={16} />, onClick: actions.toggleFlag, disabled: !actions.canWrite },
+      ...(actions.canWrite
+        ? ([
+            'sep',
+            { header: t('ribbon.moveTo') },
+            ...folderMenuItems(mailboxes ?? [], (id) => actions.moveTo(id), mailboxId, actions.account),
+            'sep',
+            { label: t('ribbon.delete'), icon: <Trash2 size={16} />, danger: true, onClick: () => actions.remove() },
+          ] as const)
+        : []),
     ]);
   };
 

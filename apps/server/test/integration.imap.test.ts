@@ -235,3 +235,117 @@ describe.skipIf(!enabled)('HTTP-API Ende-zu-Ende (GreenMail)', () => {
     expect(anon.statusCode).toBe(401);
   });
 });
+
+describe.skipIf(!enabled)('Team-Postfächer Ende-zu-Ende (GreenMail)', () => {
+  let app: FastifyInstance;
+  const email = `team${Date.now()}@example.org`;
+  type Session = { cookie: string; csrf: string; id: string };
+  let admin: Session, bernd: Session;
+  let accountId = '';
+  let groupId = '';
+
+  const call = async (s: Session, method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, payload?: unknown) => {
+    const res = await app.inject({
+      method,
+      url,
+      payload: payload as never,
+      headers: { cookie: s.cookie, ...(method !== 'GET' ? { 'x-csrf-token': s.csrf } : {}) },
+    });
+    return { status: res.statusCode, body: res.body ? JSON.parse(res.body) : null };
+  };
+  const login = async (url: string, payload: unknown): Promise<Session> => {
+    const res = await app.inject({ method: 'POST', url, payload: payload as never });
+    expect(res.statusCode).toBe(200);
+    const body = JSON.parse(res.body);
+    return { cookie: String(res.headers['set-cookie']).split(';')[0], csrf: body.csrfToken, id: body.user.id };
+  };
+
+  beforeAll(async () => {
+    app = (await buildApp(openDb(':memory:'), { logger: false })).app;
+    admin = await login('/api/setup', { username: 'admin', password: 'geheim123' });
+    expect((await call(admin, 'POST', '/api/users', { username: 'bernd', password: 'geheim123' })).status).toBe(200);
+    bernd = await login('/api/auth/login', { username: 'bernd', password: 'geheim123' });
+    const acc = await call(admin, 'POST', '/api/accounts', {
+      protocol: 'imap',
+      name: 'Info',
+      email,
+      config: { ...config, username: email },
+      password: 'secret',
+    });
+    expect(acc.status).toBe(200);
+    accountId = acc.body.id;
+    // eine Mail zum Lesen
+    await call(admin, 'POST', `/api/accounts/${accountId}/send`, { to: [{ address: email }], subject: 'Für das Team', html: '<p>Hallo Team</p>' });
+  });
+  afterAll(async () => {
+    await app?.close();
+  });
+
+  it('ohne Freigabe kein Zugriff', async () => {
+    expect((await call(bernd, 'GET', '/api/accounts')).body).toEqual([]);
+    expect((await call(bernd, 'GET', `/api/accounts/${accountId}/mailboxes`)).status).toBe(404);
+  });
+
+  it('nur Admins verwalten Gruppen', async () => {
+    expect((await call(bernd, 'POST', '/api/admin/groups', { name: 'X' })).status).toBe(403);
+    const g = await call(admin, 'POST', '/api/admin/groups', { name: 'Support', memberIds: [bernd.id] });
+    expect(g.status).toBe(200);
+    groupId = g.body.id;
+    expect((await call(bernd, 'GET', '/api/groups')).body).toEqual([{ id: groupId, name: 'Support', memberCount: 1 }]);
+  });
+
+  it('Lesezugriff: lesen und Gelesen-Status ja, löschen/senden/kennzeichnen nein', async () => {
+    // Bernd ist online → bekommt Echtzeit-Events
+    const ws = await app.injectWS('/api/ws', { headers: { cookie: bernd.cookie } });
+    const events: { type: string }[] = [];
+    ws.on('message', (raw: Buffer) => events.push(JSON.parse(raw.toString())));
+
+    const share = await call(admin, 'PUT', `/api/accounts/${accountId}/shares`, { shares: [{ groupId, permission: 'read' }] });
+    expect(share.body).toEqual([{ groupId, groupName: 'Support', permission: 'read' }]);
+    await waitFor(async () => events.some((e) => e.type === 'accounts.changed'));
+
+    const list = (await call(bernd, 'GET', '/api/accounts')).body;
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ id: accountId, access: 'read', owner: { id: admin.id } });
+    expect(list[0].shares).toBeUndefined();
+    expect(JSON.stringify(list)).not.toContain('secret');
+
+    const msgs = await waitFor(async () => {
+      const r = await call(bernd, 'GET', `/api/accounts/${accountId}/messages?mailbox=INBOX`);
+      return r.body.items?.length ? r.body.items : null;
+    });
+    const id = msgs[0].id;
+    expect((await call(bernd, 'GET', `/api/accounts/${accountId}/messages/${id}`)).body.subject).toBe('Für das Team');
+    expect((await call(bernd, 'POST', `/api/accounts/${accountId}/messages/flags`, { ids: [id], seen: true })).status).toBe(200);
+    expect((await call(bernd, 'POST', `/api/accounts/${accountId}/messages/flags`, { ids: [id], flagged: true })).status).toBe(403);
+    expect((await call(bernd, 'POST', `/api/accounts/${accountId}/messages/delete`, { ids: [id] })).status).toBe(403);
+    expect((await call(bernd, 'POST', `/api/accounts/${accountId}/send`, { to: [{ address: email }], subject: 'x' })).status).toBe(403);
+    expect((await call(bernd, 'POST', `/api/accounts/${accountId}/mailboxes`, { name: 'Neu' })).status).toBe(403);
+    // verwalten darf nur der Besitzer
+    expect((await call(bernd, 'PUT', `/api/accounts/${accountId}/shares`, { shares: [] })).status).toBe(403);
+    expect((await call(bernd, 'DELETE', `/api/accounts/${accountId}`)).status).toBe(403);
+
+    // neue Mail im Team-Postfach → Echtzeit-Event auch für Bernd
+    events.length = 0;
+    await call(admin, 'POST', `/api/accounts/${accountId}/send`, { to: [{ address: email }], subject: 'Live für alle', html: '<p>!</p>' });
+    await waitFor(async () => events.some((e) => e.type === 'message.new' || e.type === 'mailbox.changed'), 20_000);
+    ws.terminate();
+  });
+
+  it('Vollzugriff: senden und löschen erlaubt', async () => {
+    await call(admin, 'PUT', `/api/accounts/${accountId}/shares`, { shares: [{ groupId, permission: 'full' }] });
+    const send = await call(bernd, 'POST', `/api/accounts/${accountId}/send`, { to: [{ address: email }], subject: 'Von Bernd', html: '<p>Hi</p>' });
+    expect(send.status).toBe(200);
+    const msg = await waitFor(async () => {
+      const r = await call(bernd, 'GET', `/api/accounts/${accountId}/messages?mailbox=INBOX`);
+      return r.body.items?.find((m: { subject: string }) => m.subject === 'Von Bernd');
+    });
+    expect((await call(bernd, 'POST', `/api/accounts/${accountId}/messages/delete`, { ids: [msg.id] })).status).toBe(200);
+  });
+
+  it('Mitglied entfernen entzieht den Zugriff sofort', async () => {
+    expect((await call(admin, 'PUT', `/api/admin/groups/${groupId}/members`, { memberIds: [] })).status).toBe(200);
+    expect((await call(bernd, 'GET', '/api/accounts')).body).toEqual([]);
+    expect((await call(bernd, 'GET', `/api/accounts/${accountId}/mailboxes`)).status).toBe(404);
+  });
+});

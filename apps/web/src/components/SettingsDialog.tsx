@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, Info, Mail, Palette, Plus, Shield, Users, Download, ChevronRight, Trash2 } from 'lucide-react';
-import type { UserDTO } from '@postwerk/shared';
+import { Bell, Info, Mail, Palette, Plus, Shield, Users, Download, ChevronRight, Trash2, UsersRound, Pencil } from 'lucide-react';
+import type { GroupDTO, Protocol, UserDTO } from '@postwerk/shared';
 import { api } from '../api/client';
 import { useAccounts, useMe, usePrefsMutation, useSetupStatus } from '../api/hooks';
 import { confirmDialog, promptDialog, toast, useUi } from '../store/ui';
@@ -13,7 +13,9 @@ import { Dialog, Spinner } from './primitives';
 import { AccountEditor } from './AccountEditor';
 import { getInstallPrompt, isStandalone } from '../lib/install';
 
-type Section = 'accounts' | 'appearance' | 'notifications' | 'security' | 'users' | 'about';
+type Section = 'accounts' | 'appearance' | 'notifications' | 'security' | 'users' | 'groups' | 'about';
+
+export const PROTOCOL_LABEL: Record<Protocol, string> = { imap: 'IMAP/SMTP', jmap: 'JMAP', eas: 'ActiveSync' };
 
 export function SettingsDialog() {
   const { t } = useTranslation();
@@ -30,6 +32,7 @@ export function SettingsDialog() {
     { key: 'notifications', icon: <Bell size={18} />, label: t('settings.notifications') },
     { key: 'security', icon: <Shield size={18} />, label: t('settings.security') },
     { key: 'users', icon: <Users size={18} />, label: t('settings.users'), admin: true },
+    { key: 'groups', icon: <UsersRound size={18} />, label: t('groups.title'), admin: true },
     { key: 'about', icon: <Info size={18} />, label: t('settings.about') },
   ];
 
@@ -51,6 +54,7 @@ export function SettingsDialog() {
           {section === 'notifications' && <NotificationsSection />}
           {section === 'security' && <SecuritySection />}
           {section === 'users' && me?.user.isAdmin && <UsersSection selfId={me.user.id} />}
+          {section === 'groups' && me?.user.isAdmin && <GroupsSection />}
           {section === 'about' && <AboutSection />}
         </div>
       </div>
@@ -77,7 +81,14 @@ function AccountsSection({ sub, go }: { sub: string | null; go: (s: string) => v
             <div className="grow">
               <div className="title">{a.name}</div>
               <div className="sub">
-                {a.email} · {a.protocol === 'jmap' ? 'JMAP' : 'IMAP/SMTP'}
+                {a.email} · {PROTOCOL_LABEL[a.protocol]}
+                {a.access !== 'owner' && (
+                  <>
+                    {' · '}
+                    {t('share.sharedBy', { name: a.owner?.displayName })} ({t(a.access === 'full' ? 'share.full' : 'share.read')})
+                  </>
+                )}
+                {a.access === 'owner' && !!a.shares?.length && <> · {t('share.sharedWith', { count: a.shares.length })}</>}
               </div>
             </div>
             <ChevronRight size={18} className="muted" />
@@ -451,6 +462,107 @@ function UsersSection({ selfId }: { selfId: string }) {
   );
 }
 
+function GroupsSection() {
+  const { t } = useTranslation();
+  const qc = useQueryClient();
+  const groups = useQuery({ queryKey: ['admin-groups'], queryFn: () => api.get<GroupDTO[]>('/api/admin/groups') });
+  const users = useQuery({ queryKey: ['users'], queryFn: () => api.get<UserDTO[]>('/api/users') });
+  const [editing, setEditing] = useState<string | null>(null);
+
+  const run = async (fn: () => Promise<unknown>) => {
+    try {
+      await fn();
+      await qc.invalidateQueries({ queryKey: ['admin-groups'] });
+      void qc.invalidateQueries({ queryKey: ['groups'] });
+    } catch (e) {
+      toast((e as Error).message, { kind: 'error' });
+    }
+  };
+
+  const create = async () => {
+    const name = await promptDialog({ title: t('groups.add'), input: { label: t('groups.name') } });
+    if (name?.trim()) void run(() => api.post('/api/admin/groups', { name: name.trim() }));
+  };
+
+  const userName = (id: string) => {
+    const u = users.data?.find((x) => x.id === id);
+    return u ? u.displayName || u.username : '?';
+  };
+
+  return (
+    <>
+      <h3>{t('groups.title')}</h3>
+      <p className="muted" style={{ marginTop: 0 }}>
+        {t('groups.desc')}
+      </p>
+      {groups.isLoading && <Spinner />}
+      <div className="card-list">
+        {groups.data?.map((g) => (
+          <div key={g.id} className="card" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <UsersRound size={18} className="muted" />
+              <div className="grow">
+                <div className="title">{g.name}</div>
+                <div className="sub">
+                  {g.memberIds.length ? g.memberIds.map(userName).join(', ') : t('groups.noMembers')}
+                </div>
+              </div>
+              <button className="btn small" onClick={() => setEditing(editing === g.id ? null : g.id)}>
+                {t('groups.members')}
+              </button>
+              <button
+                className="icon-btn"
+                title={t('common.rename')}
+                onClick={async () => {
+                  const name = await promptDialog({ title: t('common.rename'), input: { label: t('groups.name'), value: g.name } });
+                  if (name?.trim() && name.trim() !== g.name) void run(() => api.patch(`/api/admin/groups/${g.id}`, { name: name.trim() }));
+                }}
+              >
+                <Pencil size={16} />
+              </button>
+              <button
+                className="icon-btn"
+                title={t('common.delete')}
+                onClick={async () => {
+                  const ok = await confirmDialog({
+                    title: t('common.delete'),
+                    message: t('groups.confirmDelete', { name: g.name }),
+                    danger: true,
+                    confirmLabel: t('common.delete'),
+                  });
+                  if (ok) void run(() => api.del(`/api/admin/groups/${g.id}`));
+                }}
+              >
+                <Trash2 size={16} />
+              </button>
+            </div>
+            {editing === g.id && (
+              <div className="member-grid">
+                {users.data?.map((u) => (
+                  <label key={u.id} className="checkbox">
+                    <input
+                      type="checkbox"
+                      checked={g.memberIds.includes(u.id)}
+                      onChange={(e) => {
+                        const next = e.target.checked ? [...g.memberIds, u.id] : g.memberIds.filter((x) => x !== u.id);
+                        void run(() => api.put(`/api/admin/groups/${g.id}/members`, { memberIds: next }));
+                      }}
+                    />
+                    {u.displayName || u.username} <span className="muted">({u.username})</span>
+                  </label>
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+      <button className="btn primary" style={{ marginTop: 12 }} onClick={() => void create()}>
+        <Plus size={16} /> {t('groups.add')}
+      </button>
+    </>
+  );
+}
+
 function AboutSection() {
   const { t } = useTranslation();
   const setup = useSetupStatus();
@@ -469,6 +581,7 @@ function AboutSection() {
       <ul className="muted">
         <li>IMAP4rev1/rev2 · IDLE · SMTP Submission</li>
         <li>JMAP Core (RFC 8620) · JMAP Mail (RFC 8621) · EventSource Push</li>
+        <li>Exchange ActiveSync 14.1 / 16.x (MS-ASCMD, WBXML)</li>
         <li>Web Push (VAPID) · Progressive Web App</li>
       </ul>
     </>

@@ -1,4 +1,5 @@
 import type { FastifyBaseLogger } from 'fastify';
+import type { AccountAccess } from '@postwerk/shared';
 import type { AccountService } from '../services/accounts.js';
 import { ImapSmtpProvider } from './imap.js';
 import { JmapProvider } from './jmap/provider.js';
@@ -14,15 +15,31 @@ interface Entry {
 interface Watcher {
   stop: () => void;
   provider: MailProvider;
-  userId: string;
+  /** Benutzer, die an Ereignissen dieses Postfachs interessiert sind (online oder Push) */
+  users: Set<string>;
 }
 
 const IDLE_CLOSE_MS = 10 * 60_000;
 
-export function createProvider(account: AccountRecord, secrets: AccountSecrets, log: FastifyBaseLogger): MailProvider {
-  return account.protocol === 'jmap'
-    ? new JmapProvider(account, secrets, log)
-    : new ImapSmtpProvider(account, secrets, log);
+export interface CreateProviderOptions {
+  /** Verbindungstest: keinen Zustand dauerhaft speichern */
+  ephemeral?: boolean;
+}
+
+export function createProvider(
+  account: AccountRecord,
+  secrets: AccountSecrets,
+  log: FastifyBaseLogger,
+  _opts: CreateProviderOptions = {},
+): MailProvider {
+  switch (account.protocol) {
+    case 'jmap':
+      return new JmapProvider(account, secrets, log);
+    case 'eas':
+      throw new Error('ActiveSync wird noch nicht unterstützt');
+    default:
+      return new ImapSmtpProvider(account, secrets, log);
+  }
 }
 
 /**
@@ -43,9 +60,12 @@ export class MailManager {
     this.sweepTimer.unref();
   }
 
-  /** Provider für ein Postfach des Benutzers (prüft Besitz) */
-  get(userId: string, accountId: string): MailProvider {
-    const record = this.accounts.getRecord(userId, accountId);
+  /**
+   * Provider für ein Postfach, auf das der Benutzer Zugriff hat (prüft das Recht).
+   * Die Verbindung wird pro Postfach geteilt – auch bei Team-Postfächern.
+   */
+  get(userId: string, accountId: string, need: AccountAccess = 'read'): MailProvider {
+    const record = this.accounts.getRecord(userId, accountId, need);
     let entry = this.entries.get(accountId);
     if (!entry) {
       entry = { provider: createProvider(record, this.accounts.getSecrets(accountId), this.log), lastUsed: Date.now() };
@@ -63,17 +83,39 @@ export class MailManager {
     const w = this.watchers.get(accountId);
     if (w) {
       this.stopWatcher(accountId);
-      this.ensureWatchers(w.userId);
+      for (const userId of w.users) this.ensureWatchers(userId);
     }
   }
 
+  /** Benutzer ist online bzw. hat Push: Watcher für alle erreichbaren Postfächer sicherstellen */
   ensureWatchers(userId: string) {
-    for (const account of this.accounts.listRecords(userId)) {
-      if (this.watchers.has(account.id)) continue;
+    this.syncUser(userId, true);
+  }
+
+  /**
+   * Watcher-Zuordnung eines Benutzers abgleichen (z.B. nach geänderten Freigaben).
+   * interested=false: Benutzer aus allen Watchern austragen.
+   */
+  syncUser(userId: string, interested: boolean) {
+    const reachable = interested ? this.accounts.listRecords(userId) : [];
+    const ids = new Set(reachable.map((a) => a.id));
+    // nicht mehr erreichbare Postfächer: austragen, leere Watcher stoppen
+    for (const [id, w] of this.watchers) {
+      if (w.users.has(userId) && !ids.has(id)) {
+        w.users.delete(userId);
+        if (!w.users.size) this.stopWatcher(id);
+      }
+    }
+    for (const account of reachable) {
+      const existing = this.watchers.get(account.id);
+      if (existing) {
+        existing.users.add(userId);
+        continue;
+      }
       try {
         const provider = createProvider(account, this.accounts.getSecrets(account.id), this.log);
         const stop = provider.watch((ev) => this.onEvent(account, ev));
-        this.watchers.set(account.id, { stop, provider, userId });
+        this.watchers.set(account.id, { stop, provider, users: new Set([userId]) });
       } catch (err) {
         this.log.warn({ err, account: account.id }, 'Watcher konnte nicht gestartet werden');
       }
@@ -92,8 +134,9 @@ export class MailManager {
     void w.provider.close().catch(() => undefined);
   }
 
+  /** Benutzer offline (und ohne Push): aus allen Watchern austragen */
   stopWatchers(userId: string) {
-    for (const [id, w] of this.watchers) if (w.userId === userId) this.stopWatcher(id);
+    this.syncUser(userId, false);
   }
 
   private sweep() {

@@ -733,6 +733,21 @@ a {
   color: var(--text-3);
   padding: 10px 8px 4px;
 }
+.nav-subtitle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-3);
+  padding: 8px 8px 2px 30px;
+}
+.f-lock {
+  display: inline-flex;
+  color: var(--text-3);
+  margin-left: 4px;
+  flex: none;
+}
 .nav-account {
   margin-bottom: 4px;
 }
@@ -1613,7 +1628,7 @@ a {
 }
 .proto-choice {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 10px;
   margin-bottom: 14px;
 }
@@ -1635,6 +1650,20 @@ a {
 }
 .proto-choice button small {
   color: var(--text-3);
+}
+@media (max-width: 760px) {
+  .proto-choice {
+    grid-template-columns: 1fr;
+  }
+}
+/* Mitglieder einer Gruppe (Einstellungen → Gruppen) */
+.member-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 6px 16px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
 }
 .kbd {
   font-family: var(--font-mono);

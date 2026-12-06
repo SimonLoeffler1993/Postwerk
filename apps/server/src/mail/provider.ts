@@ -1,4 +1,4 @@
-import type { AddressDTO, MailboxDTO, MessageListDTO, MessageSummaryDTO, Protocol, ImapConfig, JmapConfig } from '@postwerk/shared';
+import type { AddressDTO, MailboxDTO, MessageListDTO, MessageSummaryDTO, Protocol, ImapConfig, JmapConfig, EasConfig } from '@postwerk/shared';
 import type { ParsedMessage } from './mime.js';
 
 export interface AccountRecord {
@@ -7,7 +7,7 @@ export interface AccountRecord {
   name: string;
   email: string;
   protocol: Protocol;
-  config: ImapConfig | JmapConfig;
+  config: ImapConfig | JmapConfig | EasConfig;
   color: string;
   sortOrder: number;
 }

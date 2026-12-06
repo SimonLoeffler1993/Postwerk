@@ -173,7 +173,7 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
               title="…"
               onClick={(e) =>
                 menu.open(e.currentTarget, [
-                  { label: t('ribbon.delete'), icon: <Trash2 size={16} />, onClick: () => actions.remove(false, [m.id]) },
+                  { label: t('ribbon.delete'), icon: <Trash2 size={16} />, onClick: () => actions.remove(false, [m.id]), disabled: !actions.canWrite },
                   ...(actions.canArchive
                     ? [{ label: t('ribbon.archive'), icon: <Archive size={16} />, onClick: () => actions.archive([m.id]) }]
                     : []),
@@ -181,11 +181,13 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
                     label: m.seen ? t('ribbon.markUnread') : t('ribbon.markRead'),
                     icon: m.seen ? <Mail size={16} /> : <MailOpen size={16} />,
                     onClick: () => flag.mutate({ accountId, ids: [m.id], seen: !m.seen, mailboxId }),
+                    disabled: !actions.canSeen,
                   },
                   {
                     label: m.flagged ? t('ribbon.unflag') : t('ribbon.flag'),
                     icon: <Flag size={16} />,
                     onClick: () => flag.mutate({ accountId, ids: [m.id], flagged: !m.flagged, mailboxId }),
+                    disabled: !actions.canWrite,
                   },
                   'sep',
                   { label: t('reader.print'), icon: <Printer size={16} />, onClick: print },
@@ -256,7 +258,7 @@ export function ReadingPane() {
           <button className="btn" onClick={() => actions.setSeen(true)}>
             <MailOpen size={16} /> {t('ribbon.markRead')}
           </button>
-          <button className="btn" onClick={actions.toggleFlag}>
+          <button className="btn" onClick={actions.toggleFlag} disabled={!actions.canWrite}>
             <Flag size={16} /> {t('ribbon.flag')}
           </button>
           {actions.canArchive && (
@@ -264,7 +266,7 @@ export function ReadingPane() {
               <Archive size={16} /> {t('ribbon.archive')}
             </button>
           )}
-          <button className="btn danger" onClick={() => actions.remove()}>
+          <button className="btn danger" onClick={() => actions.remove()} disabled={!actions.canWrite}>
             <Trash2 size={16} /> {t('ribbon.delete')}
           </button>
         </div>

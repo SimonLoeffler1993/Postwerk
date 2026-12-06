@@ -3,6 +3,7 @@ import type { UserDTO, RealtimeEvent } from '@postwerk/shared';
 import type { Db } from './db/index.js';
 import { SecretBox } from './lib/crypto.js';
 import { AccountService } from './services/accounts.js';
+import { GroupService } from './services/groups.js';
 import { SettingsService } from './services/settings.js';
 import { UserService, type SessionInfo } from './services/users.js';
 import { MailManager } from './mail/manager.js';
@@ -20,11 +21,14 @@ export interface AppContext {
   box: SecretBox;
   users: UserService;
   accounts: AccountService;
+  groups: GroupService;
   settings: SettingsService;
   manager: MailManager;
   hub: RealtimeHub;
   push: PushService;
   log: FastifyBaseLogger;
+  /** Nach geänderten Freigaben/Gruppen: Watcher abgleichen und Clients informieren */
+  accessChanged(userIds: Iterable<string>): void;
 }
 
 declare module 'fastify' {
@@ -43,30 +47,44 @@ export function createContext(db: Db, log: FastifyBaseLogger): AppContext {
   const push = new PushService(db, settings, log);
 
   const onEvent = (account: AccountRecord, ev: ProviderEvent) => {
-    const send = (e: RealtimeEvent) => hub.send(account.userId, e);
+    // Empfänger: Besitzer + alle Mitglieder freigegebener Gruppen
+    const recipients = accounts.usersWithAccess(account.id);
+    const send = (e: RealtimeEvent) => {
+      for (const uid of recipients) hub.send(uid, e);
+    };
     if (ev.type === 'status') {
       send({ type: 'account.status', accountId: account.id, status: ev.status, error: ev.error });
     } else if (ev.type === 'changed') {
       send({ type: 'mailbox.changed', accountId: account.id, mailboxId: ev.mailboxId ?? null });
     } else if (ev.type === 'new') {
       send({ type: 'message.new', accountId: account.id, mailboxId: ev.mailboxId, summary: ev.summary });
-      // Push nur, wenn kein Fenster sichtbar ist
-      if (!hub.hasVisible(account.userId) && ev.summary && !ev.summary.seen) {
+      // Push pro Benutzer nur, wenn bei ihm kein Fenster sichtbar ist
+      if (ev.summary && !ev.summary.seen) {
         const s = ev.summary;
         const from = s.from[0] ? s.from[0].name || formatAddress(s.from[0]) : 'Unbekannt';
-        void push.notify(account.userId, {
-          title: from,
-          body: `${s.subject || '(kein Betreff)'}${account.name ? `\n${account.name}` : ''}`,
-          // Ordner-ID wie im Frontend base64url-kodiert (IMAP-Pfade können "/" enthalten)
-          url: `/mail/${encodeURIComponent(account.id)}/${Buffer.from(ev.mailboxId, 'utf8').toString('base64url')}/${encodeURIComponent(s.id)}`,
-          tag: s.id,
-        });
+        for (const uid of recipients) {
+          if (hub.hasVisible(uid)) continue;
+          void push.notify(uid, {
+            title: from,
+            body: `${s.subject || '(kein Betreff)'}${account.name ? `\n${account.name}` : ''}`,
+            // Ordner-ID wie im Frontend base64url-kodiert (IMAP-Pfade können "/" enthalten)
+            url: `/mail/${encodeURIComponent(account.id)}/${Buffer.from(ev.mailboxId, 'utf8').toString('base64url')}/${encodeURIComponent(s.id)}`,
+            tag: s.id,
+          });
+        }
       }
     }
   };
 
   const manager = new MailManager(accounts, log, onEvent);
-  return { db, box, users, accounts, settings, manager, hub, push, log };
+  const groups = new GroupService(db);
+  const accessChanged = (userIds: Iterable<string>) => {
+    for (const uid of new Set(userIds)) {
+      manager.syncUser(uid, hub.count(uid) > 0 || push.hasSubscriptions(uid));
+      hub.send(uid, { type: 'accounts.changed' });
+    }
+  };
+  return { db, box, users, accounts, groups, settings, manager, hub, push, log, accessChanged };
 }
 
 /* --------------------------- Guards --------------------------- */

@@ -39,11 +39,22 @@ export class Db {
 
   migrate() {
     const { user_version } = this.get<{ user_version: number }>('PRAGMA user_version')!;
-    for (let v = user_version; v < migrations.length; v++) {
-      this.tx(() => {
-        this.raw.exec(migrations[v]);
-        this.raw.exec(`PRAGMA user_version = ${v + 1}`);
-      });
+    if (user_version >= migrations.length) return;
+    // Fremdschlüssel während der Migration aus: Tabellen-Neuaufbauten (DROP TABLE)
+    // würden sonst abhängige Zeilen per ON DELETE CASCADE mitlöschen.
+    // (Das PRAGMA wirkt nur außerhalb einer Transaktion.)
+    this.raw.exec('PRAGMA foreign_keys = OFF');
+    try {
+      for (let v = user_version; v < migrations.length; v++) {
+        this.tx(() => {
+          this.raw.exec(migrations[v]);
+          const broken = this.all('PRAGMA foreign_key_check');
+          if (broken.length) throw new Error(`Migration ${v + 1}: Fremdschlüssel verletzt (${JSON.stringify(broken[0])})`);
+          this.raw.exec(`PRAGMA user_version = ${v + 1}`);
+        });
+      }
+    } finally {
+      this.raw.exec('PRAGMA foreign_keys = ON');
     }
   }
 

@@ -69,4 +69,83 @@ export const migrations: string[] = [
     created_at INTEGER NOT NULL
   );
   `,
+
+  /* 2 – Gruppen, Team-Postfächer (Freigaben), ActiveSync */ `
+  CREATE TABLE groups (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  );
+
+  CREATE TABLE group_members (
+    group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (group_id, user_id)
+  );
+  CREATE INDEX idx_group_members_user ON group_members(user_id);
+
+  -- accounts neu aufbauen: CHECK-Constraint um 'eas' erweitern
+  CREATE TABLE accounts_new (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL,
+    protocol TEXT NOT NULL CHECK (protocol IN ('imap','jmap','eas')),
+    config TEXT NOT NULL,
+    secret TEXT NOT NULL,
+    color TEXT NOT NULL DEFAULT '#0F6E78',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  );
+  INSERT INTO accounts_new (id, user_id, name, email, protocol, config, secret, color, sort_order, created_at)
+    SELECT id, user_id, name, email, protocol, config, secret, color, sort_order, created_at FROM accounts;
+  DROP TABLE accounts;
+  ALTER TABLE accounts_new RENAME TO accounts;
+  CREATE INDEX idx_accounts_user ON accounts(user_id);
+
+  CREATE TABLE account_shares (
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    permission TEXT NOT NULL CHECK (permission IN ('read','full')),
+    PRIMARY KEY (account_id, group_id)
+  );
+  CREATE INDEX idx_account_shares_group ON account_shares(group_id);
+
+  -- ActiveSync: Synchronisationszustand + Nachrichtencache (jederzeit neu aufbaubar)
+  CREATE TABLE eas_state (
+    account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    policy_key TEXT,
+    folder_sync_key TEXT NOT NULL DEFAULT '0',
+    protocol_version TEXT
+  );
+
+  CREATE TABLE eas_folders (
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    server_id TEXT NOT NULL,
+    parent_id TEXT,
+    name TEXT NOT NULL,
+    type INTEGER NOT NULL,
+    sync_key TEXT NOT NULL DEFAULT '0',
+    complete INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (account_id, server_id)
+  );
+
+  CREATE TABLE eas_items (
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    folder_id TEXT NOT NULL,
+    server_id TEXT NOT NULL,
+    date TEXT NOT NULL,
+    subject TEXT NOT NULL DEFAULT '',
+    from_json TEXT NOT NULL DEFAULT '[]',
+    to_json TEXT NOT NULL DEFAULT '[]',
+    preview TEXT NOT NULL DEFAULT '',
+    seen INTEGER NOT NULL DEFAULT 0,
+    flagged INTEGER NOT NULL DEFAULT 0,
+    answered INTEGER NOT NULL DEFAULT 0,
+    has_attachments INTEGER NOT NULL DEFAULT 0,
+    size INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (account_id, server_id)
+  );
+  CREATE INDEX idx_eas_items_folder ON eas_items(account_id, folder_id, date DESC);
+  `,
 ];

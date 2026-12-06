@@ -183,10 +183,12 @@ export function Compose({ state }: { state: ComposeState }) {
   const setMax = useUi((s) => s.setComposeMaximized);
   const src = state.source;
 
-  // Alle Identitäten aller Postfächer
+  // Identitäten aller Postfächer, aus denen gesendet werden darf
+  // (Team-Postfächer mit reinem Lesezugriff ausgenommen)
+  const sendable = useMemo(() => (accounts ?? []).filter((a) => a.access !== 'read'), [accounts]);
   const identities = useMemo(
-    () => (accounts ?? []).flatMap((a) => a.identities.map((i) => ({ ...i, accountName: a.name }))),
-    [accounts],
+    () => sendable.flatMap((a) => a.identities.map((i) => ({ ...i, accountName: a.name }))),
+    [sendable],
   );
   const ownAddresses = useMemo(
     () => new Set((accounts ?? []).flatMap((a) => [a.email, ...a.identities.map((i) => i.email)]).map((x) => x.toLowerCase())),
@@ -194,7 +196,7 @@ export function Compose({ state }: { state: ComposeState }) {
   );
 
   const initialIdentity = useMemo(() => {
-    const accId = state.accountId || accounts?.[0]?.id;
+    const accId = sendable.some((a) => a.id === state.accountId) ? state.accountId : sendable[0]?.id;
     const list = identities.filter((i) => i.accountId === accId);
     // Beim Antworten die Identität wählen, an die die Mail ging
     if (src) {
@@ -215,7 +217,9 @@ export function Compose({ state }: { state: ComposeState }) {
     if (!identityId && initialIdentity) setIdentityId(initialIdentity.id);
   }, [initialIdentity, identityId]);
   const identity = identities.find((i) => i.id === identityId);
-  const accountId = identity?.accountId ?? state.accountId;
+  const accountId = identity?.accountId ?? (sendable.some((a) => a.id === state.accountId) ? state.accountId : sendable[0]?.id);
+  // ActiveSync < 16 kann keine Entwürfe auf dem Server speichern
+  const canDraft = (accounts ?? []).find((a) => a.id === accountId)?.capabilities.drafts !== false;
 
   /* ------------------------- Initiale Felder ------------------------- */
   const init = useMemo(() => {
@@ -375,6 +379,10 @@ export function Compose({ state }: { state: ComposeState }) {
 
   const saveDraft = async (silent = false) => {
     if (!accountId || savingDraft) return;
+    if (!canDraft) {
+      if (!silent) toast(t('eas.noDrafts'));
+      return;
+    }
     setSavingDraft(true);
     try {
       const res = await api.post<{ id: string | null }>(`${accountUrl(accountId)}/drafts`, payload());
@@ -484,7 +492,12 @@ export function Compose({ state }: { state: ComposeState }) {
         <button className="btn ghost" onClick={() => fileInput.current?.click()} title={t('compose.attach')}>
           <Paperclip size={16} /> <span className="hide-mobile">{t('compose.attach')}</span>
         </button>
-        <button className="btn ghost" onClick={() => void saveDraft()} disabled={savingDraft} title={t('compose.saveDraft')}>
+        <button
+          className="btn ghost"
+          onClick={() => void saveDraft()}
+          disabled={savingDraft || !canDraft}
+          title={canDraft ? t('compose.saveDraft') : t('eas.noDrafts')}
+        >
           {savingDraft ? <Spinner /> : <Save size={16} />} <span className="hide-mobile">{t('compose.saveDraft')}</span>
         </button>
         <span className="grow" />
@@ -521,7 +534,7 @@ export function Compose({ state }: { state: ComposeState }) {
             {identities.map((i) => (
               <option key={i.id} value={i.id}>
                 {i.name ? `${i.name} <${i.email}>` : i.email}
-                {(accounts?.length ?? 0) > 1 ? ` – ${i.accountName}` : ''}
+                {sendable.length > 1 ? ` – ${i.accountName}` : ''}
               </option>
             ))}
           </select>

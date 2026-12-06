@@ -4,7 +4,11 @@ import { z } from 'zod';
 /* Grundtypen                                                          */
 /* ------------------------------------------------------------------ */
 
-export type Protocol = 'imap' | 'jmap';
+export type Protocol = 'imap' | 'jmap' | 'eas';
+
+/** Zugriffsrecht eines Benutzers auf ein Postfach */
+export type AccountAccess = 'owner' | 'full' | 'read';
+export type SharePermission = 'read' | 'full';
 
 export type MailboxRole = 'inbox' | 'sent' | 'drafts' | 'trash' | 'junk' | 'archive' | null;
 
@@ -78,6 +82,30 @@ export interface JmapConfig {
   authType: 'basic' | 'bearer';
 }
 
+export interface EasConfig {
+  /** Server-URL oder Hostname (…/Microsoft-Server-ActiveSync wird ergänzt) */
+  serverUrl: string;
+  /** Benutzername (DOMAIN\\user oder UPN) */
+  username: string;
+  authType: 'basic' | 'bearer';
+  /** Geräte-ID gegenüber dem Server – wird automatisch erzeugt */
+  deviceId?: string;
+  allowSelfSigned?: boolean;
+}
+
+export interface AccountCapabilities {
+  /** Entwürfe auf dem Server speichern */
+  drafts: boolean;
+  /** Ordner anlegen/umbenennen/löschen */
+  folders: boolean;
+}
+
+export interface AccountShareDTO {
+  groupId: string;
+  groupName: string;
+  permission: SharePermission;
+}
+
 export interface AccountDTO {
   id: string;
   name: string;
@@ -85,8 +113,21 @@ export interface AccountDTO {
   protocol: Protocol;
   color: string;
   sortOrder: number;
-  config: ImapConfig | JmapConfig;
+  config: ImapConfig | JmapConfig | EasConfig;
   identities: IdentityDTO[];
+  /** eigenes Postfach oder per Gruppe freigegeben */
+  access: AccountAccess;
+  /** Besitzer – nur bei freigegebenen Postfächern gesetzt */
+  owner?: { id: string; displayName: string } | null;
+  /** Freigaben – nur für Besitzer und Admins */
+  shares?: AccountShareDTO[];
+  capabilities: AccountCapabilities;
+}
+
+export interface GroupDTO {
+  id: string;
+  name: string;
+  memberIds: string[];
 }
 
 export interface IdentityDTO {
@@ -108,6 +149,12 @@ export interface MailboxDTO {
   sortOrder: number;
   /** IMAP-Hierarchietrenner oder null */
   delimiter?: string | null;
+  /** vom Mailserver freigegebener Ordner (IMAP-Namespace bzw. JMAP-Fremdkonto) */
+  shared?: { kind: 'other' | 'public' | 'account'; owner?: string; label?: string } | null;
+  /** keine Schreibrechte (verschieben/löschen/markieren nicht möglich) */
+  readOnly?: boolean;
+  /** Ordner kann keine Nachrichten enthalten (nur Gliederung) */
+  noSelect?: boolean;
 }
 
 export interface MessageSummaryDTO {
@@ -167,6 +214,7 @@ export interface UploadDTO {
 export interface AutoconfigResultDTO {
   jmap?: { sessionUrl: string } | null;
   imap?: Omit<ImapConfig, 'username'> | null;
+  eas?: { serverUrl: string } | null;
   source: string[];
 }
 
@@ -240,6 +288,17 @@ export const jmapConfigSchema = z.object({
   authType: z.enum(['basic', 'bearer']),
 });
 
+export const easConfigSchema = z.object({
+  serverUrl: z.string().trim().min(1).max(500),
+  username: z.string().trim().min(1).max(200),
+  authType: z.enum(['basic', 'bearer']).default('basic'),
+  deviceId: z
+    .string()
+    .regex(/^[A-Za-z0-9]{1,32}$/)
+    .optional(),
+  allowSelfSigned: z.boolean().optional(),
+});
+
 export const accountInputSchema = z.discriminatedUnion('protocol', [
   z.object({
     protocol: z.literal('imap'),
@@ -258,8 +317,31 @@ export const accountInputSchema = z.discriminatedUnion('protocol', [
     config: jmapConfigSchema,
     password: z.string().optional(),
   }),
+  z.object({
+    protocol: z.literal('eas'),
+    name: z.string().trim().min(1).max(100),
+    email: z.string().trim().email(),
+    color: z.string().max(20).optional(),
+    config: easConfigSchema,
+    password: z.string().optional(),
+  }),
 ]);
 export type AccountInput = z.infer<typeof accountInputSchema>;
+
+export const groupInputSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  memberIds: z.array(z.string()).max(1000).optional(),
+});
+
+export const groupMembersSchema = z.object({
+  memberIds: z.array(z.string()).max(1000),
+});
+
+export const accountSharesSchema = z.object({
+  shares: z
+    .array(z.object({ groupId: z.string().min(1), permission: z.enum(['read', 'full']) }))
+    .max(200),
+});
 
 export const identityInputSchema = z.object({
   name: z.string().trim().max(100),

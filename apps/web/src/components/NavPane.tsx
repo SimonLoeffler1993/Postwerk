@@ -8,7 +8,9 @@ import {
   FileText,
   Folder,
   FolderPlus,
+  Globe,
   Inbox,
+  Lock,
   MailCheck,
   Pencil,
   Plus,
@@ -17,6 +19,8 @@ import {
   ShieldAlert,
   Star,
   Trash2,
+  UserRound,
+  UsersRound,
 } from 'lucide-react';
 import type { AccountDTO, MailboxDTO } from '@postwerk/shared';
 import { api } from '../api/client';
@@ -47,16 +51,35 @@ export function roleIcon(role: MailboxDTO['role'], size = 18): ReactNode {
   }
 }
 
+/** Icon eines Ordners – berücksichtigt Wurzeln freigegebener Bereiche */
+export function folderIcon(mb: MailboxDTO, size = 18): ReactNode {
+  if (mb.shared && !mb.parentId) {
+    if (mb.shared.kind === 'public') return <Globe size={size} />;
+    return mb.shared.kind === 'account' ? <UsersRound size={size} /> : <UserRound size={size} />;
+  }
+  return roleIcon(mb.role, size);
+}
+
+/** Darf in diesen Ordner verschoben werden? */
+export function canMoveInto(account: AccountDTO, mb: MailboxDTO): boolean {
+  return account.access !== 'read' && !mb.readOnly && !mb.noSelect;
+}
+
 /** Ordnerliste als Menü (für "Verschieben nach") */
-export function folderMenuItems(list: MailboxDTO[], onPick: (id: string) => void, excludeId?: string): MenuEntry[] {
+export function folderMenuItems(
+  list: MailboxDTO[],
+  onPick: (id: string) => void,
+  excludeId?: string,
+  account?: AccountDTO,
+): MenuEntry[] {
   const out: MenuEntry[] = [];
   const walk = (nodes: FolderNode[]) => {
     for (const n of nodes) {
       out.push({
         label: mailboxLabel(n.mailbox),
-        icon: roleIcon(n.mailbox.role, 16),
+        icon: folderIcon(n.mailbox, 16),
         onClick: () => onPick(n.mailbox.id),
-        disabled: n.mailbox.id === excludeId,
+        disabled: n.mailbox.id === excludeId || n.mailbox.readOnly || n.mailbox.noSelect || account?.access === 'read',
         indent: n.depth,
       });
       walk(n.children);
@@ -93,13 +116,17 @@ function FolderItem({
         className={`folder${selected ? ' selected' : ''}${over ? ' drop-target' : ''}`}
         style={{ paddingLeft: 8 + node.depth * 16 }}
         onClick={() => {
+          if (mb.noSelect) {
+            if (node.children.length) toggle(`${account.id}:${mb.id}`);
+            return;
+          }
           useUi.getState().clearSelection();
           useUi.getState().setMobileView('list');
           go(account.id, mb.id);
         }}
         onContextMenu={(e) => onContext(e, account, mb)}
         onDragOver={(e) => {
-          if (e.dataTransfer.types.includes(DRAG_TYPE)) {
+          if (e.dataTransfer.types.includes(DRAG_TYPE) && canMoveInto(account, mb)) {
             e.preventDefault();
             e.dataTransfer.dropEffect = 'move';
             setOver(true);
@@ -111,7 +138,7 @@ function FolderItem({
           const raw = e.dataTransfer.getData(DRAG_TYPE);
           if (!raw) return;
           const data = JSON.parse(raw) as { accountId: string; ids: string[]; mailboxId: string };
-          if (data.accountId !== account.id || data.mailboxId === mb.id) return;
+          if (data.accountId !== account.id || data.mailboxId === mb.id || !canMoveInto(account, mb)) return;
           e.preventDefault();
           move.mutate(
             { accountId: account.id, ids: data.ids, targetMailboxId: mb.id },
@@ -134,8 +161,13 @@ function FolderItem({
         >
           {node.children.length > 0 && <ChevronRight size={14} className={`chev${collapsed ? '' : ' open'}`} />}
         </span>
-        <span className="f-icon">{roleIcon(mb.role)}</span>
-        <span className="f-name">{mailboxLabel(mb)}</span>
+        <span className="f-icon">{folderIcon(mb)}</span>
+        <span className={`f-name${mb.noSelect ? ' muted' : ''}`}>{mailboxLabel(mb)}</span>
+        {mb.readOnly && !mb.noSelect && (
+          <span className="f-lock" title={t('share.readOnlyFolder')}>
+            <Lock size={12} />
+          </span>
+        )}
         {showCount > 0 && <span className="f-count">{showCount}</span>}
       </div>
       {!collapsed &&
@@ -161,7 +193,10 @@ function AccountTree({
   const status = useUi((s) => s.accountStatus[account.id]);
   const { data, isLoading, error, refetch } = useMailboxes(account.id);
   const menu = useMenu();
-  const tree = data ? buildFolderTree(data) : [];
+  // vom Server freigegebene Ordner (andere Benutzer, öffentliche Ordner) getrennt anzeigen
+  const tree = data ? buildFolderTree(data.filter((m) => !m.shared)) : [];
+  const sharedTree = data ? buildFolderTree(data.filter((m) => m.shared)) : [];
+  const canManage = account.access !== 'read' && account.capabilities.folders;
   const unreadInbox = data?.find((m) => m.role === 'inbox')?.unread ?? 0;
 
   const createFolder = async () => {
@@ -183,17 +218,22 @@ function AccountTree({
         onContextMenu={(e) => {
           e.preventDefault();
           menu.open(e, [
-            { label: t('nav.newFolder'), icon: <FolderPlus size={16} />, onClick: createFolder },
+            { label: t('nav.newFolder'), icon: <FolderPlus size={16} />, onClick: createFolder, disabled: !canManage },
             { label: t('nav.refresh'), icon: <RefreshCw size={16} />, onClick: () => void refetch() },
             'sep',
             { label: t('ribbon.settings'), icon: <Pencil size={16} />, onClick: () => useUi.getState().openSettings(`account:${account.id}`) },
           ]);
         }}
-        title={account.email}
+        title={account.owner ? `${account.email} · ${t('share.sharedBy', { name: account.owner.displayName })}` : account.email}
       >
         <ChevronRight size={16} className={`chev${collapsed ? '' : ' open'}`} />
         <span className="acc-color" style={{ background: account.color }} />
         <span className="acc-name">{account.name}</span>
+        {account.access === 'read' && (
+          <span className="f-lock" title={t('share.readOnly')}>
+            <Lock size={12} />
+          </span>
+        )}
         {(error || status?.status === 'error') && (
           <span className="status-err" title={(error as Error)?.message ?? status?.error ?? t('nav.connectionError')}>
             <AlertCircle size={16} />
@@ -225,6 +265,22 @@ function AccountTree({
               onContext={onContext}
             />
           ))}
+          {sharedTree.length > 0 && (
+            <>
+              <div className="nav-subtitle">
+                <UsersRound size={12} /> {t('share.serverShared')}
+              </div>
+              {sharedTree.map((n) => (
+                <FolderItem
+                  key={n.mailbox.id}
+                  account={account}
+                  node={n}
+                  selectedId={accountId === account.id ? mailboxId : undefined}
+                  onContext={onContext}
+                />
+              ))}
+            </>
+          )}
         </div>
       )}
       {menu.element}
@@ -254,16 +310,19 @@ export function NavPane() {
         toast((err as Error).message, { kind: 'error' });
       }
     };
+    const writable = account.access !== 'read' && !mb.readOnly;
+    const manage = writable && account.capabilities.folders && !mb.shared;
     menu.open(e, [
       {
         label: t('nav.markAllRead'),
         icon: <MailCheck size={16} />,
-        disabled: mb.unread === 0,
+        disabled: mb.unread === 0 || mb.noSelect,
         onClick: () => void actions.markAllRead(account.id, mb.id).catch((err) => toast((err as Error).message, { kind: 'error' })),
       },
       {
         label: t('nav.newSubfolder'),
         icon: <FolderPlus size={16} />,
+        disabled: !manage,
         onClick: async () => {
           const name = await promptDialog({ title: t('nav.newSubfolder'), input: { label: t('nav.folderName') } });
           if (name) void run(() => api.post(`${accountUrl(account.id)}/mailboxes`, { name, parentId: mb.id }));
@@ -273,7 +332,7 @@ export function NavPane() {
       {
         label: t('nav.renameFolder'),
         icon: <Pencil size={16} />,
-        disabled: !!mb.role,
+        disabled: !!mb.role || !manage,
         onClick: async () => {
           const name = await promptDialog({ title: t('nav.renameFolder'), input: { label: t('nav.folderName'), value: mb.name } });
           if (name && name !== mb.name) void run(() => api.post(`${accountUrl(account.id)}/mailboxes/rename`, { id: mb.id, name }));
@@ -283,7 +342,7 @@ export function NavPane() {
         label: t('nav.deleteFolder'),
         icon: <Trash2 size={16} />,
         danger: true,
-        disabled: !!mb.role,
+        disabled: !!mb.role || !manage,
         onClick: async () => {
           const ok = await confirmDialog({
             title: t('nav.deleteFolder'),
@@ -324,10 +383,26 @@ export function NavPane() {
         </div>
       )}
       <div role="tree">
-        {accounts?.map((a) => (
-          <AccountTree key={a.id} account={a} onContext={onFolderContext} />
-        ))}
+        {accounts
+          ?.filter((a) => a.access === 'owner')
+          .map((a) => (
+            <AccountTree key={a.id} account={a} onContext={onFolderContext} />
+          ))}
       </div>
+      {accounts?.some((a) => a.access !== 'owner') && (
+        <>
+          <div className="nav-section-title">
+            <UsersRound size={12} /> {t('share.teamMailboxes')}
+          </div>
+          <div role="tree">
+            {accounts
+              .filter((a) => a.access !== 'owner')
+              .map((a) => (
+                <AccountTree key={a.id} account={a} onContext={onFolderContext} />
+              ))}
+          </div>
+        </>
+      )}
       {menu.element}
     </nav>
   );
