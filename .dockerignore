@@ -5,3 +5,5 @@ data
 .git
 .env
 *.log
+docs
+.github

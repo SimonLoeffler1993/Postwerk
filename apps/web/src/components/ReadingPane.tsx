@@ -131,7 +131,7 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
           <Avatar name={from?.name} email={from?.address} size={42} />
           <div className="who">
             <div className="from">
-              {displayName(from)} {from?.name && <span className="addr">&lt;{from.address}&gt;</span>}
+              {displayName(from)} {from?.name && <span className="addr" title={from.address}>&lt;{from.address}&gt;</span>}
             </div>
             {m.to.length > 0 && (
               <div className="recips">

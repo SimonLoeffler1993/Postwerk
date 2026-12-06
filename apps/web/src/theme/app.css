@@ -1069,9 +1069,16 @@ a {
 }
 .reader-meta .who .from {
   font-weight: 600;
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
+/* Adresse als Einheit umbrechen, bei Überlänge abschneiden (…) */
 .reader-meta .who .from .addr {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: bottom;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-weight: 400;
   color: var(--text-3);
 }

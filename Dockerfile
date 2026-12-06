@@ -4,7 +4,9 @@
 ARG NODE_VERSION=24
 
 ########################  Build  ########################
-FROM node:${NODE_VERSION}-alpine AS build
+# Läuft auf der Plattform des Build-Rechners: Das Ergebnis (JS/HTML) ist
+# plattformunabhängig, so bleibt der Multi-Arch-Build (arm64) schnell.
+FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-alpine AS build
 WORKDIR /app
 
 COPY package.json package-lock.json ./

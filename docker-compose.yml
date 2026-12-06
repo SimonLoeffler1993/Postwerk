@@ -1,6 +1,10 @@
 # Postwerk – Web-Mailer fürs Homelab
 #
-#   docker compose up -d
+#   docker compose pull && docker compose up -d
+#
+# Das Image wird bei jedem Merge in den Hauptbranch automatisch gebaut
+# (GitHub Actions → ghcr.io). Selbst bauen: den build-Block unten einkommentieren
+# und `docker compose up -d --build` verwenden.
 #
 # Danach http://<server>:8080 öffnen und das Administrator-Konto anlegen.
 # Für PWA-Installation und Push-Benachrichtigungen wird HTTPS benötigt
@@ -8,11 +12,9 @@
 
 services:
   postwerk:
-    build:
-      context: .
-      args:
-        POSTWERK_VERSION: 0.1.0
-    image: postwerk:latest
+    image: ghcr.io/simonloeffler1993/postwerk:latest
+    # build:
+    #   context: .
     container_name: postwerk
     restart: unless-stopped
     ports:

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 const BASE_CSS = `
 html,body{margin:0;padding:0}
@@ -14,6 +14,14 @@ a{color:#0f6e78}
 
 const DARK_PLAIN_CSS = `body{color:#e7e9ec;background:transparent} a{color:#7cc7cf} .pw-quote{color:#9aa1a9} blockquote{border-color:#454b53;color:#b0b6bd}`;
 
+/** Aktuelles Farbschema (data-theme am <html>), reagiert auf Umschalten. */
+function subscribeTheme(cb: () => void) {
+  const mo = new MutationObserver(cb);
+  mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  return () => mo.disconnect();
+}
+const isDarkTheme = () => document.documentElement.dataset.theme === 'dark';
+
 /** Zeigt bereinigtes Mail-HTML in einem Sandbox-iframe (keine Skripte) und passt die Höhe an. */
 export function MessageFrame({
   html,
@@ -26,7 +34,7 @@ export function MessageFrame({
 }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(160);
-  const dark = document.documentElement.dataset.theme === 'dark';
+  const dark = useSyncExternalStore(subscribeTheme, isDarkTheme);
 
   const doc = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="${plain && dark ? 'dark' : 'light'}"><base target="_blank"><style>${BASE_CSS}${plain && dark ? DARK_PLAIN_CSS : ''}${!plain && dark ? 'body{padding:16px}' : ''}</style></head><body>${html}</body></html>`;
 

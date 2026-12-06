@@ -4,6 +4,10 @@
 Mehrere Benutzer, mehrere Postfächer, installierbar als App (PWA) mit Push-Benachrichtigungen.
 Die Oberfläche orientiert sich an bekannten Office-Programmen (Menüband, Ordnerbereich, Lesebereich), hat aber ein eigenes Design.
 
+[![Docker-Image](https://github.com/SimonLoeffler1993/Postwerk/actions/workflows/docker.yml/badge.svg)](https://github.com/SimonLoeffler1993/Postwerk/actions/workflows/docker.yml)
+
+![Postwerk – Posteingang mit Menüband, Ordnerbereich und Lesebereich](docs/screenshots/inbox.png)
+
 ## Funktionen
 
 - **Protokolle:** IMAP + SMTP (TLS/STARTTLS, auch selbstsignierte Zertifikate) sowie JMAP (RFC 8620/8621)
@@ -30,13 +34,46 @@ Die Oberfläche orientiert sich an bekannten Office-Programmen (Menüband, Ordne
   - Lesebereich rechts, unten oder aus
   - Tastenkürzel (`?`), Deutsch/Englisch, mobile Ansicht
 
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/dark.png" alt="Dunkelmodus mit Menüband-Tab Ansicht"><br><sub>Dunkelmodus, Menüband „Ansicht“</sub></td>
+    <td width="50%"><img src="docs/screenshots/compose.png" alt="Neue E-Mail verfassen"><br><sub>Verfassen im Lesebereich</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/settings.png" alt="Einstellungen – Darstellung"><br><sub>Einstellungen: Farbschema, Akzentfarbe, Layout</sub></td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/mobile.png" alt="Mobile Ansicht – Posteingang" width="45%">
+      <img src="docs/screenshots/mobile-read.png" alt="Mobile Ansicht – Nachricht" width="45%"><br>
+      <sub>Mobil bzw. als installierte App</sub>
+    </td>
+  </tr>
+</table>
+
 ## Installation mit Docker
 
+Ein fertiges Image (amd64 und arm64, z.B. Raspberry Pi) wird bei jedem Merge in den Hauptbranch
+automatisch per GitHub Actions gebaut und unter `ghcr.io/simonloeffler1993/postwerk` veröffentlicht.
+
 ```bash
-git clone <dieses-repo> postwerk && cd postwerk
-cp .env.example .env          # optional anpassen
-docker compose up -d --build
+mkdir postwerk && cd postwerk
+curl -LO https://raw.githubusercontent.com/SimonLoeffler1993/Postwerk/master/docker-compose.yml
+curl -L -o .env https://raw.githubusercontent.com/SimonLoeffler1993/Postwerk/master/.env.example   # optional anpassen
+docker compose pull
+docker compose up -d
 ```
+
+**Aktualisieren:** `docker compose pull && docker compose up -d`
+
+| Tag | Inhalt |
+|---|---|
+| `latest` | aktueller Stand des Hauptbranches |
+| `sha-<commit>` | ein bestimmter Commit |
+| `1.2.3`, `1.2` | veröffentlichte Versionen (Git-Tag `v1.2.3`) |
+
+**Selbst bauen:** Repository klonen, in `docker-compose.yml` den `build:`-Block einkommentieren und
+`docker compose up -d --build` ausführen.
 
 Danach `http://<server>:8080` öffnen und das **Administrator-Konto** anlegen. Anschließend über
 *Einstellungen → Postfächer → Postfach hinzufügen* die Mailkonten verbinden. „Automatisch erkennen“
@@ -139,6 +176,29 @@ IT_IMAP=1 npm test --workspace=@postwerk/server
 IT_JMAP=1 IT_JMAP_PASS='<passwort>' npm test --workspace=@postwerk/server
 ```
 
+### Screenshots aktualisieren
+
+Die Bilder in `docs/screenshots/` erzeugt ein Playwright-Skript. Es startet einen eigenen Server mit
+leerem Datenverzeichnis und spielt Demo-Mails in GreenMail ein:
+
+```bash
+docker compose -f docker-compose.dev.yml up -d greenmail
+npx playwright install chromium   # einmalig
+npm run build
+npm run screenshots
+```
+
+### Continuous Integration
+
+`.github/workflows/docker.yml` läuft bei jedem Push und Pull Request auf `main`/`master`:
+1. Typprüfung und Unit-Tests
+2. Multi-Arch-Build (`linux/amd64`, `linux/arm64`)
+3. Push nach `ghcr.io`, außer bei Pull Requests
+
+Nach dem ersten Lauf ist das Paket auf GitHub zunächst **privat**. Unter
+*Packages → postwerk → Package settings → Change visibility* lässt es sich öffentlich schalten.
+Dann funktioniert `docker compose pull` ohne Anmeldung.
+
 ### Aufbau
 
 ```
@@ -149,6 +209,9 @@ apps/server       Fastify-API
   src/services/     Benutzer, Postfächer, Einstellungen, Uploads
   src/push/         Web Push
 apps/web          React-Frontend (Vite, TanStack Query, Zustand, TipTap), Service Worker
+scripts/          Screenshot-Skript (Playwright)
+docs/screenshots/ Bilder für diese README
+.github/workflows CI: Tests + Docker-Image nach ghcr.io
 ```
 
 Neue Protokolle lassen sich über die Schnittstelle `MailProvider` (`apps/server/src/mail/provider.ts`) ergänzen.
