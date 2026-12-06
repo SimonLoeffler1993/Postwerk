@@ -51,6 +51,53 @@ const SPECIAL_USE: Record<string, MailboxRole> = {
   '\\Archive': 'archive',
 };
 
+/* --------------------- Freigegebene Namespaces --------------------- */
+
+/** Nicht-persönlicher IMAP-Namespace (RFC 2342): andere Benutzer oder öffentliche Ordner */
+export interface SharedNamespace {
+  kind: 'other' | 'public';
+  /** z.B. "Other Users/" oder "#shared." – immer mit Trennzeichen am Ende */
+  prefix: string;
+  delimiter: string;
+}
+
+type NamespaceList = { prefix?: string | null; delimiter?: string | null }[] | false | undefined;
+
+export function sharedNamespaces(ns?: { other?: NamespaceList; shared?: NamespaceList } | null): SharedNamespace[] {
+  const out: SharedNamespace[] = [];
+  const add = (list: NamespaceList, kind: SharedNamespace['kind']) => {
+    for (const n of list || []) {
+      const delimiter = n.delimiter || '/';
+      let prefix = n.prefix ?? '';
+      if (!prefix) continue; // leerer Präfix wäre der persönliche Bereich
+      if (!prefix.endsWith(delimiter)) prefix += delimiter;
+      out.push({ kind, prefix, delimiter });
+    }
+  };
+  add(ns?.other, 'other');
+  add(ns?.shared, 'public');
+  return out;
+}
+
+/** Zu welchem freigegebenen Bereich gehört ein Pfad? (null = persönlich) */
+export function classifySharedPath(
+  path: string,
+  namespaces: SharedNamespace[],
+): { ns: SharedNamespace; owner?: string; rootPath: string } | null {
+  const ns = namespaces.find((n) => path.startsWith(n.prefix) || path === n.prefix.slice(0, -n.delimiter.length));
+  if (!ns) return null;
+  if (ns.kind === 'public') return { ns, rootPath: ns.prefix.slice(0, -ns.delimiter.length) };
+  const owner = path.slice(ns.prefix.length).split(ns.delimiter)[0];
+  return { ns, owner: owner || undefined, rootPath: owner ? ns.prefix + owner : ns.prefix.slice(0, -ns.delimiter.length) };
+}
+
+/** Rechte-String aus MYRIGHTS (RFC 4314) → schreibgeschützt? */
+export function rightsReadOnly(rights: string | null): boolean {
+  if (rights === null) return false;
+  // i = einfügen (verschieben hinein), t = löschen markieren, e = expunge
+  return !/[ite]/.test(rights);
+}
+
 /* ------------------------ Hilfsfunktionen ------------------------ */
 
 function addr(list?: { name?: string; address?: string }[]): AddressDTO[] {
@@ -206,27 +253,113 @@ export class ImapSmtpProvider implements MailProvider {
 
   async listMailboxes(): Promise<MailboxDTO[]> {
     const c = await this.imap();
-    const list = await c.list({ statusQuery: { messages: true, unseen: true } });
+    const statusQuery = { messages: true, unseen: true };
+    const list = await c.list({ statusQuery });
+
+    // Freigegebene Bereiche (andere Benutzer / öffentliche Ordner) zusätzlich listen –
+    // manche Server liefern sie bei LIST "" "*" nicht mit
+    const namespaces = sharedNamespaces(c.namespaces);
+    const byPath = new Map(list.map((m) => [m.path, m]));
+    for (const ns of namespaces) {
+      try {
+        // ImapFlow.list() kennt keinen Referenz-Präfix – intern ist es run('LIST', ref, pattern)
+        const runner = c as unknown as { run: (cmd: string, ...args: unknown[]) => Promise<typeof list | false> };
+        const extra = await runner.run('LIST', ns.prefix, '*', { statusQuery, listOnly: true });
+        for (const m of extra || []) if (!byPath.has(m.path)) byPath.set(m.path, m);
+      } catch (err) {
+        this.log.debug({ err, prefix: ns.prefix }, 'Freigegebener Namespace nicht lesbar');
+      }
+    }
+
     this.roles.clear();
-    const out: MailboxDTO[] = [];
-    for (const mb of list) {
+    const out = new Map<string, MailboxDTO>();
+    const hasAcl = c.capabilities.has('ACL');
+    for (const mb of byPath.values()) {
       if (mb.flags.has('\\NonExistent')) continue;
-      this.delimiter = mb.delimiter || this.delimiter;
-      let role = mb.specialUse ? (SPECIAL_USE[mb.specialUse] ?? null) : null;
-      if (mb.path.toUpperCase() === 'INBOX') role = 'inbox';
-      if (role && !this.roles.has(role)) this.roles.set(role, mb.path);
-      out.push({
+      const shared = classifySharedPath(mb.path, namespaces);
+      const noSelect = mb.flags.has('\\Noselect') || mb.flags.has('\\NoSelect');
+      if (!shared) {
+        this.delimiter = mb.delimiter || this.delimiter;
+        let role = mb.specialUse ? (SPECIAL_USE[mb.specialUse] ?? null) : null;
+        if (mb.path.toUpperCase() === 'INBOX') role = 'inbox';
+        if (role && !this.roles.has(role)) this.roles.set(role, mb.path);
+        out.set(mb.path, {
+          id: mb.path,
+          name: role === 'inbox' ? 'INBOX' : mb.name,
+          parentId: mb.parentPath || null,
+          role,
+          unread: mb.status?.unseen ?? 0,
+          total: mb.status?.messages ?? 0,
+          sortOrder: 0,
+          delimiter: mb.delimiter,
+          noSelect: noSelect || undefined,
+        });
+        continue;
+      }
+      // Bereichswurzel ("Other Users") selbst nicht anzeigen – Wurzeln sind die Besitzer
+      if (mb.path === shared.ns.prefix.slice(0, -shared.ns.delimiter.length) && shared.ns.kind === 'other') continue;
+      const isRoot = mb.path === shared.rootPath;
+      out.set(mb.path, {
         id: mb.path,
-        name: role === 'inbox' ? 'INBOX' : mb.name,
-        parentId: mb.parentPath || null,
-        role,
+        name: isRoot ? (shared.owner ?? mb.name) : mb.name,
+        parentId: isRoot ? null : mb.parentPath || null,
+        role: null,
         unread: mb.status?.unseen ?? 0,
         total: mb.status?.messages ?? 0,
         sortOrder: 0,
         delimiter: mb.delimiter,
+        shared: { kind: shared.ns.kind, owner: shared.owner },
+        noSelect: noSelect || undefined,
+        readOnly: !noSelect && hasAcl ? rightsReadOnly(await this.myRights(c, mb.path)) : undefined,
       });
     }
-    return sortMailboxes(out);
+    // fehlende Zwischenebenen freigegebener Bäume ergänzen (nicht auswählbar)
+    for (const mb of [...out.values()]) {
+      if (!mb.shared) continue;
+      let parent = mb.parentId;
+      while (parent && !out.has(parent)) {
+        const info = classifySharedPath(parent, namespaces);
+        if (!info) break;
+        const isRoot = parent === info.rootPath;
+        const d = info.ns.delimiter;
+        const node: MailboxDTO = {
+          id: parent,
+          name: isRoot ? (info.owner ?? parent) : parent.split(d).pop()!,
+          parentId: isRoot ? null : parent.slice(0, parent.lastIndexOf(d)) || null,
+          role: null,
+          unread: 0,
+          total: 0,
+          sortOrder: 0,
+          delimiter: d,
+          shared: { kind: info.ns.kind, owner: info.owner },
+          noSelect: true,
+        };
+        out.set(parent, node);
+        parent = node.parentId;
+      }
+    }
+    return sortMailboxes([...out.values()]);
+  }
+
+  /** Eigene Rechte an einem Ordner (RFC 4314 MYRIGHTS) oder null, wenn unbekannt */
+  private async myRights(c: ImapFlow, path: string): Promise<string | null> {
+    let rights: string | null = null;
+    try {
+      const conn = c as unknown as {
+        exec: (cmd: string, attrs: unknown[], opts: unknown) => Promise<{ next: () => void }>;
+      };
+      const res = await conn.exec('MYRIGHTS', [{ type: 'STRING', value: path }], {
+        untagged: {
+          MYRIGHTS: async (u: { attributes?: { value?: string }[] }) => {
+            rights = u.attributes?.[1]?.value ?? null;
+          },
+        },
+      });
+      res.next();
+    } catch {
+      return null;
+    }
+    return rights;
   }
 
   private async rolePath(role: MailboxRole): Promise<string | null> {

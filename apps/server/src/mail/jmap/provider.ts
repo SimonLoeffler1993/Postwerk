@@ -57,6 +57,34 @@ interface JmapMailbox {
   sortOrder: number;
   totalEmails: number;
   unreadEmails: number;
+  myRights?: { mayAddItems?: boolean; mayRemoveItems?: boolean; maySetSeen?: boolean; maySetKeywords?: boolean };
+}
+
+/*
+ * IDs freigegebener JMAP-Konten (RFC 8620 §1.6.2, z.B. Ordner anderer Benutzer)
+ * werden nach außen mit dem Konto präfixiert: "~<accountId>~<id>".
+ * IDs des eigenen Kontos bleiben unverändert (abwärtskompatibel).
+ */
+const ID_RE = /^~([^~]+)~([\s\S]*)$/;
+
+export function joinId(primary: string, accountId: string, id: string): string {
+  return accountId === primary ? id : `~${accountId}~${id}`;
+}
+
+export function splitId(primary: string, id: string): { accountId: string; id: string } {
+  const m = ID_RE.exec(id);
+  return m ? { accountId: m[1], id: m[2] } : { accountId: primary, id };
+}
+
+/** IDs nach Konto gruppieren */
+export function groupIds(primary: string, ids: string[]): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const raw of ids) {
+    const { accountId, id } = splitId(primary, raw);
+    if (!out.has(accountId)) out.set(accountId, []);
+    out.get(accountId)!.push(id);
+  }
+  return out;
 }
 
 const ROLES = new Set(['inbox', 'sent', 'drafts', 'trash', 'junk', 'archive']);
@@ -69,11 +97,11 @@ function toJmapAddr(a: AddressDTO) {
   return { name: a.name ?? null, email: a.address };
 }
 
-function toSummary(e: JmapEmail, mailboxId?: string): MessageSummaryDTO {
+function toSummary(e: JmapEmail, mailboxId?: string, ext: (id: string) => string = (id) => id): MessageSummaryDTO {
   const kw = e.keywords ?? {};
   return {
-    id: e.id,
-    mailboxId: mailboxId ?? Object.keys(e.mailboxIds ?? {})[0] ?? '',
+    id: ext(e.id),
+    mailboxId: mailboxId ?? ext(Object.keys(e.mailboxIds ?? {})[0] ?? ''),
     threadId: e.threadId ?? null,
     from: addr(e.from),
     to: addr(e.to),
@@ -92,7 +120,8 @@ function toSummary(e: JmapEmail, mailboxId?: string): MessageSummaryDTO {
 export class JmapProvider implements MailProvider {
   readonly protocol = 'jmap' as const;
   readonly client: JmapClient;
-  private roles = new Map<MailboxRole, string>();
+  /** Spezialordner je JMAP-Konto (eigenes Konto + freigegebene) */
+  private rolesByAccount = new Map<string, Map<MailboxRole, string>>();
   private cache = new LruCache<string, ParsedMessage>(30);
   private cfg: JmapConfig;
 
@@ -116,6 +145,17 @@ export class JmapProvider implements MailProvider {
     return this.client.accountId();
   }
 
+  /** Externe ID → { accountId, id } */
+  private async split(id: string) {
+    return splitId(await this.aid(), id);
+  }
+
+  /** Funktion, die IDs eines Kontos nach außen übersetzt */
+  private async extFor(accountId: string) {
+    const primary = await this.aid();
+    return (id: string) => joinId(primary, accountId, id);
+  }
+
   private wrap<T>(p: Promise<T>): Promise<T> {
     return p.catch((err) => {
       if (err instanceof JmapError) {
@@ -133,37 +173,69 @@ export class JmapProvider implements MailProvider {
   async listMailboxes(): Promise<MailboxDTO[]> {
     return this.wrap(
       (async () => {
-        const accountId = await this.aid();
-        const r = await this.client.call([['Mailbox/get', { accountId, ids: null }, 'm']]);
-        const list = (r.get('m')!.list as JmapMailbox[]) ?? [];
-        this.roles.clear();
-        const out = list.map((m) => {
-          const role = m.role && ROLES.has(m.role) ? (m.role as MailboxRole) : null;
-          if (role && !this.roles.has(role)) this.roles.set(role, m.id);
-          return {
-            id: m.id,
-            name: role === 'inbox' ? 'INBOX' : m.name,
-            parentId: m.parentId,
-            role,
-            unread: m.unreadEmails ?? 0,
-            total: m.totalEmails ?? 0,
-            sortOrder: m.sortOrder ?? 0,
-            delimiter: null,
-          } satisfies MailboxDTO;
+        const primary = await this.aid();
+        const accounts = await this.client.mailAccounts();
+        // ein Request für alle Konten (Server begrenzen die Aufrufe je Request)
+        const r = await this.client.call(accounts.slice(0, 16).map((a, i) => ['Mailbox/get', { accountId: a.id, ids: null }, `m${i}`]));
+        this.rolesByAccount.clear();
+        const out: MailboxDTO[] = [];
+        accounts.slice(0, 16).forEach((acc, i) => {
+          const list = (r.get(`m${i}`)?.list as JmapMailbox[]) ?? [];
+          const roles = new Map<MailboxRole, string>();
+          this.rolesByAccount.set(acc.id, roles);
+          const ext = (id: string) => joinId(primary, acc.id, id);
+          const rootId = acc.primary ? null : `~${acc.id}~`;
+          if (rootId) {
+            // Wurzelknoten für das freigegebene Konto
+            out.push({
+              id: rootId,
+              name: acc.name,
+              parentId: null,
+              role: null,
+              unread: 0,
+              total: 0,
+              sortOrder: 0,
+              delimiter: null,
+              shared: { kind: 'account', label: acc.name, owner: acc.name },
+              noSelect: true,
+              readOnly: acc.readOnly || undefined,
+            });
+          }
+          for (const m of list) {
+            const role = m.role && ROLES.has(m.role) ? (m.role as MailboxRole) : null;
+            if (role && !roles.has(role)) roles.set(role, m.id);
+            const rights = m.myRights;
+            const readOnly = acc.readOnly || (rights ? rights.mayAddItems === false && rights.mayRemoveItems === false : false);
+            out.push({
+              id: ext(m.id),
+              // Rollen nur im eigenen Konto als Spezialordner anzeigen
+              name: role === 'inbox' && acc.primary ? 'INBOX' : m.name,
+              parentId: m.parentId ? ext(m.parentId) : rootId,
+              role: acc.primary ? role : null,
+              unread: m.unreadEmails ?? 0,
+              total: m.totalEmails ?? 0,
+              sortOrder: m.sortOrder ?? 0,
+              delimiter: null,
+              ...(acc.primary ? {} : { shared: { kind: 'account' as const, label: acc.name, owner: acc.name } }),
+              ...(readOnly ? { readOnly: true } : {}),
+            });
+          }
         });
         return sortMailboxes(out);
       })(),
     );
   }
 
-  private async roleId(role: MailboxRole): Promise<string | null> {
-    if (!this.roles.size) await this.listMailboxes();
-    return this.roles.get(role) ?? null;
+  /** Spezialordner (rohe ID) eines Kontos – Standard: eigenes Konto */
+  private async roleId(role: MailboxRole, accountId?: string): Promise<string | null> {
+    const acc = accountId ?? (await this.aid());
+    if (!this.rolesByAccount.size) await this.listMailboxes();
+    return this.rolesByAccount.get(acc)?.get(role) ?? null;
   }
 
-  private async setCheck(method: string, args: Record<string, unknown>) {
-    const accountId = await this.aid();
-    const r = await this.client.call([[method, { accountId, ...args }, 's']]);
+  private async setCheck(method: string, args: Record<string, unknown>, accountId?: string) {
+    const acc = accountId ?? (await this.aid());
+    const r = await this.client.call([[method, { accountId: acc, ...args }, 's']]);
     const res = r.get('s')!;
     const errs = { ...(res.notCreated ?? {}), ...(res.notUpdated ?? {}), ...(res.notDestroyed ?? {}) };
     const first = Object.values(errs)[0] as { type?: string; description?: string } | undefined;
@@ -172,22 +244,30 @@ export class JmapProvider implements MailProvider {
   }
 
   async createMailbox(name: string, parentId?: string | null): Promise<void> {
-    await this.wrap(this.setCheck('Mailbox/set', { create: { n: { name, parentId: parentId ?? null } } }));
+    const parent = parentId ? await this.split(parentId) : null;
+    const accountId = parent?.accountId;
+    // Wurzelknoten eines freigegebenen Kontos ("~acc~") = oberste Ebene dort
+    const rawParent = parent && parent.id ? parent.id : null;
+    await this.wrap(this.setCheck('Mailbox/set', { create: { n: { name, parentId: rawParent } } }, accountId));
   }
 
   async renameMailbox(id: string, newName: string): Promise<void> {
-    await this.wrap(this.setCheck('Mailbox/set', { update: { [id]: { name: newName } } }));
+    const m = await this.split(id);
+    await this.wrap(this.setCheck('Mailbox/set', { update: { [m.id]: { name: newName } } }, m.accountId));
   }
 
   async deleteMailbox(id: string): Promise<void> {
-    await this.wrap(this.setCheck('Mailbox/set', { destroy: [id], onDestroyRemoveEmails: false }));
+    const m = await this.split(id);
+    await this.wrap(this.setCheck('Mailbox/set', { destroy: [m.id], onDestroyRemoveEmails: false }, m.accountId));
   }
 
   async listMessages(mailboxId: string, opts: ListOptions): Promise<MessageListDTO> {
     return this.wrap(
       (async () => {
-        const accountId = await this.aid();
-        const conditions: Record<string, unknown>[] = [{ inMailbox: mailboxId }];
+        const mb = await this.split(mailboxId);
+        const accountId = mb.accountId;
+        const ext = await this.extFor(accountId);
+        const conditions: Record<string, unknown>[] = [{ inMailbox: mb.id }];
         if (opts.search) conditions.push({ text: opts.search });
         if (opts.unreadOnly) conditions.push({ notKeyword: '$seen' });
         if (opts.flaggedOnly) conditions.push({ hasKeyword: '$flagged' });
@@ -221,7 +301,7 @@ export class JmapProvider implements MailProvider {
         list.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
         const total = (q.total as number) ?? list.length;
         return {
-          items: list.map((e) => toSummary(e, mailboxId)),
+          items: list.map((e) => toSummary(e, mailboxId, ext)),
           total,
           offset: opts.offset,
           hasMore: opts.offset + list.length < total,
@@ -230,21 +310,23 @@ export class JmapProvider implements MailProvider {
     );
   }
 
-  private async getEmails(ids: string[], properties = SUMMARY_PROPS): Promise<JmapEmail[]> {
-    const accountId = await this.aid();
-    const r = await this.client.call([['Email/get', { accountId, ids, properties }, 'g']]);
+  /** Rohe IDs eines Kontos laden */
+  private async getEmails(ids: string[], properties = SUMMARY_PROPS, accountId?: string): Promise<JmapEmail[]> {
+    const acc = accountId ?? (await this.aid());
+    const r = await this.client.call([['Email/get', { accountId: acc, ids, properties }, 'g']]);
     return (r.get('g')!.list as JmapEmail[]) ?? [];
   }
 
   async getMessage(id: string): Promise<MessageWithFlags> {
     return this.wrap(
       (async () => {
-        const [e] = await this.getEmails([id]);
+        const ref = await this.split(id);
+        const [e] = await this.getEmails([ref.id], SUMMARY_PROPS, ref.accountId);
         if (!e) throw new HttpError(404, 'Nachricht nicht gefunden');
-        const raw = await this.client.download(e.blobId, 'message.eml', 'message/rfc822');
+        const raw = await this.client.download(e.blobId, 'message.eml', 'message/rfc822', ref.accountId);
         const parsed = await parseRaw(raw);
         this.cache.set(id, parsed);
-        const summary = toSummary(e);
+        const summary = toSummary(e, undefined, await this.extFor(ref.accountId));
         if (!summary.preview) summary.preview = makePreview(parsed.text ?? '');
         return { summary, parsed };
       })(),
@@ -263,32 +345,69 @@ export class JmapProvider implements MailProvider {
     if (flags.seen !== undefined) patch['keywords/$seen'] = flags.seen ? true : null;
     if (flags.flagged !== undefined) patch['keywords/$flagged'] = flags.flagged ? true : null;
     if (!Object.keys(patch).length) return;
-    await this.wrap(this.setCheck('Email/set', { update: Object.fromEntries(ids.map((id) => [id, patch])) }));
+    await this.wrap(
+      (async () => {
+        for (const [acc, raw] of groupIds(await this.aid(), ids)) {
+          await this.setCheck('Email/set', { update: Object.fromEntries(raw.map((id) => [id, patch])) }, acc);
+        }
+      })(),
+    );
   }
 
   async move(ids: string[], target: string): Promise<void> {
     await this.wrap(
-      this.setCheck('Email/set', { update: Object.fromEntries(ids.map((id) => [id, { mailboxIds: { [target]: true } }])) }),
+      (async () => {
+        const primary = await this.aid();
+        const dest = splitId(primary, target);
+        for (const [acc, raw] of groupIds(primary, ids)) {
+          if (acc === dest.accountId) {
+            await this.setCheck('Email/set', { update: Object.fromEntries(raw.map((id) => [id, { mailboxIds: { [dest.id]: true } }])) }, acc);
+            continue;
+          }
+          // zwischen Konten: kopieren und Original entfernen (RFC 8621 §4.7)
+          const r = await this.client.call([
+            [
+              'Email/copy',
+              {
+                fromAccountId: acc,
+                accountId: dest.accountId,
+                create: Object.fromEntries(raw.map((id, i) => [`c${i}`, { id, mailboxIds: { [dest.id]: true } }])),
+                onSuccessDestroyOriginal: true,
+              },
+              'cp',
+            ],
+          ]);
+          const res = r.get('cp')!;
+          const first = Object.values(res.notCreated ?? {})[0] as { type?: string; description?: string } | undefined;
+          if (first) throw new HttpError(502, `JMAP: ${first.type}${first.description ? ` – ${first.description}` : ''}`);
+        }
+      })(),
     );
   }
 
   async delete(ids: string[], permanent = false): Promise<void> {
     await this.wrap(
       (async () => {
-        const trash = await this.roleId('trash');
-        if (permanent || !trash) {
-          await this.setCheck('Email/set', { destroy: ids });
-          return;
+        for (const [acc, raw] of groupIds(await this.aid(), ids)) {
+          const trash = await this.roleId('trash', acc);
+          if (permanent || !trash) {
+            await this.setCheck('Email/set', { destroy: raw }, acc);
+            continue;
+          }
+          const emails = await this.getEmails(raw, ['id', 'mailboxIds'], acc);
+          const destroy = emails.filter((e) => e.mailboxIds?.[trash]).map((e) => e.id);
+          const moveIds = emails.filter((e) => !e.mailboxIds?.[trash]).map((e) => e.id);
+          await this.setCheck(
+            'Email/set',
+            {
+              ...(destroy.length ? { destroy } : {}),
+              ...(moveIds.length
+                ? { update: Object.fromEntries(moveIds.map((id) => [id, { mailboxIds: { [trash]: true } }])) }
+                : {}),
+            },
+            acc,
+          );
         }
-        const emails = await this.getEmails(ids, ['id', 'mailboxIds']);
-        const destroy = emails.filter((e) => e.mailboxIds?.[trash]).map((e) => e.id);
-        const moveIds = emails.filter((e) => !e.mailboxIds?.[trash]).map((e) => e.id);
-        await this.setCheck('Email/set', {
-          ...(destroy.length ? { destroy } : {}),
-          ...(moveIds.length
-            ? { update: Object.fromEntries(moveIds.map((id) => [id, { mailboxIds: { [trash]: true } }])) }
-            : {}),
-        });
       })(),
     );
   }
@@ -362,9 +481,10 @@ export class JmapProvider implements MailProvider {
           await this.setCheck('Email/set', { destroy: [emailId] }).catch(() => undefined);
           throw new HttpError(502, `Versand fehlgeschlagen: ${res.notCreated.s.type} ${res.notCreated.s.description ?? ''}`);
         }
-        const updates: Record<string, Record<string, unknown>> = {};
-        if (opts.replyToMessageId) updates[opts.replyToMessageId] = { 'keywords/$answered': true };
-        if (Object.keys(updates).length) await this.setCheck('Email/set', { update: updates }).catch(() => undefined);
+        if (opts.replyToMessageId) {
+          const orig = await this.split(opts.replyToMessageId);
+          await this.setCheck('Email/set', { update: { [orig.id]: { 'keywords/$answered': true } } }, orig.accountId).catch(() => undefined);
+        }
         if (opts.draftId) await this.setCheck('Email/set', { destroy: [opts.draftId] }).catch(() => undefined);
       })(),
     );
@@ -383,19 +503,23 @@ export class JmapProvider implements MailProvider {
     );
   }
 
-  /** JMAP Push via EventSource; neue Mails über Email/changes ermitteln */
+  /**
+   * JMAP Push via EventSource; neue Mails über Email/changes ermitteln.
+   * Beobachtet das eigene Konto und alle freigegebenen Mail-Konten.
+   */
   watch(listener: (ev: ProviderEvent) => void): () => void {
     let stopped = false;
     let retry = 0;
     let controller = new AbortController();
-    let emailState: string | null = null;
+    /** letzter bekannter Email-State je Konto */
+    const emailStates = new Map<string, string | null>();
     let timer: NodeJS.Timeout | null = null;
 
-    const handleEmailChange = async () => {
-      const accountId = await this.aid();
-      if (!emailState) return;
+    const handleEmailChange = async (accountId: string, primary: boolean) => {
+      const sinceState = emailStates.get(accountId);
+      if (!sinceState) return;
       const r = await this.client.call([
-        ['Email/changes', { accountId, sinceState: emailState, maxChanges: 200 }, 'c'],
+        ['Email/changes', { accountId, sinceState, maxChanges: 200 }, 'c'],
         [
           'Email/get',
           {
@@ -407,9 +531,10 @@ export class JmapProvider implements MailProvider {
         ],
       ]);
       const changes = r.get('c')!;
-      emailState = changes.newState as string;
+      emailStates.set(accountId, changes.newState as string);
       const created = (r.get('g')!.list as JmapEmail[]) ?? [];
-      const inbox = await this.roleId('inbox');
+      // Benachrichtigungen nur für den eigenen Posteingang – freigegebene Ordner nur aktualisieren
+      const inbox = primary ? await this.roleId('inbox') : null;
       let notified = false;
       for (const e of created) {
         if (inbox && e.mailboxIds?.[inbox] && !e.keywords?.$seen) {
@@ -417,7 +542,7 @@ export class JmapProvider implements MailProvider {
           notified = true;
         }
       }
-      if (!notified || (changes.updated as string[])?.length || (changes.destroyed as string[])?.length) {
+      if (!notified || (changes.updated as string[])?.length || (changes.destroyed as string[])?.length || created.length) {
         listener({ type: 'changed', mailboxId: null });
       }
     };
@@ -427,24 +552,26 @@ export class JmapProvider implements MailProvider {
       listener({ type: 'status', status: 'connecting' });
       controller = new AbortController();
       try {
-        const accountId = await this.aid();
-        const r = await this.client.call([['Email/get', { accountId, ids: [], properties: ['id'] }, 'g']]);
-        emailState = r.get('g')!.state as string;
+        const accounts = (await this.client.mailAccounts()).slice(0, 16);
+        const r = await this.client.call(accounts.map((a, i) => ['Email/get', { accountId: a.id, ids: [], properties: ['id'] }, `g${i}`]));
+        accounts.forEach((a, i) => emailStates.set(a.id, (r.get(`g${i}`)?.state as string) ?? null));
+        const isPrimary = new Map(accounts.map((a) => [a.id, a.primary]));
         listener({ type: 'status', status: 'ok' });
         retry = 0;
         await this.client.subscribe(
           ['Email', 'Mailbox'],
           (changed) => {
-            const forAccount = changed[accountId];
-            if (!forAccount) return;
-            if (forAccount.Email && forAccount.Email !== emailState) {
-              handleEmailChange().catch((err) => {
-                this.log.debug({ err }, 'Email/changes fehlgeschlagen');
-                emailState = null;
+            for (const [accountId, types] of Object.entries(changed)) {
+              if (!isPrimary.has(accountId)) continue;
+              if (types.Email && types.Email !== emailStates.get(accountId)) {
+                handleEmailChange(accountId, isPrimary.get(accountId)!).catch((err) => {
+                  this.log.debug({ err }, 'Email/changes fehlgeschlagen');
+                  emailStates.set(accountId, null);
+                  listener({ type: 'changed', mailboxId: null });
+                });
+              } else if (types.Mailbox) {
                 listener({ type: 'changed', mailboxId: null });
-              });
-            } else if (forAccount.Mailbox) {
-              listener({ type: 'changed', mailboxId: null });
+              }
             }
           },
           controller.signal,
