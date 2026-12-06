@@ -1,8 +1,19 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, Plus, Sparkles, Star, Trash2, Wand2 } from 'lucide-react';
-import type { AccountDTO, AccountInput, AutoconfigResultDTO, IdentityDTO, ImapConfig, JmapConfig } from '@postwerk/shared';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { CheckCircle2, Plus, Sparkles, Star, Trash2, UsersRound, Wand2 } from 'lucide-react';
+import type {
+  AccountDTO,
+  AccountInput,
+  AccountShareDTO,
+  AutoconfigResultDTO,
+  EasConfig,
+  IdentityDTO,
+  ImapConfig,
+  JmapConfig,
+  Protocol,
+  SharePermission,
+} from '@postwerk/shared';
 import { api } from '../api/client';
 import { accountUrl, keys } from '../api/hooks';
 import { confirmDialog, toast } from '../store/ui';
@@ -22,34 +33,45 @@ const defaultImap: ImapConfig = {
   allowSelfSigned: false,
 };
 
+const defaultEas: EasConfig = { serverUrl: '', username: '', authType: 'basic', allowSelfSigned: false };
+
 export function AccountEditor({ account, onDone }: { account?: AccountDTO; onDone: () => void }) {
+  // Freigegebene Team-Postfächer verwaltet nur der Besitzer
+  if (account && account.access !== 'owner') return <SharedAccountInfo account={account} onDone={onDone} />;
+  return <OwnAccountEditor account={account} onDone={onDone} />;
+}
+
+function OwnAccountEditor({ account, onDone }: { account?: AccountDTO; onDone: () => void }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
   const isNew = !account;
-  const [protocol, setProtocol] = useState<'imap' | 'jmap'>(account?.protocol ?? 'imap');
+  const [protocol, setProtocol] = useState<Protocol>(account?.protocol ?? 'imap');
   const [name, setName] = useState(account?.name ?? '');
   const [email, setEmail] = useState(account?.email ?? '');
   const [imap, setImap] = useState<ImapConfig>(account?.protocol === 'imap' ? { ...defaultImap, ...(account.config as ImapConfig) } : defaultImap);
   const [jmap, setJmap] = useState<JmapConfig>(
     account?.protocol === 'jmap' ? (account.config as JmapConfig) : { sessionUrl: '', username: '', authType: 'basic' },
   );
+  const [eas, setEas] = useState<EasConfig>(account?.protocol === 'eas' ? { ...defaultEas, ...(account.config as EasConfig) } : defaultEas);
   const [password, setPassword] = useState('');
   const [smtpPassword, setSmtpPassword] = useState('');
   const [busy, setBusy] = useState<'detect' | 'test' | 'save' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
 
-  const input = (): AccountInput =>
-    protocol === 'imap'
-      ? {
-          protocol,
-          name: name || email,
-          email,
-          config: { ...imap, username: imap.username || email, smtpUsername: imap.smtpUsername || undefined },
-          password: password || undefined,
-          smtpPassword: smtpPassword || undefined,
-        }
-      : { protocol, name: name || email, email, config: { ...jmap, username: jmap.username || email }, password: password || undefined };
+  const input = (): AccountInput => {
+    const base = { name: name || email, email, password: password || undefined };
+    if (protocol === 'imap') {
+      return {
+        ...base,
+        protocol,
+        config: { ...imap, username: imap.username || email, smtpUsername: imap.smtpUsername || undefined },
+        smtpPassword: smtpPassword || undefined,
+      };
+    }
+    if (protocol === 'eas') return { ...base, protocol, config: { ...eas, username: eas.username || email } };
+    return { ...base, protocol, config: { ...jmap, username: jmap.username || email } };
+  };
 
   // auto=true: im Hintergrund nach Verlassen des E-Mail-Feldes. Dann nichts
   // überschreiben, was der Benutzer inzwischen selbst eingetragen hat.
@@ -64,7 +86,9 @@ export function AccountEditor({ account, onDone }: { account?: AccountDTO; onDon
       if (auto && !found) return;
       if (r.jmap) setJmap((j) => (auto && j.sessionUrl ? j : { ...j, sessionUrl: r.jmap!.sessionUrl }));
       if (r.imap) setImap((c) => (auto && c.imapHost ? c : { ...c, ...r.imap, username: c.username || email }));
+      if (r.eas) setEas((c) => (auto && c.serverUrl ? c : { ...c, serverUrl: r.eas!.serverUrl }));
       if (r.jmap && !r.imap) setProtocol('jmap');
+      else if (r.eas && !r.imap && !r.jmap) setProtocol('eas');
       setInfo(found ? t('settings.detected', { src: r.source.join(', ') }) : t('settings.notDetected'));
       setName((n) => n || email);
     } catch (e) {
@@ -131,7 +155,8 @@ export function AccountEditor({ account, onDone }: { account?: AccountDTO; onDon
     </select>
   );
 
-  const canSave = !!email && !!(password || account) && (protocol === 'jmap' ? !!jmap.sessionUrl : !!imap.imapHost && !!imap.smtpHost);
+  const serverOk = protocol === 'jmap' ? !!jmap.sessionUrl : protocol === 'eas' ? !!eas.serverUrl : !!imap.imapHost && !!imap.smtpHost;
+  const canSave = !!email && !!(password || account) && serverOk;
 
   return (
     <div>
@@ -148,12 +173,16 @@ export function AccountEditor({ account, onDone }: { account?: AccountDTO; onDon
           </strong>
           <small>{t('settings.jmapDesc')}</small>
         </button>
+        <button type="button" className={protocol === 'eas' ? 'active' : ''} onClick={() => setProtocol('eas')}>
+          <strong>{t('eas.protocol')}</strong>
+          <small>{t('eas.protocolDesc')}</small>
+        </button>
       </div>
 
       <div className="row">
         <div className="field">
           <label>{t('settings.email')}</label>
-          <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} onBlur={() => isNew && !imap.imapHost && !jmap.sessionUrl && email.includes('@') && void detect(true)} autoFocus={isNew} />
+          <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} onBlur={() => isNew && !imap.imapHost && !jmap.sessionUrl && !eas.serverUrl && email.includes('@') && void detect(true)} autoFocus={isNew} />
         </div>
         <div className="field" style={{ flex: '0 0 auto' }}>
           <button className="btn" onClick={() => void detect()} disabled={!email.includes('@') || busy !== null}>
@@ -233,6 +262,41 @@ export function AccountEditor({ account, onDone }: { account?: AccountDTO; onDon
             {t('settings.allowSelfSigned')}
           </label>
         </>
+      ) : protocol === 'eas' ? (
+        <>
+          <div className="field">
+            <label>{t('eas.server')}</label>
+            <input className="input" value={eas.serverUrl} onChange={(e) => setEas({ ...eas, serverUrl: e.target.value })} placeholder="mail.example.com" />
+            <span className="hint">{t('eas.serverHint')}</span>
+          </div>
+          <div className="field">
+            <label>{t('eas.authType')}</label>
+            <div className="segmented">
+              <button type="button" className={eas.authType === 'basic' ? 'active' : ''} onClick={() => setEas({ ...eas, authType: 'basic' })}>
+                {t('eas.basic')}
+              </button>
+              <button type="button" className={eas.authType === 'bearer' ? 'active' : ''} onClick={() => setEas({ ...eas, authType: 'bearer' })}>
+                {t('eas.bearer')}
+              </button>
+            </div>
+          </div>
+          <div className="row">
+            <div className="field">
+              <label>{t('eas.username')}</label>
+              <input className="input" value={eas.username} placeholder={email} onChange={(e) => setEas({ ...eas, username: e.target.value })} autoComplete="off" />
+              <span className="hint">{t('eas.usernameHint')}</span>
+            </div>
+            <div className="field">
+              <label>{eas.authType === 'basic' ? t('auth.password') : t('eas.token')}</label>
+              <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" placeholder={account ? '••••••••' : ''} />
+              {account && <span className="hint">{t('settings.passwordKeep')}</span>}
+            </div>
+          </div>
+          <label className="checkbox" style={{ marginBottom: 12 }}>
+            <input type="checkbox" checked={!!eas.allowSelfSigned} onChange={(e) => setEas({ ...eas, allowSelfSigned: e.target.checked })} />
+            {t('settings.allowSelfSigned')}
+          </label>
+        </>
       ) : (
         <>
           <div className="field">
@@ -300,6 +364,130 @@ export function AccountEditor({ account, onDone }: { account?: AccountDTO; onDon
       )}
 
       {account && <IdentityEditor account={account} />}
+      {account && <ShareEditor account={account} />}
+    </div>
+  );
+}
+
+/** Ansicht für Mitglieder eines Team-Postfachs: nur Information, keine Bearbeitung */
+function SharedAccountInfo({ account, onDone }: { account: AccountDTO; onDone: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <div>
+      <h3>{account.name}</h3>
+      <div className="alert info">
+        <UsersRound size={16} style={{ flex: 'none' }} />
+        {t('share.managedBy', {
+          name: account.owner?.displayName,
+          access: t(account.access === 'full' ? 'share.full' : 'share.read'),
+        })}
+      </div>
+      <p className="muted">
+        {account.email}
+        <br />
+        {t(account.access === 'full' ? 'share.fullDesc' : 'share.readDesc')}
+      </p>
+      {account.access === 'full' && (
+        <>
+          <h3>{t('settings.identities')}</h3>
+          <div className="card-list">
+            {account.identities.map((i) => (
+              <div key={i.id} className="card">
+                {i.isDefault && <Star size={16} style={{ color: 'var(--highlight)' }} fill="currentColor" />}
+                <div className="grow">
+                  <div className="title">{i.name || i.email}</div>
+                  <div className="sub">{i.email}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+      <button className="btn" style={{ marginTop: 16 }} onClick={onDone}>
+        {t('common.back')}
+      </button>
+    </div>
+  );
+}
+
+/** Freigabe eines eigenen Postfachs an Gruppen (Team-Postfach) */
+function ShareEditor({ account }: { account: AccountDTO }) {
+  const { t } = useTranslation();
+  const qc = useQueryClient();
+  const groups = useQuery({
+    queryKey: ['groups'],
+    queryFn: () => api.get<{ id: string; name: string; memberCount: number }[]>('/api/groups'),
+  });
+  const [busy, setBusy] = useState(false);
+  const shares = account.shares ?? [];
+
+  const write = async (next: AccountShareDTO[]) => {
+    setBusy(true);
+    try {
+      await api.put(`${accountUrl(account.id)}/shares`, { shares: next.map(({ groupId, permission }) => ({ groupId, permission })) });
+      await qc.invalidateQueries({ queryKey: keys.accounts });
+    } catch (e) {
+      toast((e as Error).message, { kind: 'error' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const available = (groups.data ?? []).filter((g) => !shares.some((s) => s.groupId === g.id));
+
+  return (
+    <div style={{ marginTop: 24 }}>
+      <h3>{t('share.title')}</h3>
+      <p className="muted" style={{ marginTop: 0 }}>
+        {t('share.desc')}
+      </p>
+      {shares.length === 0 && <p className="muted">{t('share.none')}</p>}
+      <div className="card-list">
+        {shares.map((s) => (
+          <div key={s.groupId} className="card">
+            <UsersRound size={18} className="muted" />
+            <div className="grow">
+              <div className="title">{s.groupName}</div>
+              <div className="sub">{t(s.permission === 'full' ? 'share.fullDesc' : 'share.readDesc')}</div>
+            </div>
+            <select
+              className="select"
+              style={{ width: 'auto' }}
+              value={s.permission}
+              disabled={busy}
+              onChange={(e) =>
+                void write(shares.map((x) => (x.groupId === s.groupId ? { ...x, permission: e.target.value as SharePermission } : x)))
+              }
+            >
+              <option value="read">{t('share.read')}</option>
+              <option value="full">{t('share.full')}</option>
+            </select>
+            <button className="icon-btn" title={t('common.delete')} disabled={busy} onClick={() => void write(shares.filter((x) => x.groupId !== s.groupId))}>
+              <Trash2 size={16} />
+            </button>
+          </div>
+        ))}
+      </div>
+      {groups.data && groups.data.length === 0 && <p className="muted">{t('share.noGroups')}</p>}
+      {available.length > 0 && (
+        <select
+          className="select"
+          style={{ marginTop: 8, width: 'auto' }}
+          value=""
+          disabled={busy}
+          onChange={(e) => {
+            const g = available.find((x) => x.id === e.target.value);
+            if (g) void write([...shares, { groupId: g.id, groupName: g.name, permission: 'read' }]);
+          }}
+        >
+          <option value="">+ {t('share.addGroup')}</option>
+          {available.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.name} ({g.memberCount})
+            </option>
+          ))}
+        </select>
+      )}
     </div>
   );
 }

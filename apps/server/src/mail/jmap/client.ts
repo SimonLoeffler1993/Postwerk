@@ -17,7 +17,7 @@ export interface JmapSession {
   state: string;
   capabilities: Record<string, unknown>;
   primaryAccounts: Record<string, string>;
-  accounts: Record<string, { name: string; isPersonal: boolean; accountCapabilities: Record<string, unknown> }>;
+  accounts: Record<string, { name: string; isPersonal: boolean; isReadOnly?: boolean; accountCapabilities: Record<string, unknown> }>;
 }
 
 export type Invocation = [name: string, args: Record<string, unknown>, callId: string];
@@ -95,6 +95,16 @@ export class JmapClient {
     return (await this.getSession()).primaryAccounts[CAP_MAIL];
   }
 
+  /** Alle Konten mit JMAP Mail: das eigene zuerst, danach freigegebene (andere Benutzer, Gruppen) */
+  async mailAccounts(): Promise<{ id: string; name: string; primary: boolean; readOnly: boolean }[]> {
+    const s = await this.getSession();
+    const primary = s.primaryAccounts[CAP_MAIL];
+    return Object.entries(s.accounts ?? {})
+      .filter(([id, a]) => id === primary || CAP_MAIL in (a.accountCapabilities ?? {}))
+      .map(([id, a]) => ({ id, name: a.name || id, primary: id === primary, readOnly: !!a.isReadOnly }))
+      .sort((a, b) => Number(b.primary) - Number(a.primary) || a.name.localeCompare(b.name));
+  }
+
   async hasSubmission(): Promise<boolean> {
     return CAP_SUBMISSION in (await this.getSession()).capabilities;
   }
@@ -126,9 +136,9 @@ export class JmapClient {
     return out;
   }
 
-  async upload(data: Buffer, type: string): Promise<{ blobId: string; size: number; type: string }> {
+  async upload(data: Buffer, type: string, accountId?: string): Promise<{ blobId: string; size: number; type: string }> {
     const s = await this.getSession();
-    const url = s.uploadUrl.replace('{accountId}', encodeURIComponent(await this.accountId()));
+    const url = s.uploadUrl.replace('{accountId}', encodeURIComponent(accountId ?? (await this.accountId())));
     const res = await this.request(url, {
       method: 'POST',
       headers: { 'Content-Type': type },
@@ -138,10 +148,10 @@ export class JmapClient {
     return (await res.json()) as { blobId: string; size: number; type: string };
   }
 
-  async download(blobId: string, name = 'download', type = 'application/octet-stream'): Promise<Buffer> {
+  async download(blobId: string, name = 'download', type = 'application/octet-stream', accountId?: string): Promise<Buffer> {
     const s = await this.getSession();
     const url = s.downloadUrl
-      .replace('{accountId}', encodeURIComponent(await this.accountId()))
+      .replace('{accountId}', encodeURIComponent(accountId ?? (await this.accountId())))
       .replace('{blobId}', encodeURIComponent(blobId))
       .replace('{name}', encodeURIComponent(name))
       .replace('{type}', encodeURIComponent(type));

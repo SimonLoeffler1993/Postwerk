@@ -122,7 +122,7 @@ export function Ribbon() {
               <RBtn large={big} primary icon={<SquarePen size={L} />} label={t('ribbon.newMail')} onClick={() => void a.compose('new')} />
             </Group>
             <Group label={t('ribbon.groupDelete')}>
-              <RBtn large={big} icon={<Trash2 size={L} />} label={t('ribbon.delete')} disabled={!a.hasTarget} onClick={() => a.remove()} />
+              <RBtn large={big} icon={<Trash2 size={L} />} label={t('ribbon.delete')} disabled={!a.hasTarget || !a.canWrite} onClick={() => a.remove()} />
               <RBtn large={big} icon={<Archive size={L} />} label={t('ribbon.archive')} disabled={!a.hasTarget || !a.canArchive} onClick={() => a.archive()} />
               <RBtn large={big} icon={<ShieldAlert size={L} />} label={t('ribbon.junk')} disabled={!a.hasTarget || !a.canJunk} onClick={() => a.junk()} />
             </Group>
@@ -136,15 +136,15 @@ export function Ribbon() {
                 large={big}
                 icon={<FolderInput size={L} />}
                 label={t('ribbon.moveTo')}
-                disabled={!a.hasTarget}
-                onClick={(e) => menu.open(e.currentTarget, folderMenuItems(mailboxes ?? [], (id) => a.moveTo(id), a.currentMailbox?.id))}
+                disabled={!a.hasTarget || !a.canWrite}
+                onClick={(e) => menu.open(e.currentTarget, folderMenuItems(mailboxes ?? [], (id) => a.moveTo(id), a.currentMailbox?.id, a.account))}
               />
             </Group>
             <Group label={t('ribbon.groupTags')}>
               <div className="r-stack">
-                <RBtn icon={<MailOpen size={S} />} label={t('ribbon.markRead')} disabled={!a.hasTarget} onClick={() => a.setSeen(true)} />
-                <RBtn icon={<Mail size={S} />} label={t('ribbon.markUnread')} disabled={!a.hasTarget} onClick={() => a.setSeen(false)} />
-                <RBtn icon={<Flag size={S} />} label={t('ribbon.flag')} disabled={!a.hasTarget} onClick={a.toggleFlag} />
+                <RBtn icon={<MailOpen size={S} />} label={t('ribbon.markRead')} disabled={!a.hasTarget || !a.canSeen} onClick={() => a.setSeen(true)} />
+                <RBtn icon={<Mail size={S} />} label={t('ribbon.markUnread')} disabled={!a.hasTarget || !a.canSeen} onClick={() => a.setSeen(false)} />
+                <RBtn icon={<Flag size={S} />} label={t('ribbon.flag')} disabled={!a.hasTarget || !a.canWrite} onClick={a.toggleFlag} />
               </div>
             </Group>
             <Group label={t('ribbon.groupSync')}>

@@ -11,6 +11,7 @@ import {
   useFlagMutation,
   useMailboxes,
   useMoveMutation,
+  useAccounts,
   type ListFilter,
 } from '../api/hooks';
 import { toast, useUi, type ComposeMode } from '../store/ui';
@@ -61,6 +62,8 @@ export function useMailActions() {
   const qc = useQueryClient();
   const { accountId, mailboxId, messageId, go } = useMailRoute();
   const { data: mailboxes } = useMailboxes(accountId);
+  const { data: accounts } = useAccounts();
+  const account = accounts?.find((a) => a.id === accountId);
   const flag = useFlagMutation();
   const move = useMoveMutation();
   const del = useDeleteMutation();
@@ -74,6 +77,10 @@ export function useMailActions() {
   const trash = roleMailbox(mailboxes, 'trash');
   const archive = roleMailbox(mailboxes, 'archive');
   const junk = roleMailbox(mailboxes, 'junk');
+  /** Schreibrechte: Team-Postfach mit Lesezugriff bzw. schreibgeschützter Server-Ordner */
+  const canWrite = account?.access !== 'read' && !current?.readOnly;
+  /** Gelesen-Status ändern ist auch mit Lesezugriff erlaubt (nicht aber in schreibgeschützten Ordnern) */
+  const canSeen = !current?.readOnly;
 
   /** Nach dem Entfernen: nächste Nachricht öffnen (wie in Desktop-Clients) */
   const advance = useCallback(
@@ -94,12 +101,15 @@ export function useMailActions() {
   const actions = {
     targetIds,
     hasTarget: targetIds.length > 0,
-    canArchive: !!archive && current?.role !== 'archive',
-    canJunk: !!junk && current?.role !== 'junk',
+    canArchive: canWrite && !!archive && current?.role !== 'archive',
+    canJunk: canWrite && !!junk && current?.role !== 'junk',
+    canWrite,
+    canSeen,
+    account,
     currentMailbox: current,
 
     remove: (permanent = false, ids: string[] = targetIds) => {
-      if (!accountId || !ids.length) return;
+      if (!accountId || !ids.length || !canWrite) return;
       del.mutate(
         { accountId, ids, permanent: permanent || current?.role === 'trash' || !trash },
         { onError: (e) => toast((e as Error).message, { kind: 'error' }) },
@@ -109,7 +119,7 @@ export function useMailActions() {
     },
 
     moveTo: (target: string, ids: string[] = targetIds) => {
-      if (!accountId || !ids.length || target === mailboxId) return;
+      if (!accountId || !ids.length || target === mailboxId || !canWrite) return;
       move.mutate(
         { accountId, ids, targetMailboxId: target },
         { onError: (e) => toast((e as Error).message, { kind: 'error' }) },
@@ -122,7 +132,7 @@ export function useMailActions() {
     junk: (ids?: string[]) => junk && actions.moveTo(junk.id, ids),
 
     setSeen: (seen: boolean, ids = targetIds) => {
-      if (!accountId || !ids.length) return;
+      if (!accountId || !ids.length || !canSeen) return;
       flag.mutate({ accountId, ids, seen, mailboxId });
     },
 
@@ -133,7 +143,7 @@ export function useMailActions() {
     },
 
     toggleFlag: () => {
-      if (!accountId || !targetIds.length) return;
+      if (!accountId || !targetIds.length || !canWrite) return;
       const s = summaries();
       const allFlagged = s.length > 0 && s.every((m) => m?.flagged);
       flag.mutate({ accountId, ids: targetIds, flagged: !allFlagged, mailboxId });

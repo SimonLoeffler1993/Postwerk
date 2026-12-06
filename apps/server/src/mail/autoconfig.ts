@@ -63,13 +63,67 @@ async function detectJmap(domain: string): Promise<string | null> {
   return null;
 }
 
+const AD_RESPONSE = 'http://schemas.microsoft.com/exchange/autodiscover/mobilesync/responseschema/2006';
+
+/** Aus einer Autodiscover-Antwort (POX, mobilesync) die ActiveSync-URL lesen */
+export function parseAutodiscoverXml(xml: string): string | null {
+  const block = xml.match(/<Action>([\s\S]*?)<\/Action>/i)?.[1] ?? xml;
+  const servers = [...block.matchAll(/<Server>([\s\S]*?)<\/Server>/gi)].map((m) => m[1]);
+  for (const s of servers) {
+    if (!/<Type>\s*MobileSync\s*<\/Type>/i.test(s)) continue;
+    const url = s.match(/<Url>\s*([^<\s]+)\s*<\/Url>/i)?.[1];
+    if (url && /^https:\/\//i.test(url)) return url;
+  }
+  return null;
+}
+
+async function probe(url: string, init: RequestInit, timeoutMs = 5000) {
+  try {
+    const res = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs), redirect: 'manual' });
+    return { status: res.status, headers: res.headers, text: res.status === 200 ? await res.text() : '' };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * ActiveSync-Server finden: Autodiscover (POX, ohne Anmeldung – klappt bei manchen Servern),
+ * sonst typische Hosts auf einen ActiveSync-Endpunkt prüfen (401 = vorhanden, verlangt Anmeldung).
+ */
+async function detectEas(email: string, domain: string): Promise<string | null> {
+  const body =
+    '<?xml version="1.0" encoding="utf-8"?>' +
+    '<Autodiscover xmlns="http://schemas.microsoft.com/exchange/autodiscover/mobilesync/requestschema/2006">' +
+    `<Request><EMailAddress>${email.replace(/[<>&"']/g, '')}</EMailAddress><AcceptableResponseSchema>${AD_RESPONSE}</AcceptableResponseSchema></Request>` +
+    '</Autodiscover>';
+  const ad = await Promise.all(
+    [`https://autodiscover.${domain}/autodiscover/autodiscover.xml`, `https://${domain}/autodiscover/autodiscover.xml`].map((u) =>
+      probe(u, { method: 'POST', body, headers: { 'Content-Type': 'text/xml' } }),
+    ),
+  );
+  for (const r of ad) {
+    const url = r?.status === 200 ? parseAutodiscoverXml(r.text) : null;
+    if (url) return url;
+  }
+  const hosts = [`mail.${domain}`, domain, `autodiscover.${domain}`];
+  const results = await Promise.all(hosts.map((h) => probe(`https://${h}/Microsoft-Server-ActiveSync`, { method: 'OPTIONS' })));
+  for (let i = 0; i < hosts.length; i++) {
+    const r = results[i];
+    if (r && (r.status === 401 || (r.status === 200 && r.headers.has('ms-asprotocolversions')))) {
+      return `https://${hosts[i]}/Microsoft-Server-ActiveSync`;
+    }
+  }
+  return null;
+}
+
 export async function autoconfigure(email: string): Promise<AutoconfigResultDTO> {
   const domain = email.split('@')[1]?.toLowerCase();
-  const result: AutoconfigResultDTO = { jmap: null, imap: null, source: [] };
+  const result: AutoconfigResultDTO = { jmap: null, imap: null, eas: null, source: [] };
   if (!domain) return result;
 
-  const [jmap, imapFromXml] = await Promise.all([
+  const [jmap, eas, imapFromXml] = await Promise.all([
     detectJmap(domain),
+    detectEas(email, domain),
     (async () => {
       const urls = [
         `https://autoconfig.${domain}/mail/config-v1.1.xml?emailaddress=${encodeURIComponent(email)}`,
@@ -90,6 +144,10 @@ export async function autoconfigure(email: string): Promise<AutoconfigResultDTO>
   if (jmap) {
     result.jmap = { sessionUrl: jmap };
     result.source.push('jmap');
+  }
+  if (eas) {
+    result.eas = { serverUrl: eas };
+    result.source.push('eas');
   }
   if (imapFromXml) {
     result.imap = imapFromXml.parsed;
@@ -117,7 +175,7 @@ export async function autoconfigure(email: string): Promise<AutoconfigResultDTO>
   }
 
   // Raten: mail.domain / imap.domain
-  if (!result.jmap) {
+  if (!result.jmap && !result.eas) {
     result.imap = {
       imapHost: `imap.${domain}`,
       imapPort: 993,

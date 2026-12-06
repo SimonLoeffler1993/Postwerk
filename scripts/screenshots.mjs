@@ -236,6 +236,49 @@ try {
   await page.click('.ribbon-tab >> text=Ansicht');
   await page.click('button:has-text("Hell")');
 
+  console.log('▶ Team-Postfach');
+  // zweiter Benutzer per API (wie über Einstellungen → Benutzer)
+  const me = await (await page.request.get(`${BASE}/api/auth/me`)).json();
+  const created = await page.request.post(`${BASE}/api/users`, {
+    headers: { 'X-CSRF-Token': me.csrfToken },
+    data: { username: 'bernd', password: 'demo-passwort', displayName: 'Bernd Krause' },
+  });
+  if (!created.ok()) throw new Error(`Benutzer anlegen: HTTP ${created.status()}`);
+  await page.click('button[title="Einstellungen"]');
+  await page.click('.dialog [role=tab] >> text=Gruppen');
+  await page.click('.dialog button:has-text("Gruppe anlegen")');
+  await page.locator('.dialog input').last().fill('Support');
+  await page.locator('.dialog .btn.primary', { hasText: 'OK' }).click();
+  await page.locator('.dialog .card', { hasText: 'Support' }).locator('button:has-text("Mitglieder")').click();
+  await page.locator('.member-grid label', { hasText: 'bernd' }).locator('input').click();
+  await page.waitForSelector('.dialog .card .sub:has-text("Bernd Krause")');
+  await shot(page, 'groups');
+  await page.click('.dialog [role=tab] >> text=Postfächer');
+  await page.locator('.dialog .card', { hasText: 'Homelab' }).click();
+  const shareTitle = page.locator('.dialog h3', { hasText: 'Freigabe' });
+  await shareTitle.scrollIntoViewIfNeeded();
+  await page.locator('.dialog select:has(option:text("+ Gruppe hinzufügen"))').selectOption({ label: 'Support (1)' });
+  await page.locator('.dialog .card', { hasText: 'Support' }).locator('select').selectOption('full');
+  await page.waitForSelector('.dialog .card .sub:has-text("Zusätzlich senden")');
+  await shareTitle.scrollIntoViewIfNeeded();
+  await shot(page, 'share');
+  await page.keyboard.press('Escape');
+
+  // Sicht des Teammitglieds
+  const team = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'de-DE' });
+  const b = await team.newPage();
+  await b.goto(`${BASE}/login`);
+  await b.fill('#u', 'bernd');
+  await b.fill('#p', 'demo-passwort');
+  await b.click('button[type=submit]');
+  await b.waitForSelector('text=Team-Postfächer');
+  await b.waitForSelector('.msg');
+  await b.addStyleTag({ content: '.toasts{display:none!important}' });
+  await b.locator('.msg', { hasText: 'Projektplan Q1' }).click();
+  await b.waitForSelector('.reader-subject');
+  await shot(b, 'team');
+  await team.close();
+
   console.log('▶ Mobil');
   const mobile = await browser.newContext({
     viewport: { width: 390, height: 844 },

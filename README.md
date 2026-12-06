@@ -1,7 +1,7 @@
 # Postwerk
 
-**Selbst gehosteter Web-Mailer fürs Homelab.** Klassisch über IMAP/SMTP, zukunftssicher über JMAP.
-Mehrere Benutzer, mehrere Postfächer, installierbar als App (PWA) mit Push-Benachrichtigungen.
+**Selbst gehosteter Web-Mailer fürs Homelab.** Klassisch über IMAP/SMTP, zukunftssicher über JMAP, dazu Exchange ActiveSync.
+Mehrere Benutzer, mehrere Postfächer, Team-Postfächer, installierbar als App (PWA) mit Push-Benachrichtigungen.
 Die Oberfläche orientiert sich an bekannten Office-Programmen (Menüband, Ordnerbereich, Lesebereich), hat aber ein eigenes Design.
 
 [![Docker-Image](https://github.com/SimonLoeffler1993/Postwerk/actions/workflows/docker.yml/badge.svg)](https://github.com/SimonLoeffler1993/Postwerk/actions/workflows/docker.yml)
@@ -10,9 +10,14 @@ Die Oberfläche orientiert sich an bekannten Office-Programmen (Menüband, Ordne
 
 ## Funktionen
 
-- **Protokolle:** IMAP + SMTP (TLS/STARTTLS, auch selbstsignierte Zertifikate) sowie JMAP (RFC 8620/8621)
+- **Protokolle:**
+  - IMAP + SMTP (TLS/STARTTLS, auch selbstsignierte Zertifikate)
+  - JMAP (RFC 8620/8621)
+  - Exchange ActiveSync 14.x/16.x (Exchange, grommunio, Kopano, Zimbra, SOGo …)
 - **Mehrbenutzer:** Admin legt Benutzer an, optional mit Selbstregistrierung. Jeder Benutzer hat beliebig viele Postfächer.
-- **Echtzeit:** IMAP IDLE und JMAP EventSource. Neue Mails erscheinen ohne Neuladen (WebSocket).
+- **Team-Postfächer:** Ein Postfach wird einmal eingerichtet und für Gruppen freigegeben, mit *Lesen* oder *Vollzugriff* ([mehr](#team-postfächer--freigaben)).
+- **Server-Freigaben:** Freigegebene und öffentliche IMAP-Ordner (Namespaces, ACL) sowie freigegebene JMAP-Konten erscheinen unter „Freigegeben“.
+- **Echtzeit:** IMAP IDLE, JMAP EventSource und ActiveSync Ping. Neue Mails erscheinen ohne Neuladen (WebSocket).
 - **Push:** Web Push (VAPID) auch bei geschlossener App, mit App-Badge
 - **PWA:** installierbar auf Desktop und Smartphone, Offline-App-Shell
 - **Mail:**
@@ -48,6 +53,10 @@ Die Oberfläche orientiert sich an bekannten Office-Programmen (Menüband, Ordne
       <img src="docs/screenshots/mobile-read.png" alt="Mobile Ansicht – Nachricht" width="45%"><br>
       <sub>Mobil bzw. als installierte App</sub>
     </td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/share.png" alt="Postfach für eine Gruppe freigeben"><br><sub>Postfach für die Gruppe „Support“ freigeben</sub></td>
+    <td width="50%"><img src="docs/screenshots/team.png" alt="Team-Postfach aus Sicht eines Gruppenmitglieds"><br><sub>Dasselbe Postfach aus Sicht eines Teammitglieds</sub></td>
   </tr>
 </table>
 
@@ -97,7 +106,7 @@ sucht die Server über JMAP-Discovery, Autoconfig, die Thunderbird-Datenbank und
 ### Daten & Backup
 
 Alles liegt in `./data`:
-- `postwerk.db`: SQLite mit Benutzern, Postfach-Einstellungen und Push-Abos
+- `postwerk.db`: SQLite mit Benutzern, Gruppen, Postfach-Einstellungen, Push-Abos und dem ActiveSync-Cache
 - `secret.key`: nur wenn kein `APP_SECRET` gesetzt ist
 - `uploads/`: temporäre Anhänge
 
@@ -144,6 +153,45 @@ location / {
 }
 ```
 
+## Team-Postfächer & Freigaben
+
+**Team-Postfächer (in Postwerk):**
+1. Ein Admin legt unter *Einstellungen → Gruppen* Gruppen an und ordnet Benutzer zu.
+2. Der Besitzer eines Postfachs gibt es in dessen Einstellungen unter *Freigabe* für eine oder mehrere Gruppen frei.
+3. Die Mitglieder sehen das Postfach unter **Team-Postfächer**. Das Passwort erfahren sie nicht.
+
+| Recht | erlaubt |
+|---|---|
+| **Lesen** | lesen, Anhänge öffnen, als gelesen/ungelesen markieren |
+| **Vollzugriff** | zusätzlich senden (mit den Identitäten des Postfachs), Entwürfe, verschieben, löschen, kennzeichnen, Ordner verwalten |
+
+Hat ein Benutzer über mehrere Gruppen Zugriff, gilt das höchste Recht. Nur der Besitzer darf das
+Postfach bearbeiten, löschen und freigeben. Admins verwalten Gruppen, sehen aber keine fremden Postfächer.
+Der Gelesen-Status liegt auf dem Mailserver und ist deshalb für alle Mitglieder gemeinsam.
+Neue Mails und Push-Benachrichtigungen erreichen alle Mitglieder. Postwerk hält dafür pro Postfach nur eine Verbindung.
+
+**Server-Freigaben (vom Mailserver):**
+- **IMAP:** Ordner aus den Namespaces *Other Users* und *Shared* (RFC 2342), z.B. bei Dovecot, Stalwart oder Cyrus,
+  erscheinen unter „Freigegeben“ bzw. „Öffentliche Ordner“, gruppiert nach Besitzer.
+  Unterstützt der Server ACL (RFC 4314), werden Ordner ohne Schreibrecht als schreibgeschützt markiert.
+- **JMAP:** Weitere Mail-Konten der Session (`isPersonal: false`) erscheinen als eigener Ordnerbaum.
+  Verschieben zwischen eigenem und freigegebenem Konto ist möglich.
+
+## Exchange ActiveSync
+
+Postwerk spricht ActiveSync als Client: Protokollversion 16.1, 16.0, 14.1 oder 14.0, je nachdem, was der Server anbietet.
+
+- **Server-Adresse:** Hostname oder vollständige URL, z.B. `mail.example.com` oder
+  `https://mail.example.com/Microsoft-Server-ActiveSync`. Die Autokonfiguration versucht Autodiscover und typische Hosts.
+- **Benutzername:** meist die E-Mail-Adresse (UPN) oder `DOMÄNE\benutzer`
+- **Anmeldung:** Basic Auth (Benutzername/Passwort) muss auf dem Server erlaubt sein. Exchange Online akzeptiert nur
+  noch OAuth. Ein Zugriffstoken lässt sich als *Bearer-Token* hinterlegen, wird aber nicht automatisch erneuert.
+- **Entwürfe** werden erst ab ActiveSync 16 auf dem Server gespeichert. Bei 14.x ist „Entwurf speichern“ ausgeblendet.
+- **Geräte-Richtlinien:** Postwerk meldet sich als Gerät „Postwerk“ an und bestätigt die Richtlinien des Servers,
+  setzt sie aber nicht um. Fernlöschen wird ignoriert. Erfordert der Server eine Gerätefreigabe, muss ein Admin sie dort erteilen.
+- **Cache:** Nachrichtenlisten liegen in der Postwerk-Datenbank zwischen (`eas_*`-Tabellen). Die Suche läuft über diesen Cache.
+  Beim ersten Öffnen großer Ordner werden ältere Nachrichten beim Blättern nachgeladen.
+
 ## Als App installieren
 
 - **Desktop (Chrome/Edge):** Installieren-Symbol in der Adressleiste oder *Einstellungen → Benachrichtigungen → Jetzt installieren*
@@ -174,7 +222,13 @@ IT_IMAP=1 npm test --workspace=@postwerk/server
 
 # JMAP gegen Stalwart (temporäres Admin-Passwort aus dem Log)
 IT_JMAP=1 IT_JMAP_PASS='<passwort>' npm test --workspace=@postwerk/server
+
+# ActiveSync gegen einen eigenen Server (legt einen Testordner an und räumt auf)
+IT_EAS=1 IT_EAS_URL=https://mail.example.com IT_EAS_USER=user@example.com IT_EAS_PASS='…' \
+  npm test --workspace=@postwerk/server
 ```
+
+ActiveSync wird bei `npm test` außerdem immer gegen einen eingebauten Mock-Server getestet (`apps/server/test/eas-mock.ts`).
 
 ### Screenshots aktualisieren
 
@@ -205,8 +259,9 @@ Dann funktioniert `docker compose pull` ohne Anmeldung.
 packages/shared   Gemeinsame Typen & Zod-Schemas
 apps/server       Fastify-API
   src/mail/         Provider-Schnittstelle, IMAP/SMTP (ImapFlow, Nodemailer), JMAP-Client & -Provider
+  src/mail/eas/     ActiveSync: WBXML, Client (Provisioning), Provider, Sync-Cache
   src/routes/       REST-Endpunkte, WebSocket
-  src/services/     Benutzer, Postfächer, Einstellungen, Uploads
+  src/services/     Benutzer, Gruppen, Postfächer & Freigaben, Einstellungen, Uploads
   src/push/         Web Push
 apps/web          React-Frontend (Vite, TanStack Query, Zustand, TipTap), Service Worker
 scripts/          Screenshot-Skript (Playwright)

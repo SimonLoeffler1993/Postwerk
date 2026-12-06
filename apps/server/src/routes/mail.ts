@@ -6,6 +6,7 @@ import {
   draftSchema,
   flagsSchema,
   moveSchema,
+  type AccountAccess,
   type DraftInput,
   type MessageDTO,
 } from '@postwerk/shared';
@@ -40,9 +41,18 @@ export default async function mailRoutes(
   app.addHook('preHandler', authGuard);
 
   type P = { Params: { accountId: string } };
-  const provider = (req: FastifyRequest<P>): MailProvider => ctx.manager.get(requireUser(req).id, req.params.accountId);
-  const notifyChanged = (req: FastifyRequest<P>, mailboxId: string | null = null) =>
-    ctx.hub.send(requireUser(req).id, { type: 'mailbox.changed', accountId: req.params.accountId, mailboxId });
+  /**
+   * Provider mit Rechteprüfung. Team-Postfächer: 'read' erlaubt Lesen und den
+   * Gelesen-Status, alles Weitere (verschieben, löschen, senden, Ordner) braucht 'full'.
+   */
+  const provider = (req: FastifyRequest<P>, need: AccountAccess = 'read'): MailProvider =>
+    ctx.manager.get(requireUser(req).id, req.params.accountId, need);
+  /** Änderung an alle Benutzer mit Zugriff melden (Team-Postfächer) */
+  const notifyChanged = (req: FastifyRequest<P>, mailboxId: string | null = null) => {
+    for (const uid of ctx.accounts.usersWithAccess(req.params.accountId)) {
+      ctx.hub.send(uid, { type: 'mailbox.changed', accountId: req.params.accountId, mailboxId });
+    }
+  };
 
   /* ------------------------------ Ordner ------------------------------ */
 
@@ -50,21 +60,21 @@ export default async function mailRoutes(
 
   app.post<P>('/api/accounts/:accountId/mailboxes', async (req) => {
     const { name, parentId } = parse(createMailboxSchema, req.body);
-    await run(() => provider(req).createMailbox(name, parentId));
+    await run(() => provider(req, 'full').createMailbox(name, parentId));
     notifyChanged(req);
     return { ok: true };
   });
 
   app.post<P>('/api/accounts/:accountId/mailboxes/rename', async (req) => {
     const { id, name } = parse(z.object({ id: z.string().min(1), name: z.string().trim().min(1).max(200) }), req.body);
-    await run(() => provider(req).renameMailbox(id, name));
+    await run(() => provider(req, 'full').renameMailbox(id, name));
     notifyChanged(req);
     return { ok: true };
   });
 
   app.post<P>('/api/accounts/:accountId/mailboxes/delete', async (req) => {
     const { id } = parse(z.object({ id: z.string().min(1) }), req.body);
-    await run(() => provider(req).deleteMailbox(id));
+    await run(() => provider(req, 'full').deleteMailbox(id));
     notifyChanged(req);
     return { ok: true };
   });
@@ -166,21 +176,22 @@ export default async function mailRoutes(
 
   app.post<P>('/api/accounts/:accountId/messages/flags', async (req) => {
     const { ids, seen, flagged } = parse(flagsSchema, req.body);
-    await run(() => provider(req).setFlags(ids, { seen, flagged }));
+    // Gelesen-Status darf auch Lesezugriff ändern, Kennzeichnen nur mit Vollzugriff
+    await run(() => provider(req, flagged === undefined ? 'read' : 'full').setFlags(ids, { seen, flagged }));
     notifyChanged(req);
     return { ok: true };
   });
 
   app.post<P>('/api/accounts/:accountId/messages/move', async (req) => {
     const { ids, targetMailboxId } = parse(moveSchema, req.body);
-    await run(() => provider(req).move(ids, targetMailboxId));
+    await run(() => provider(req, 'full').move(ids, targetMailboxId));
     notifyChanged(req);
     return { ok: true };
   });
 
   app.post<P>('/api/accounts/:accountId/messages/delete', async (req) => {
     const { ids, permanent } = parse(deleteSchema, req.body);
-    await run(() => provider(req).delete(ids, permanent));
+    await run(() => provider(req, 'full').delete(ids, permanent));
     notifyChanged(req);
     return { ok: true };
   });
@@ -189,9 +200,9 @@ export default async function mailRoutes(
 
   const buildOutgoing = async (req: FastifyRequest<P>, d: DraftInput): Promise<OutgoingMessage> => {
     const user = requireUser(req);
-    const account = ctx.accounts.getRecord(user.id, req.params.accountId);
+    const account = ctx.accounts.getRecord(user.id, req.params.accountId, 'full');
     const identity = d.identityId
-      ? ctx.accounts.getIdentity(user.id, d.identityId)
+      ? ctx.accounts.getIdentity(user.id, d.identityId, 'full')
       : ctx.accounts.defaultIdentity(account.id);
     if (identity && identity.accountId !== account.id) throw badRequest('Identität gehört nicht zu diesem Postfach');
     const from = identity ? { name: identity.name || undefined, address: identity.email } : { address: account.email };
@@ -202,7 +213,7 @@ export default async function mailRoutes(
       attachments.push({ filename: u.filename, contentType: u.contentType, content: u.content });
     }
     if (d.forwardAttachments?.attachmentIds.length) {
-      const p = provider(req);
+      const p = provider(req, 'full');
       for (const attId of d.forwardAttachments.attachmentIds) {
         const a = await run(() => p.getAttachment(d.forwardAttachments!.messageId, attId));
         attachments.push({ filename: a.filename, contentType: a.contentType, content: a.content });
@@ -242,7 +253,7 @@ export default async function mailRoutes(
     const d = parse(draftSchema, req.body);
     if (!d.to.length && !d.cc.length && !d.bcc.length) throw badRequest('Mindestens ein Empfänger ist erforderlich');
     const msg = await buildOutgoing(req, d);
-    await run(() => provider(req).send(msg, { replyToMessageId: d.replyToMessageId, draftId: d.draftId }));
+    await run(() => provider(req, 'full').send(msg, { replyToMessageId: d.replyToMessageId, draftId: d.draftId }));
     for (const id of d.uploads) uploads.remove(user.id, id);
     notifyChanged(req);
     return { ok: true };
@@ -251,7 +262,7 @@ export default async function mailRoutes(
   app.post<P>('/api/accounts/:accountId/drafts', { bodyLimit: 60 * 1024 * 1024 }, async (req) => {
     const d = parse(draftSchema, req.body);
     const msg = await buildOutgoing(req, d);
-    const id = await run(() => provider(req).saveDraft(msg, d.draftId));
+    const id = await run(() => provider(req, 'full').saveDraft(msg, d.draftId));
     notifyChanged(req);
     return { id };
   });
