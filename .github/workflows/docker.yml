@@ -10,8 +10,11 @@ on:
   push:
     branches: [main, master]
     tags: ['v*']
+    # Änderungen nur an der GitHub Page oder an der Doku bauen kein neues Image
+    paths-ignore: ['site/**', '**.md', 'docs/**', '.github/workflows/pages.yml']
   pull_request:
     branches: [main, master]
+    paths-ignore: ['site/**', '**.md', 'docs/**', '.github/workflows/pages.yml']
   workflow_dispatch:
 
 concurrency:

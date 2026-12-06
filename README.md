@@ -65,6 +65,13 @@ Die Oberfläche orientiert sich an bekannten Office-Programmen (Menüband, Ordne
 Ein fertiges Image (amd64 und arm64, z.B. Raspberry Pi) wird bei jedem Merge in den Hauptbranch
 automatisch per GitHub Actions gebaut und unter `ghcr.io/simonloeffler1993/postwerk` veröffentlicht.
 
+> **Compose-Assistent:** Unter **https://simonloeffler1993.github.io/Postwerk/** lässt sich die
+> `docker-compose.yml` Schritt für Schritt zusammenstellen: Port, Datenverzeichnis, Reverse Proxy
+> (Traefik, Caddy, Nginx Proxy Manager), Schlüssel und Optionen. Die Einstellungen stehen wahlweise in der
+> Compose-Datei oder in einer separaten `.env`. Alles läuft im Browser, es wird nichts übertragen.
+
+Oder manuell:
+
 ```bash
 mkdir postwerk && cd postwerk
 curl -LO https://raw.githubusercontent.com/SimonLoeffler1993/Postwerk/master/docker-compose.yml
@@ -100,7 +107,8 @@ sucht die Server über JMAP-Discovery, Autoconfig, die Thunderbird-Datenbank und
 | `MAX_UPLOAD_MB`      | `25`                    | Maximale Größe pro Anhang |
 | `AUTOCONFIG_ISPDB`   | `true`                  | Thunderbird-ISPDB für die Server-Erkennung abfragen (sendet nur die Domain) |
 | `PROXY_ALLOW_PRIVATE`| `false`                 | Bild-Proxy darf private IP-Bereiche abrufen |
-| `TRUST_PROXY`        | `true`                  | `X-Forwarded-*`-Header des Reverse Proxys vertrauen |
+| `TRUST_PROXY`        | `true`                  | `X-Forwarded-*`-Header des Reverse Proxys vertrauen (ohne Proxy auf `false` setzen) |
+| `SESSION_DAYS`       | `30`                    | Gültigkeit einer Anmeldung in Tagen |
 | `LOG_LEVEL`          | `info`                  | `debug`, `info`, `warn`, `error` |
 
 ### Daten & Backup
@@ -242,9 +250,22 @@ npm run build
 npm run screenshots
 ```
 
+### Compose-Assistent (GitHub Page)
+
+Die Seite liegt in `site/`: reines HTML, CSS und JavaScript ohne Build-Schritt.
+
+```bash
+python3 -m http.server -d site 8000   # lokal ansehen: http://localhost:8000
+npm run check:site                    # Playwright-Durchlauf, validiert die erzeugten Dateien mit docker/podman compose
+```
+
+`.github/workflows/pages.yml` veröffentlicht sie bei Änderungen in `site/`. Dafür muss einmalig unter
+*Settings → Pages → Source* **„GitHub Actions“** ausgewählt werden.
+Kommen neue Umgebungsvariablen hinzu, müssen sie in `site/app.js` (`envVars()`) ergänzt werden.
+
 ### Continuous Integration
 
-`.github/workflows/docker.yml` läuft bei jedem Push und Pull Request auf `main`/`master`:
+`.github/workflows/docker.yml` läuft bei jedem Push und Pull Request auf `main`/`master`, nicht aber bei Änderungen nur an `site/` oder an der Doku:
 1. Typprüfung und Unit-Tests
 2. Multi-Arch-Build (`linux/amd64`, `linux/arm64`)
 3. Push nach `ghcr.io`, außer bei Pull Requests
@@ -264,9 +285,10 @@ apps/server       Fastify-API
   src/services/     Benutzer, Gruppen, Postfächer & Freigaben, Einstellungen, Uploads
   src/push/         Web Push
 apps/web          React-Frontend (Vite, TanStack Query, Zustand, TipTap), Service Worker
-scripts/          Screenshot-Skript (Playwright)
+site/             Compose-Assistent (GitHub Page)
+scripts/          Screenshot-Skript und Prüfung der GitHub Page (Playwright)
 docs/screenshots/ Bilder für diese README
-.github/workflows CI: Tests + Docker-Image nach ghcr.io
+.github/workflows CI: Tests + Docker-Image nach ghcr.io, GitHub Page
 ```
 
 Neue Protokolle lassen sich über die Schnittstelle `MailProvider` (`apps/server/src/mail/provider.ts`) ergänzen.
