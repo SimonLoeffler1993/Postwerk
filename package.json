@@ -1,0 +1,28 @@
+{
+  "name": "postwerk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Selbst gehosteter Web-Mailer mit IMAP/SMTP und JMAP – für das Homelab",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "npm run dev --workspace=@postwerk/server & npm run dev --workspace=@postwerk/web",
+    "dev:server": "npm run dev --workspace=@postwerk/server",
+    "dev:web": "npm run dev --workspace=@postwerk/web",
+    "build": "npm run build --workspace=@postwerk/web && npm run build --workspace=@postwerk/server",
+    "start": "node apps/server/dist/index.js",
+    "test": "npm run test --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "format": "prettier --write ."
+  },
+  "devDependencies": {
+    "prettier": "^3.6.0",
+    "typescript": "^5.9.3"
+  }
+}

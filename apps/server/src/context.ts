@@ -1,0 +1,90 @@
+import type { FastifyBaseLogger, FastifyReply, FastifyRequest } from 'fastify';
+import type { UserDTO, RealtimeEvent } from '@postwerk/shared';
+import type { Db } from './db/index.js';
+import { SecretBox } from './lib/crypto.js';
+import { AccountService } from './services/accounts.js';
+import { SettingsService } from './services/settings.js';
+import { UserService, type SessionInfo } from './services/users.js';
+import { MailManager } from './mail/manager.js';
+import { RealtimeHub } from './realtime/hub.js';
+import { PushService } from './push/push.js';
+import { config } from './config.js';
+import { forbidden, unauthorized } from './lib/errors.js';
+import type { AccountRecord, ProviderEvent } from './mail/provider.js';
+import { formatAddress } from '@postwerk/shared';
+
+export const SESSION_COOKIE = 'pw_session';
+
+export interface AppContext {
+  db: Db;
+  box: SecretBox;
+  users: UserService;
+  accounts: AccountService;
+  settings: SettingsService;
+  manager: MailManager;
+  hub: RealtimeHub;
+  push: PushService;
+  log: FastifyBaseLogger;
+}
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    user: UserDTO | null;
+    session: SessionInfo | null;
+  }
+}
+
+export function createContext(db: Db, log: FastifyBaseLogger): AppContext {
+  const box = new SecretBox(config.secret);
+  const users = new UserService(db);
+  const accounts = new AccountService(db, box);
+  const settings = new SettingsService(db);
+  const hub = new RealtimeHub();
+  const push = new PushService(db, settings, log);
+
+  const onEvent = (account: AccountRecord, ev: ProviderEvent) => {
+    const send = (e: RealtimeEvent) => hub.send(account.userId, e);
+    if (ev.type === 'status') {
+      send({ type: 'account.status', accountId: account.id, status: ev.status, error: ev.error });
+    } else if (ev.type === 'changed') {
+      send({ type: 'mailbox.changed', accountId: account.id, mailboxId: ev.mailboxId ?? null });
+    } else if (ev.type === 'new') {
+      send({ type: 'message.new', accountId: account.id, mailboxId: ev.mailboxId, summary: ev.summary });
+      // Push nur, wenn kein Fenster sichtbar ist
+      if (!hub.hasVisible(account.userId) && ev.summary && !ev.summary.seen) {
+        const s = ev.summary;
+        const from = s.from[0] ? s.from[0].name || formatAddress(s.from[0]) : 'Unbekannt';
+        void push.notify(account.userId, {
+          title: from,
+          body: `${s.subject || '(kein Betreff)'}${account.name ? `\n${account.name}` : ''}`,
+          // Ordner-ID wie im Frontend base64url-kodiert (IMAP-Pfade können "/" enthalten)
+          url: `/mail/${encodeURIComponent(account.id)}/${Buffer.from(ev.mailboxId, 'utf8').toString('base64url')}/${encodeURIComponent(s.id)}`,
+          tag: s.id,
+        });
+      }
+    }
+  };
+
+  const manager = new MailManager(accounts, log, onEvent);
+  return { db, box, users, accounts, settings, manager, hub, push, log };
+}
+
+/* --------------------------- Guards --------------------------- */
+
+export function requireUser(req: FastifyRequest): UserDTO {
+  if (!req.user) throw unauthorized();
+  return req.user;
+}
+
+export async function authGuard(req: FastifyRequest, _reply: FastifyReply) {
+  requireUser(req);
+}
+
+export async function adminGuard(req: FastifyRequest, _reply: FastifyReply) {
+  const u = requireUser(req);
+  if (!u.isAdmin) throw forbidden();
+}
+
+export function allowRegistration(ctx: AppContext): boolean {
+  return ctx.settings.get<boolean>('allowRegistration') ?? config.allowRegistrationDefault;
+}

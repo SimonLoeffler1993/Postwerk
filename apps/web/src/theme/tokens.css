@@ -1,0 +1,87 @@
+/* Postwerk Design-Tokens
+ * Eigenständiges Design, inspiriert von Office-Produktivitätsanwendungen:
+ * farbige Titelleiste, Ribbon, Karten-Panels. Akzentfarbe wird zur Laufzeit gesetzt.
+ */
+:root {
+  --accent: #0f6e78;
+  --accent-hover: #0c5a62;
+  --accent-pressed: #0a4b52;
+  --accent-soft: rgba(15, 110, 120, 0.12);
+  --accent-softer: rgba(15, 110, 120, 0.06);
+  --accent-contrast: #ffffff;
+  --highlight: #f5a524;
+
+  --font: system-ui, -apple-system, 'Segoe UI', Roboto, Ubuntu, Cantarell, 'Noto Sans', 'Helvetica Neue', Arial,
+    sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'Cascadia Mono', Menlo, Consolas, monospace;
+
+  --radius-s: 4px;
+  --radius: 6px;
+  --radius-l: 10px;
+  --gap: 6px;
+
+  --titlebar-h: 48px;
+  --ribbon-tabs-h: 36px;
+  --ribbon-body-h: 92px;
+  --ribbon-simple-h: 44px;
+  --row-h: 72px;
+  --folder-h: 32px;
+
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.06), 0 0 1px rgba(0, 0, 0, 0.08);
+  --shadow-2: 0 4px 12px rgba(0, 0, 0, 0.1), 0 0 2px rgba(0, 0, 0, 0.08);
+  --shadow-3: 0 12px 40px rgba(0, 0, 0, 0.18), 0 0 3px rgba(0, 0, 0, 0.1);
+
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+}
+
+:root,
+[data-theme='light'] {
+  color-scheme: light;
+  --bg: #eceef2;
+  --surface: #ffffff;
+  --surface-2: #f6f7f9;
+  --surface-3: #eef0f3;
+  --surface-hover: #f0f2f5;
+  --surface-pressed: #e5e8ec;
+  --border: #dfe2e7;
+  --border-strong: #c9ced6;
+  --text: #1d2125;
+  --text-2: #50575f;
+  --text-3: #7a828b;
+  --danger: #c4314b;
+  --danger-soft: rgba(196, 49, 75, 0.1);
+  --success: #2f7d32;
+  --warning-bg: #fff6e0;
+  --warning-border: #f1d58a;
+  --overlay: rgba(20, 24, 28, 0.38);
+  --focus: var(--accent);
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #16181b;
+  --surface: #212428;
+  --surface-2: #272a2f;
+  --surface-3: #2c3036;
+  --surface-hover: #2b2f35;
+  --surface-pressed: #33383f;
+  --border: #33373d;
+  --border-strong: #454b53;
+  --text: #e7e9ec;
+  --text-2: #b0b6bd;
+  --text-3: #868d96;
+  --danger: #ff6b81;
+  --danger-soft: rgba(255, 107, 129, 0.14);
+  --success: #6cc070;
+  --warning-bg: #3a3220;
+  --warning-border: #6b5a2c;
+  --overlay: rgba(0, 0, 0, 0.55);
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-2: 0 4px 14px rgba(0, 0, 0, 0.45);
+  --shadow-3: 0 12px 40px rgba(0, 0, 0, 0.6);
+}
+
+[data-density='compact'] {
+  --row-h: 54px;
+  --folder-h: 28px;
+}

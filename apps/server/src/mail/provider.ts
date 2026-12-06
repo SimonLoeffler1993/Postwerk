@@ -1,0 +1,112 @@
+import type { AddressDTO, MailboxDTO, MessageListDTO, MessageSummaryDTO, Protocol, ImapConfig, JmapConfig } from '@postwerk/shared';
+import type { ParsedMessage } from './mime.js';
+
+export interface AccountRecord {
+  id: string;
+  userId: string;
+  name: string;
+  email: string;
+  protocol: Protocol;
+  config: ImapConfig | JmapConfig;
+  color: string;
+  sortOrder: number;
+}
+
+export interface AccountSecrets {
+  /** IMAP-Passwort bzw. JMAP-Passwort/Token */
+  password: string;
+  smtpPassword?: string;
+}
+
+export interface ListOptions {
+  offset: number;
+  limit: number;
+  search?: string;
+  unreadOnly?: boolean;
+  flaggedOnly?: boolean;
+}
+
+export interface OutgoingAttachment {
+  filename: string;
+  contentType: string;
+  content: Buffer;
+  cid?: string;
+  inline?: boolean;
+}
+
+export interface OutgoingMessage {
+  from: AddressDTO;
+  to: AddressDTO[];
+  cc: AddressDTO[];
+  bcc: AddressDTO[];
+  subject: string;
+  html: string;
+  text?: string;
+  inReplyTo?: string | null;
+  references?: string[];
+  attachments: OutgoingAttachment[];
+}
+
+export interface SendOptions {
+  /** Ursprungsnachricht als beantwortet markieren */
+  replyToMessageId?: string | null;
+  /** Entwurf nach dem Senden entfernen */
+  draftId?: string | null;
+}
+
+export type ProviderEvent =
+  | { type: 'new'; mailboxId: string; summary: MessageSummaryDTO | null }
+  | { type: 'changed'; mailboxId?: string | null }
+  | { type: 'status'; status: 'ok' | 'error' | 'connecting'; error?: string };
+
+export interface AttachmentContent {
+  filename: string;
+  contentType: string;
+  content: Buffer;
+}
+
+export interface MessageWithFlags {
+  summary: MessageSummaryDTO;
+  parsed: ParsedMessage;
+}
+
+/** Gemeinsame Schnittstelle für IMAP/SMTP und JMAP */
+export interface MailProvider {
+  readonly protocol: Protocol;
+  /** Verbindung + Anmeldung prüfen (wirft bei Fehler) */
+  verify(): Promise<void>;
+  listMailboxes(): Promise<MailboxDTO[]>;
+  createMailbox(name: string, parentId?: string | null): Promise<void>;
+  renameMailbox(id: string, newName: string): Promise<void>;
+  deleteMailbox(id: string): Promise<void>;
+  listMessages(mailboxId: string, opts: ListOptions): Promise<MessageListDTO>;
+  getMessage(id: string): Promise<MessageWithFlags>;
+  getAttachment(messageId: string, attachmentId: string): Promise<AttachmentContent>;
+  setFlags(ids: string[], flags: { seen?: boolean; flagged?: boolean }): Promise<void>;
+  move(ids: string[], targetMailboxId: string): Promise<void>;
+  delete(ids: string[], permanent?: boolean): Promise<void>;
+  send(msg: OutgoingMessage, opts?: SendOptions): Promise<void>;
+  saveDraft(msg: OutgoingMessage, replaceId?: string | null): Promise<string | null>;
+  /** Änderungen beobachten (IDLE / JMAP Push). Gibt eine Abmeldefunktion zurück. */
+  watch(listener: (ev: ProviderEvent) => void): () => void;
+  close(): Promise<void>;
+}
+
+export const ROLE_ORDER: Record<string, number> = {
+  inbox: 0,
+  drafts: 1,
+  sent: 2,
+  archive: 3,
+  junk: 4,
+  trash: 5,
+};
+
+export function sortMailboxes(list: MailboxDTO[]): MailboxDTO[] {
+  return list.sort((a, b) => {
+    const ra = a.role ? (ROLE_ORDER[a.role] ?? 9) : 10;
+    const rb = b.role ? (ROLE_ORDER[b.role] ?? 9) : 10;
+    if (ra !== rb) return ra - rb;
+    if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+    return a.name.localeCompare(b.name, 'de');
+  });
+}

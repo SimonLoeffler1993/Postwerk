@@ -1,0 +1,33 @@
+# Testserver für Entwicklung und Integrationstests
+#
+#   docker compose -f docker-compose.dev.yml up -d
+#
+# greenmail  – einfacher IMAP/SMTP-Testserver, akzeptiert jeden Benutzer (Passwort beliebig)
+#              IMAP 127.0.0.1:3143 (ohne TLS), SMTP 127.0.0.1:3025 (ohne TLS)
+# stalwart   – vollwertiger Mailserver mit JMAP, IMAP und SMTP
+#              Web/JMAP: http://127.0.0.1:18081  (Session: /.well-known/jmap)
+#              Beim ersten Start steht das temporäre Admin-Passwort im Log:
+#                docker compose -f docker-compose.dev.yml logs stalwart | head -20
+
+services:
+  greenmail:
+    image: greenmail/standalone:latest
+    environment:
+      GREENMAIL_OPTS: >-
+        -Dgreenmail.setup.test.smtp -Dgreenmail.setup.test.imap
+        -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.auth.disabled
+    ports:
+      - "127.0.0.1:3025:3025"
+      - "127.0.0.1:3143:3143"
+
+  stalwart:
+    image: stalwartlabs/stalwart:latest
+    ports:
+      - "127.0.0.1:18081:8080"
+      - "127.0.0.1:10143:143"
+      - "127.0.0.1:10587:587"
+    volumes:
+      - stalwart-data:/var/lib/stalwart
+
+volumes:
+  stalwart-data:

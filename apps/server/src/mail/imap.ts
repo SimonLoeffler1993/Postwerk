@@ -1,0 +1,525 @@
+import { ImapFlow, type FetchMessageObject, type MessageStructureObject, type SearchObject } from 'imapflow';
+import nodemailer from 'nodemailer';
+import type { FastifyBaseLogger } from 'fastify';
+import type { AddressDTO, ImapConfig, MailboxDTO, MailboxRole, MessageListDTO, MessageSummaryDTO } from '@postwerk/shared';
+import {
+  sortMailboxes,
+  type AccountRecord,
+  type AccountSecrets,
+  type AttachmentContent,
+  type ListOptions,
+  type MailProvider,
+  type MessageWithFlags,
+  type OutgoingMessage,
+  type ProviderEvent,
+  type SendOptions,
+} from './provider.js';
+import { buildRaw, decodePart, htmlToText, makePreview, newMessageId, parseRaw, type ParsedMessage } from './mime.js';
+import { LruCache } from '../lib/lru.js';
+import { HttpError } from '../lib/errors.js';
+
+/* ------------------------- ID-Kodierung ------------------------- */
+
+export function encodeMsgId(path: string, uid: number): string {
+  return Buffer.from(`${uid}\n${path}`, 'utf8').toString('base64url');
+}
+
+export function decodeMsgId(id: string): { path: string; uid: number } {
+  const raw = Buffer.from(id, 'base64url').toString('utf8');
+  const nl = raw.indexOf('\n');
+  const uid = Number(raw.slice(0, nl));
+  if (nl < 1 || !Number.isInteger(uid)) throw new HttpError(400, 'Ungültige Nachrichten-ID');
+  return { uid, path: raw.slice(nl + 1) };
+}
+
+function groupByPath(ids: string[]): Map<string, number[]> {
+  const map = new Map<string, number[]>();
+  for (const id of ids) {
+    const { path, uid } = decodeMsgId(id);
+    if (!map.has(path)) map.set(path, []);
+    map.get(path)!.push(uid);
+  }
+  return map;
+}
+
+const SPECIAL_USE: Record<string, MailboxRole> = {
+  '\\Inbox': 'inbox',
+  '\\Sent': 'sent',
+  '\\Drafts': 'drafts',
+  '\\Trash': 'trash',
+  '\\Junk': 'junk',
+  '\\Archive': 'archive',
+};
+
+/* ------------------------ Hilfsfunktionen ------------------------ */
+
+function addr(list?: { name?: string; address?: string }[]): AddressDTO[] {
+  return (list ?? [])
+    .filter((a) => a.address)
+    .map((a) => ({ name: a.name || undefined, address: a.address! }));
+}
+
+function hasAttachments(node?: MessageStructureObject): boolean {
+  if (!node) return false;
+  if (node.childNodes?.length) return node.childNodes.some(hasAttachments);
+  const type = (node.type || '').toLowerCase();
+  if (node.disposition?.toLowerCase() === 'attachment') return true;
+  if (type.startsWith('text/') || type.startsWith('multipart/')) return false;
+  // Inline-Bilder mit Content-ID gelten nicht als Anhang
+  if (node.id || node.disposition?.toLowerCase() === 'inline') return false;
+  return true;
+}
+
+/** Ersten lesbaren Textteil für die Vorschau finden */
+function findPreviewPart(node?: MessageStructureObject): MessageStructureObject | null {
+  if (!node) return null;
+  const stack: MessageStructureObject[] = [node];
+  let html: MessageStructureObject | null = null;
+  while (stack.length) {
+    const n = stack.shift()!;
+    if (n.childNodes?.length) {
+      stack.unshift(...n.childNodes);
+      continue;
+    }
+    if (n.disposition?.toLowerCase() === 'attachment') continue;
+    const t = (n.type || '').toLowerCase();
+    if (t === 'text/plain') return n;
+    if (t === 'text/html' && !html) html = n;
+  }
+  return html;
+}
+
+function toSummary(msg: FetchMessageObject, path: string): MessageSummaryDTO {
+  const flags = msg.flags ?? new Set<string>();
+  const env = msg.envelope;
+  const date = env?.date ? new Date(env.date) : msg.internalDate ? new Date(msg.internalDate) : new Date(0);
+  return {
+    id: encodeMsgId(path, msg.uid),
+    mailboxId: path,
+    threadId: msg.threadId ?? null,
+    from: addr(env?.from),
+    to: addr(env?.to),
+    subject: env?.subject ?? '',
+    preview: '',
+    date: (isNaN(date.getTime()) ? new Date(0) : date).toISOString(),
+    seen: flags.has('\\Seen'),
+    flagged: flags.has('\\Flagged'),
+    answered: flags.has('\\Answered'),
+    draft: flags.has('\\Draft'),
+    hasAttachments: hasAttachments(msg.bodyStructure),
+    size: msg.size ?? 0,
+  };
+}
+
+const SUMMARY_QUERY = {
+  uid: true,
+  flags: true,
+  envelope: true,
+  bodyStructure: true,
+  internalDate: true,
+  size: true,
+  threadId: true,
+} as const;
+
+/* --------------------------- Provider --------------------------- */
+
+export class ImapSmtpProvider implements MailProvider {
+  readonly protocol = 'imap' as const;
+  private client: ImapFlow | null = null;
+  private connecting: Promise<ImapFlow> | null = null;
+  private roles = new Map<MailboxRole, string>();
+  private delimiter = '/';
+  private cache = new LruCache<string, ParsedMessage>(30);
+  private cfg: ImapConfig;
+
+  constructor(
+    private account: AccountRecord,
+    private secrets: AccountSecrets,
+    private log: FastifyBaseLogger,
+  ) {
+    this.cfg = account.config as ImapConfig;
+  }
+
+  private newClient(): ImapFlow {
+    const c = this.cfg;
+    return new ImapFlow({
+      host: c.imapHost,
+      port: c.imapPort,
+      secure: c.imapSecurity === 'tls',
+      doSTARTTLS: c.imapSecurity === 'starttls' ? true : c.imapSecurity === 'none' ? false : undefined,
+      auth: { user: c.username, pass: this.secrets.password },
+      tls: { rejectUnauthorized: !c.allowSelfSigned },
+      logger: false,
+      clientInfo: { name: 'Postwerk' },
+      connectionTimeout: 20_000,
+      greetingTimeout: 15_000,
+      socketTimeout: 5 * 60_000,
+      maxIdleTime: 4 * 60_000,
+      missingIdleCommand: 'NOOP',
+    });
+  }
+
+  private async imap(): Promise<ImapFlow> {
+    if (this.client?.usable) return this.client;
+    if (this.connecting) return this.connecting;
+    this.connecting = (async () => {
+      const client = this.newClient();
+      client.on('error', (err) => this.log.warn({ err, account: this.account.id }, 'IMAP-Fehler'));
+      client.on('close', () => {
+        if (this.client === client) this.client = null;
+      });
+      await client.connect();
+      this.client = client;
+      return client;
+    })();
+    try {
+      return await this.connecting;
+    } finally {
+      this.connecting = null;
+    }
+  }
+
+  private async withMailbox<T>(path: string, fn: (c: ImapFlow) => Promise<T>, readOnly = false): Promise<T> {
+    const c = await this.imap();
+    const lock = await c.getMailboxLock(path, { readOnly });
+    try {
+      return await fn(c);
+    } finally {
+      lock.release();
+    }
+  }
+
+  async verify(): Promise<void> {
+    const c = this.newClient();
+    try {
+      await c.connect();
+    } finally {
+      await c.logout().catch(() => c.close());
+    }
+    const transport = this.smtp();
+    try {
+      await transport.verify();
+    } finally {
+      transport.close();
+    }
+  }
+
+  async listMailboxes(): Promise<MailboxDTO[]> {
+    const c = await this.imap();
+    const list = await c.list({ statusQuery: { messages: true, unseen: true } });
+    this.roles.clear();
+    const out: MailboxDTO[] = [];
+    for (const mb of list) {
+      if (mb.flags.has('\\NonExistent')) continue;
+      this.delimiter = mb.delimiter || this.delimiter;
+      let role = mb.specialUse ? (SPECIAL_USE[mb.specialUse] ?? null) : null;
+      if (mb.path.toUpperCase() === 'INBOX') role = 'inbox';
+      if (role && !this.roles.has(role)) this.roles.set(role, mb.path);
+      out.push({
+        id: mb.path,
+        name: role === 'inbox' ? 'INBOX' : mb.name,
+        parentId: mb.parentPath || null,
+        role,
+        unread: mb.status?.unseen ?? 0,
+        total: mb.status?.messages ?? 0,
+        sortOrder: 0,
+        delimiter: mb.delimiter,
+      });
+    }
+    return sortMailboxes(out);
+  }
+
+  private async rolePath(role: MailboxRole): Promise<string | null> {
+    if (!this.roles.size) await this.listMailboxes();
+    return this.roles.get(role) ?? null;
+  }
+
+  async createMailbox(name: string, parentId?: string | null): Promise<void> {
+    const c = await this.imap();
+    if (!this.roles.size) await this.listMailboxes();
+    await c.mailboxCreate(parentId ? `${parentId}${this.delimiter}${name}` : name);
+  }
+
+  async renameMailbox(id: string, newName: string): Promise<void> {
+    const c = await this.imap();
+    if (!this.roles.size) await this.listMailboxes();
+    const idx = id.lastIndexOf(this.delimiter);
+    const target = idx >= 0 ? `${id.slice(0, idx)}${this.delimiter}${newName}` : newName;
+    await c.mailboxRename(id, target);
+  }
+
+  async deleteMailbox(id: string): Promise<void> {
+    const c = await this.imap();
+    await c.mailboxDelete(id);
+  }
+
+  async listMessages(path: string, opts: ListOptions): Promise<MessageListDTO> {
+    return this.withMailbox(
+      path,
+      async (c) => {
+        const exists = c.mailbox ? c.mailbox.exists : 0;
+        const items: MessageSummaryDTO[] = [];
+        const structures = new Map<number, MessageStructureObject | undefined>();
+        let total = exists;
+
+        if (opts.search || opts.unreadOnly || opts.flaggedOnly) {
+          const query: SearchObject = {};
+          if (opts.unreadOnly) query.seen = false;
+          if (opts.flaggedOnly) query.flagged = true;
+          if (opts.search) {
+            const q = opts.search;
+            query.or = [{ subject: q }, { from: q }, { to: q }, { body: q }];
+          }
+          const found = (await c.search(query, { uid: true })) || [];
+          const uids = [...found].sort((a, b) => b - a);
+          total = uids.length;
+          const page = uids.slice(opts.offset, opts.offset + opts.limit);
+          if (page.length) {
+            for await (const msg of c.fetch(page.join(','), SUMMARY_QUERY, { uid: true })) {
+              items.push(toSummary(msg, path));
+              structures.set(msg.uid, msg.bodyStructure);
+            }
+          }
+          items.sort((a, b) => decodeMsgId(b.id).uid - decodeMsgId(a.id).uid);
+        } else if (exists > 0) {
+          const end = exists - opts.offset;
+          if (end >= 1) {
+            const start = Math.max(1, end - opts.limit + 1);
+            const fetched: { seq: number; s: MessageSummaryDTO }[] = [];
+            for await (const msg of c.fetch(`${start}:${end}`, SUMMARY_QUERY)) {
+              fetched.push({ seq: msg.seq, s: toSummary(msg, path) });
+              structures.set(msg.uid, msg.bodyStructure);
+            }
+            fetched.sort((a, b) => b.seq - a.seq);
+            items.push(...fetched.map((f) => f.s));
+          }
+        }
+
+        await this.addPreviews(c, items, structures).catch((err) => this.log.debug({ err }, 'Vorschau fehlgeschlagen'));
+        return { items, total, offset: opts.offset, hasMore: opts.offset + items.length < total };
+      },
+      true,
+    );
+  }
+
+  /** Lädt kurze Textvorschauen (nur kleine Teile, gruppiert nach Part-ID) */
+  private async addPreviews(
+    c: ImapFlow,
+    items: MessageSummaryDTO[],
+    structures: Map<number, MessageStructureObject | undefined>,
+  ) {
+    if (!items.length) return;
+    const groups = new Map<string, { uid: number; node: MessageStructureObject }[]>();
+    for (const [uid, bs] of structures) {
+      const node = findPreviewPart(bs);
+      if (!node || (node.size ?? 0) > 96_000) continue;
+      const key = node.part || 'TEXT';
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key)!.push({ uid, node });
+    }
+    const previews = new Map<number, string>();
+    for (const [key, list] of groups) {
+      const byUid = new Map(list.map((l) => [l.uid, l.node]));
+      for await (const m of c.fetch(
+        list.map((l) => l.uid).join(','),
+        { uid: true, bodyParts: [key] },
+        { uid: true },
+      )) {
+        const node = byUid.get(m.uid);
+        const buf = m.bodyParts?.get(key) ?? m.bodyParts?.get(key.toLowerCase());
+        if (!node || !buf) continue;
+        let text = decodePart(buf, node.encoding, node.parameters?.charset);
+        if ((node.type || '').toLowerCase() === 'text/html') text = htmlToText(text);
+        previews.set(m.uid, makePreview(text));
+      }
+    }
+    for (const item of items) {
+      const p = previews.get(decodeMsgId(item.id).uid);
+      if (p) item.preview = p;
+    }
+  }
+
+  private async fetchParsed(id: string): Promise<MessageWithFlags> {
+    const { path, uid } = decodeMsgId(id);
+    return this.withMailbox(
+      path,
+      async (c) => {
+        const msg = await c.fetchOne(String(uid), { ...SUMMARY_QUERY, source: true }, { uid: true });
+        if (!msg || !msg.source) throw new HttpError(404, 'Nachricht nicht gefunden');
+        const parsed = await parseRaw(msg.source);
+        this.cache.set(id, parsed);
+        const summary = toSummary(msg, path);
+        summary.preview = makePreview(parsed.text ?? '');
+        return { summary, parsed };
+      },
+      true,
+    );
+  }
+
+  getMessage(id: string): Promise<MessageWithFlags> {
+    return this.fetchParsed(id);
+  }
+
+  async getAttachment(messageId: string, attachmentId: string): Promise<AttachmentContent> {
+    const parsed = this.cache.get(messageId) ?? (await this.fetchParsed(messageId)).parsed;
+    const att = parsed.attachments.find((a) => a.id === attachmentId);
+    if (!att) throw new HttpError(404, 'Anhang nicht gefunden');
+    return { filename: att.filename, contentType: att.contentType, content: att.content };
+  }
+
+  async setFlags(ids: string[], flags: { seen?: boolean; flagged?: boolean }): Promise<void> {
+    for (const [path, uids] of groupByPath(ids)) {
+      await this.withMailbox(path, async (c) => {
+        const range = uids.join(',');
+        if (flags.seen === true) await c.messageFlagsAdd(range, ['\\Seen'], { uid: true });
+        if (flags.seen === false) await c.messageFlagsRemove(range, ['\\Seen'], { uid: true });
+        if (flags.flagged === true) await c.messageFlagsAdd(range, ['\\Flagged'], { uid: true });
+        if (flags.flagged === false) await c.messageFlagsRemove(range, ['\\Flagged'], { uid: true });
+      });
+    }
+  }
+
+  async move(ids: string[], target: string): Promise<void> {
+    for (const [path, uids] of groupByPath(ids)) {
+      if (path === target) continue;
+      await this.withMailbox(path, (c) => c.messageMove(uids.join(','), target, { uid: true }));
+    }
+  }
+
+  async delete(ids: string[], permanent = false): Promise<void> {
+    const trash = await this.rolePath('trash');
+    for (const [path, uids] of groupByPath(ids)) {
+      const range = uids.join(',');
+      if (permanent || !trash || path === trash) {
+        await this.withMailbox(path, (c) => c.messageDelete(range, { uid: true }));
+      } else {
+        await this.withMailbox(path, (c) => c.messageMove(range, trash, { uid: true }));
+      }
+    }
+  }
+
+  private smtp() {
+    const c = this.cfg;
+    return nodemailer.createTransport({
+      host: c.smtpHost,
+      port: c.smtpPort,
+      secure: c.smtpSecurity === 'tls',
+      requireTLS: c.smtpSecurity === 'starttls',
+      ignoreTLS: c.smtpSecurity === 'none',
+      auth: {
+        user: c.smtpUsername || c.username,
+        pass: this.secrets.smtpPassword || this.secrets.password,
+      },
+      tls: { rejectUnauthorized: !c.allowSelfSigned },
+      connectionTimeout: 20_000,
+      greetingTimeout: 15_000,
+      name: 'postwerk',
+    });
+  }
+
+  async send(msg: OutgoingMessage, opts: SendOptions = {}): Promise<void> {
+    const messageId = newMessageId(msg.from.address);
+    const date = new Date();
+    const raw = await buildRaw(msg, { messageId, date });
+    const recipients = [...msg.to, ...msg.cc, ...msg.bcc].map((a) => a.address);
+    const transport = this.smtp();
+    try {
+      await transport.sendMail({ envelope: { from: msg.from.address, to: recipients }, raw });
+    } finally {
+      transport.close();
+    }
+
+    // Kopie in "Gesendet" ablegen (Gmail macht das selbst)
+    const isGmail = /(^|\.)gmail\.com$|googlemail\.com$/i.test(this.cfg.imapHost);
+    const sent = await this.rolePath('sent').catch(() => null);
+    if (sent && !isGmail) {
+      try {
+        const copy = await buildRaw(msg, { keepBcc: true, messageId, date });
+        const c = await this.imap();
+        await c.append(sent, copy, ['\\Seen'], date);
+      } catch (err) {
+        this.log.warn({ err }, 'Konnte Kopie nicht in „Gesendet“ ablegen');
+      }
+    }
+    if (opts.replyToMessageId) {
+      const { path, uid } = decodeMsgId(opts.replyToMessageId);
+      await this.withMailbox(path, (c) => c.messageFlagsAdd(String(uid), ['\\Answered'], { uid: true })).catch(
+        () => undefined,
+      );
+    }
+    if (opts.draftId) await this.delete([opts.draftId], true).catch(() => undefined);
+  }
+
+  async saveDraft(msg: OutgoingMessage, replaceId?: string | null): Promise<string | null> {
+    const drafts = await this.rolePath('drafts');
+    if (!drafts) throw new HttpError(400, 'Kein Entwurfsordner gefunden');
+    const raw = await buildRaw(msg, { keepBcc: true, messageId: newMessageId(msg.from.address) });
+    const c = await this.imap();
+    const res = await c.append(drafts, raw, ['\\Draft', '\\Seen']);
+    if (replaceId) await this.delete([replaceId], true).catch(() => undefined);
+    return res && res.uid ? encodeMsgId(drafts, res.uid) : null;
+  }
+
+  /** Separate IDLE-Verbindung auf dem Posteingang */
+  watch(listener: (ev: ProviderEvent) => void): () => void {
+    let stopped = false;
+    let client: ImapFlow | null = null;
+    let lastUid = 0;
+    let retry = 0;
+    let timer: NodeJS.Timeout | null = null;
+
+    const connect = async () => {
+      if (stopped) return;
+      listener({ type: 'status', status: 'connecting' });
+      const c = this.newClient();
+      client = c;
+      c.on('error', (err) => this.log.debug({ err, account: this.account.id }, 'IDLE-Fehler'));
+      c.on('close', () => {
+        if (stopped) return;
+        const delay = Math.min(5 * 60_000, 2_000 * 2 ** retry++);
+        timer = setTimeout(connect, delay);
+      });
+      try {
+        await c.connect();
+        const mb = await c.mailboxOpen('INBOX', { readOnly: true });
+        lastUid = Number(mb.uidNext) - 1;
+        retry = 0;
+        listener({ type: 'status', status: 'ok' });
+        c.on('exists', async () => {
+          try {
+            const news: MessageSummaryDTO[] = [];
+            for await (const m of c.fetch(`${lastUid + 1}:*`, SUMMARY_QUERY, { uid: true })) {
+              if (m.uid <= lastUid) continue;
+              news.push(toSummary(m, 'INBOX'));
+              lastUid = Math.max(lastUid, m.uid);
+            }
+            if (!news.length) listener({ type: 'changed', mailboxId: 'INBOX' });
+            for (const s of news) listener({ type: 'new', mailboxId: 'INBOX', summary: s });
+          } catch (err) {
+            this.log.debug({ err }, 'Neue Nachrichten konnten nicht geladen werden');
+            listener({ type: 'changed', mailboxId: 'INBOX' });
+          }
+        });
+        c.on('expunge', () => listener({ type: 'changed', mailboxId: 'INBOX' }));
+        c.on('flags', () => listener({ type: 'changed', mailboxId: 'INBOX' }));
+        await c.idle();
+      } catch (err) {
+        listener({ type: 'status', status: 'error', error: (err as Error).message });
+        c.close();
+      }
+    };
+    void connect();
+
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      client?.logout().catch(() => client?.close());
+    };
+  }
+
+  async close(): Promise<void> {
+    const c = this.client;
+    this.client = null;
+    if (c) await c.logout().catch(() => c.close());
+  }
+}

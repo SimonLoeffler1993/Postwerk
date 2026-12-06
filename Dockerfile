@@ -1,0 +1,57 @@
+# syntax=docker/dockerfile:1
+# Postwerk – selbst gehosteter Web-Mailer (IMAP/SMTP + JMAP)
+
+ARG NODE_VERSION=24
+
+########################  Build  ########################
+FROM node:${NODE_VERSION}-alpine AS build
+WORKDIR /app
+
+COPY package.json package-lock.json ./
+COPY packages/shared/package.json packages/shared/
+COPY apps/server/package.json apps/server/
+COPY apps/web/package.json apps/web/
+RUN npm ci --no-audit --no-fund
+
+COPY . .
+ARG POSTWERK_VERSION=0.1.0
+ENV POSTWERK_VERSION=${POSTWERK_VERSION}
+RUN npm run build
+
+########################  Produktions-Abhängigkeiten  ########################
+FROM node:${NODE_VERSION}-alpine AS deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY packages/shared/package.json packages/shared/
+COPY apps/server/package.json apps/server/
+COPY apps/web/package.json apps/web/
+RUN npm ci --omit=dev --workspace=@postwerk/server --no-audit --no-fund
+
+########################  Runtime  ########################
+FROM node:${NODE_VERSION}-alpine
+LABEL org.opencontainers.image.title="Postwerk" \
+      org.opencontainers.image.description="Selbst gehosteter Web-Mailer mit IMAP/SMTP und JMAP"
+
+RUN apk add --no-cache su-exec tzdata tini
+
+WORKDIR /app
+ENV NODE_ENV=production \
+    PORT=8080 \
+    DATA_DIR=/data \
+    WEB_DIR=/app/web \
+    NODE_OPTIONS="--disable-warning=ExperimentalWarning"
+
+COPY --from=deps /app/node_modules ./node_modules
+COPY --from=build /app/apps/server/dist ./server
+COPY --from=build /app/apps/web/dist ./web
+COPY docker/entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh && mkdir -p /data && chown node:node /data
+
+VOLUME ["/data"]
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD wget -qO- "http://127.0.0.1:${PORT}/api/health" >/dev/null || exit 1
+
+ENTRYPOINT ["/sbin/tini", "--", "/entrypoint.sh"]
+CMD ["node", "server/index.js"]

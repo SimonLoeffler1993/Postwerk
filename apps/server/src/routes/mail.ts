@@ -1,0 +1,264 @@
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import {
+  createMailboxSchema,
+  deleteSchema,
+  draftSchema,
+  flagsSchema,
+  moveSchema,
+  type DraftInput,
+  type MessageDTO,
+} from '@postwerk/shared';
+import { authGuard, requireUser, type AppContext } from '../context.js';
+import { parse } from '../lib/validate.js';
+import { badRequest, HttpError, mailServerError } from '../lib/errors.js';
+import { sanitizeEmailHtml, textToHtml } from '../lib/sanitize.js';
+import type { MailProvider, OutgoingAttachment, OutgoingMessage } from '../mail/provider.js';
+import type { UploadStore } from '../services/uploads.js';
+
+const SAFE_INLINE = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', 'application/pdf', 'text/plain']);
+
+function contentDisposition(type: 'inline' | 'attachment', filename: string) {
+  const fallback = filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+  return `${type}; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
+}
+
+/** Fehler eines Providers in verständliche HTTP-Fehler übersetzen */
+async function run<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    throw mailServerError(err);
+  }
+}
+
+export default async function mailRoutes(
+  app: FastifyInstance,
+  { ctx, uploads }: { ctx: AppContext; uploads: UploadStore },
+) {
+  app.addHook('preHandler', authGuard);
+
+  type P = { Params: { accountId: string } };
+  const provider = (req: FastifyRequest<P>): MailProvider => ctx.manager.get(requireUser(req).id, req.params.accountId);
+  const notifyChanged = (req: FastifyRequest<P>, mailboxId: string | null = null) =>
+    ctx.hub.send(requireUser(req).id, { type: 'mailbox.changed', accountId: req.params.accountId, mailboxId });
+
+  /* ------------------------------ Ordner ------------------------------ */
+
+  app.get<P>('/api/accounts/:accountId/mailboxes', async (req) => run(() => provider(req).listMailboxes()));
+
+  app.post<P>('/api/accounts/:accountId/mailboxes', async (req) => {
+    const { name, parentId } = parse(createMailboxSchema, req.body);
+    await run(() => provider(req).createMailbox(name, parentId));
+    notifyChanged(req);
+    return { ok: true };
+  });
+
+  app.post<P>('/api/accounts/:accountId/mailboxes/rename', async (req) => {
+    const { id, name } = parse(z.object({ id: z.string().min(1), name: z.string().trim().min(1).max(200) }), req.body);
+    await run(() => provider(req).renameMailbox(id, name));
+    notifyChanged(req);
+    return { ok: true };
+  });
+
+  app.post<P>('/api/accounts/:accountId/mailboxes/delete', async (req) => {
+    const { id } = parse(z.object({ id: z.string().min(1) }), req.body);
+    await run(() => provider(req).deleteMailbox(id));
+    notifyChanged(req);
+    return { ok: true };
+  });
+
+  /* ---------------------------- Nachrichten ---------------------------- */
+
+  const listQuery = z.object({
+    mailbox: z.string().min(1),
+    offset: z.coerce.number().int().min(0).default(0),
+    limit: z.coerce.number().int().min(1).max(200).default(50),
+    q: z.string().trim().max(200).optional(),
+    unread: z.enum(['0', '1']).optional(),
+    flagged: z.enum(['0', '1']).optional(),
+  });
+
+  app.get<P>('/api/accounts/:accountId/messages', async (req) => {
+    const q = parse(listQuery, req.query);
+    return run(() =>
+      provider(req).listMessages(q.mailbox, {
+        offset: q.offset,
+        limit: q.limit,
+        search: q.q || undefined,
+        unreadOnly: q.unread === '1',
+        flaggedOnly: q.flagged === '1',
+      }),
+    );
+  });
+
+  app.get<{ Params: { accountId: string; messageId: string }; Querystring: { remote?: string } }>(
+    '/api/accounts/:accountId/messages/:messageId',
+    async (req): Promise<MessageDTO> => {
+      const user = requireUser(req);
+      const { accountId, messageId } = req.params;
+      const { summary, parsed } = await run(() => ctx.manager.get(user.id, accountId).getMessage(messageId));
+      const prefs = ctx.users.getPrefs(user.id);
+      const allowRemote = req.query.remote === '1' || (req.query.remote !== '0' && prefs.loadRemoteImages);
+      const base = `/api/accounts/${encodeURIComponent(accountId)}/messages/${encodeURIComponent(messageId)}/attachments/`;
+      const byCid = new Map(parsed.attachments.filter((a) => a.cid).map((a) => [a.cid!, a]));
+      const usedCids = new Set<string>();
+
+      let html: string | null = null;
+      let hasRemoteContent = false;
+      if (parsed.html) {
+        const r = sanitizeEmailHtml(parsed.html, {
+          allowRemote,
+          cidUrl: (cid) => {
+            const att = byCid.get(cid);
+            if (!att) return null;
+            usedCids.add(cid);
+            return base + encodeURIComponent(att.id);
+          },
+          proxyUrl: (url) => `/api/proxy/image?url=${encodeURIComponent(url)}`,
+        });
+        html = r.html;
+        hasRemoteContent = r.hasRemoteContent;
+      } else if (parsed.text) {
+        html = textToHtml(parsed.text);
+      }
+
+      return {
+        ...summary,
+        from: parsed.from.length ? parsed.from : summary.from,
+        to: parsed.to,
+        cc: parsed.cc,
+        bcc: parsed.bcc,
+        replyTo: parsed.replyTo,
+        subject: parsed.subject || summary.subject,
+        messageIdHeader: parsed.messageId,
+        inReplyTo: parsed.inReplyTo,
+        references: parsed.references,
+        html,
+        text: parsed.text,
+        hasRemoteContent,
+        // im Text eingebettete Bilder nicht als Anhang anzeigen
+        attachments: parsed.attachments
+          .filter((a) => !(a.cid && usedCids.has(a.cid)))
+          .map(({ content: _c, ...a }) => a),
+      };
+    },
+  );
+
+  app.get<{
+    Params: { accountId: string; messageId: string; attachmentId: string };
+    Querystring: { download?: string };
+  }>('/api/accounts/:accountId/messages/:messageId/attachments/:attachmentId', async (req, reply) => {
+    const user = requireUser(req);
+    const { accountId, messageId, attachmentId } = req.params;
+    const att = await run(() => ctx.manager.get(user.id, accountId).getAttachment(messageId, attachmentId));
+    const type = att.contentType.toLowerCase().split(';')[0].trim();
+    const inline = req.query.download !== '1' && SAFE_INLINE.has(type);
+    reply
+      .header('Content-Type', inline ? (type === 'text/plain' ? 'text/plain; charset=utf-8' : type) : 'application/octet-stream')
+      .header('Content-Disposition', contentDisposition(inline ? 'inline' : 'attachment', att.filename))
+      .header('Content-Security-Policy', "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'")
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Cache-Control', 'private, max-age=3600');
+    return reply.send(att.content);
+  });
+
+  app.post<P>('/api/accounts/:accountId/messages/flags', async (req) => {
+    const { ids, seen, flagged } = parse(flagsSchema, req.body);
+    await run(() => provider(req).setFlags(ids, { seen, flagged }));
+    notifyChanged(req);
+    return { ok: true };
+  });
+
+  app.post<P>('/api/accounts/:accountId/messages/move', async (req) => {
+    const { ids, targetMailboxId } = parse(moveSchema, req.body);
+    await run(() => provider(req).move(ids, targetMailboxId));
+    notifyChanged(req);
+    return { ok: true };
+  });
+
+  app.post<P>('/api/accounts/:accountId/messages/delete', async (req) => {
+    const { ids, permanent } = parse(deleteSchema, req.body);
+    await run(() => provider(req).delete(ids, permanent));
+    notifyChanged(req);
+    return { ok: true };
+  });
+
+  /* ------------------------------ Verfassen ------------------------------ */
+
+  const buildOutgoing = async (req: FastifyRequest<P>, d: DraftInput): Promise<OutgoingMessage> => {
+    const user = requireUser(req);
+    const account = ctx.accounts.getRecord(user.id, req.params.accountId);
+    const identity = d.identityId
+      ? ctx.accounts.getIdentity(user.id, d.identityId)
+      : ctx.accounts.defaultIdentity(account.id);
+    if (identity && identity.accountId !== account.id) throw badRequest('Identität gehört nicht zu diesem Postfach');
+    const from = identity ? { name: identity.name || undefined, address: identity.email } : { address: account.email };
+
+    const attachments: OutgoingAttachment[] = [];
+    for (const id of d.uploads) {
+      const u = uploads.read(user.id, id);
+      attachments.push({ filename: u.filename, contentType: u.contentType, content: u.content });
+    }
+    if (d.forwardAttachments?.attachmentIds.length) {
+      const p = provider(req);
+      for (const attId of d.forwardAttachments.attachmentIds) {
+        const a = await run(() => p.getAttachment(d.forwardAttachments!.messageId, attId));
+        attachments.push({ filename: a.filename, contentType: a.contentType, content: a.content });
+      }
+    }
+    // Eingebettete Bilder (data:-URIs aus dem Editor) als CID-Anhänge versenden
+    let html = d.html;
+    let n = 0;
+    html = html.replace(/src="data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)"/gi, (_m, type: string, b64: string) => {
+      const cid = `img${++n}.${Date.now()}@postwerk`;
+      attachments.push({
+        filename: `bild-${n}.${type.split('/')[1].replace('jpeg', 'jpg').replace(/\+.*/, '')}`,
+        contentType: type,
+        content: Buffer.from(b64, 'base64'),
+        cid,
+        inline: true,
+      });
+      return `src="cid:${cid}"`;
+    });
+
+    return {
+      from,
+      to: d.to,
+      cc: d.cc,
+      bcc: d.bcc,
+      subject: d.subject,
+      html: wrapHtml(html),
+      text: d.text,
+      inReplyTo: d.inReplyTo ?? null,
+      references: d.references,
+      attachments,
+    };
+  };
+
+  app.post<P>('/api/accounts/:accountId/send', { bodyLimit: 60 * 1024 * 1024 }, async (req) => {
+    const user = requireUser(req);
+    const d = parse(draftSchema, req.body);
+    if (!d.to.length && !d.cc.length && !d.bcc.length) throw badRequest('Mindestens ein Empfänger ist erforderlich');
+    const msg = await buildOutgoing(req, d);
+    await run(() => provider(req).send(msg, { replyToMessageId: d.replyToMessageId, draftId: d.draftId }));
+    for (const id of d.uploads) uploads.remove(user.id, id);
+    notifyChanged(req);
+    return { ok: true };
+  });
+
+  app.post<P>('/api/accounts/:accountId/drafts', { bodyLimit: 60 * 1024 * 1024 }, async (req) => {
+    const d = parse(draftSchema, req.body);
+    const msg = await buildOutgoing(req, d);
+    const id = await run(() => provider(req).saveDraft(msg, d.draftId));
+    notifyChanged(req);
+    return { id };
+  });
+}
+
+/** Minimales HTML-Gerüst für ausgehende Mails */
+function wrapHtml(body: string): string {
+  if (/<html[\s>]/i.test(body)) return body;
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head><body style="font-family:Segoe UI,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;color:#1f2328">${body}</body></html>`;
+}
