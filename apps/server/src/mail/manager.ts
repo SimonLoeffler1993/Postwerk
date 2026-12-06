@@ -3,6 +3,8 @@ import type { AccountAccess } from '@postwerk/shared';
 import type { AccountService } from '../services/accounts.js';
 import { ImapSmtpProvider } from './imap.js';
 import { JmapProvider } from './jmap/provider.js';
+import { EasProvider } from './eas/provider.js';
+import { EasStore, memoryStore, type SqlLike } from './eas/store.js';
 import type { AccountRecord, AccountSecrets, MailProvider, ProviderEvent } from './provider.js';
 
 export type ManagerEventHandler = (account: AccountRecord, ev: ProviderEvent) => void;
@@ -24,19 +26,26 @@ const IDLE_CLOSE_MS = 10 * 60_000;
 export interface CreateProviderOptions {
   /** Verbindungstest: keinen Zustand dauerhaft speichern */
   ephemeral?: boolean;
+  /** Datenbank für den ActiveSync-Cache */
+  db?: SqlLike;
 }
 
 export function createProvider(
   account: AccountRecord,
   secrets: AccountSecrets,
   log: FastifyBaseLogger,
-  _opts: CreateProviderOptions = {},
+  opts: CreateProviderOptions = {},
 ): MailProvider {
   switch (account.protocol) {
     case 'jmap':
       return new JmapProvider(account, secrets, log);
     case 'eas':
-      throw new Error('ActiveSync wird noch nicht unterstützt');
+      return new EasProvider(
+        account,
+        secrets,
+        opts.ephemeral || !opts.db ? memoryStore(account.id) : new EasStore(opts.db, account.id),
+        log,
+      );
     default:
       return new ImapSmtpProvider(account, secrets, log);
   }
@@ -68,7 +77,7 @@ export class MailManager {
     const record = this.accounts.getRecord(userId, accountId, need);
     let entry = this.entries.get(accountId);
     if (!entry) {
-      entry = { provider: createProvider(record, this.accounts.getSecrets(accountId), this.log), lastUsed: Date.now() };
+      entry = { provider: createProvider(record, this.accounts.getSecrets(accountId), this.log, { db: this.accounts.db }), lastUsed: Date.now() };
       this.entries.set(accountId, entry);
     }
     entry.lastUsed = Date.now();
@@ -113,7 +122,7 @@ export class MailManager {
         continue;
       }
       try {
-        const provider = createProvider(account, this.accounts.getSecrets(account.id), this.log);
+        const provider = createProvider(account, this.accounts.getSecrets(account.id), this.log, { db: this.accounts.db });
         const stop = provider.watch((ev) => this.onEvent(account, ev));
         this.watchers.set(account.id, { stop, provider, users: new Set([userId]) });
       } catch (err) {

@@ -97,7 +97,7 @@ const ACCESS_SQL = `
 
 export class AccountService {
   constructor(
-    private db: Db,
+    readonly db: Db,
     private box: SecretBox,
   ) {}
 
