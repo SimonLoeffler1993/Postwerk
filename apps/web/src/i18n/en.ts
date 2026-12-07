@@ -502,6 +502,7 @@ const en: Dict = {
     deleteConfirm: 'Delete event “{{title}}”?',
     seriesEdit: 'Change only this event or the whole series?',
     seriesDelete: 'Delete only this event or the whole series?',
+    notifyAttendees: 'Notify attendees of the cancellation by email',
     thisOnly: 'Only this one',
     allEvents: 'Whole series',
     inviteFailed: 'Saved, but the invitations could not be sent: {{error}}',

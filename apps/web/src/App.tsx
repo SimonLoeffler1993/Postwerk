@@ -6,6 +6,7 @@ import { useMe, useSetupStatus } from './api/hooks';
 import { AuthPage } from './pages/AuthPage';
 import { MailPage } from './pages/MailPage';
 import { ContactsPage } from './pages/ContactsPage';
+import { CalendarPage } from './pages/CalendarPage';
 import { DialogHost, Spinner, Toasts } from './components/primitives';
 import { RealtimeConnection } from './lib/realtime';
 import { applyTheme } from './lib/theme';
@@ -72,6 +73,14 @@ export function App() {
           element={
             <Authed>
               <MailPage />
+            </Authed>
+          }
+        />
+        <Route
+          path="/calendar/:view?/:date?"
+          element={
+            <Authed>
+              <CalendarPage />
             </Authed>
           }
         />

@@ -500,6 +500,7 @@ const de = {
     deleteConfirm: 'Termin „{{title}}“ löschen?',
     seriesEdit: 'Nur diesen Termin oder die ganze Serie ändern?',
     seriesDelete: 'Nur diesen Termin oder die ganze Serie löschen?',
+    notifyAttendees: 'Teilnehmer per Mail über die Absage informieren',
     thisOnly: 'Nur diesen',
     allEvents: 'Ganze Serie',
     inviteFailed: 'Gespeichert, aber die Einladungen konnten nicht gesendet werden: {{error}}',

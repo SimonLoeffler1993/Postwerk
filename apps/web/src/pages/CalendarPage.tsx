@@ -1,0 +1,185 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { useNavigate, useParams } from 'react-router-dom';
+import { CalendarDays, ChevronLeft, ChevronRight, List, Lock, Plus } from 'lucide-react';
+import type { EventInstanceDTO } from '@postwerk/shared';
+import { useCalendars, useEvents, useNextcloud, usePimSettings } from '../api/hooks';
+import { TitleBar } from '../components/TitleBar';
+import { SettingsDialog } from '../components/SettingsDialog';
+import { PimNotConnected } from '../components/PimNotConnected';
+import { Spinner } from '../components/primitives';
+import { AgendaView, MiniMonth, MonthView, TimeGrid } from '../components/calendar/views';
+import { EventDialog, type EventTarget } from '../components/calendar/EventDialog';
+import { useIsMobile } from '../lib/useIsMobile';
+import { addDays, addMonths, fmt, isoWeek, parseYmd, startOfDay, startOfMonth, startOfWeek, ymd } from '../lib/date';
+
+type View = 'month' | 'week' | 'day' | 'agenda';
+const VIEWS: View[] = ['day', 'week', 'month', 'agenda'];
+const AGENDA_DAYS = 30;
+
+function rangeFor(view: View, date: Date): { from: Date; to: Date } {
+  switch (view) {
+    case 'month': {
+      const from = startOfWeek(startOfMonth(date));
+      return { from, to: addDays(from, 42) };
+    }
+    case 'week': {
+      const from = startOfWeek(date);
+      return { from, to: addDays(from, 7) };
+    }
+    case 'day':
+      return { from: startOfDay(date), to: addDays(startOfDay(date), 1) };
+    case 'agenda':
+      return { from: startOfDay(date), to: addDays(startOfDay(date), AGENDA_DAYS) };
+  }
+}
+
+export function CalendarPage() {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const params = useParams();
+  const isMobile = useIsMobile();
+  const view: View = VIEWS.includes(params.view as View) ? (params.view as View) : isMobile ? 'agenda' : 'week';
+  const date = params.date && /^\d{4}-\d{2}-\d{2}$/.test(params.date) ? parseYmd(params.date) : startOfDay(new Date());
+  const nc = useNextcloud();
+  const connected = !!nc.data?.connected;
+  const calendars = useCalendars(connected);
+  const pimSave = usePimSettings();
+  const hidden = useMemo(() => new Set(nc.data?.settings.pim.hiddenCalendars ?? []), [nc.data]);
+  const { from, to } = rangeFor(view, date);
+  const events = useEvents(from.toISOString(), to.toISOString(), connected);
+  const [target, setTarget] = useState<EventTarget | null>(null);
+  const [mobileView, setMobileView] = useState<'folders' | 'list'>('list');
+
+  useEffect(() => {
+    if (!isMobile) setMobileView('list');
+  }, [isMobile]);
+
+  const visible = useMemo(() => (events.data ?? []).filter((e) => !hidden.has(e.calendarId)), [events.data, hidden]);
+  const go = (v: View, d: Date) => navigate(`/calendar/${v}/${ymd(d)}`);
+  const step = (dir: 1 | -1) =>
+    go(view, view === 'month' ? addMonths(date, dir) : view === 'week' ? addDays(date, 7 * dir) : view === 'agenda' ? addDays(date, AGENDA_DAYS * dir) : addDays(date, dir));
+
+  const title =
+    view === 'month'
+      ? fmt(date, { month: 'long', year: 'numeric' })
+      : view === 'week'
+        ? `${fmt(from, { day: 'numeric', month: 'short' })} – ${fmt(addDays(to, -1), { day: 'numeric', month: 'short', year: 'numeric' })} · ${t('calendar.weekNo', { n: isoWeek(from) })}`
+        : view === 'day'
+          ? fmt(date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+          : `${fmt(from, { day: 'numeric', month: 'short' })} – ${fmt(addDays(to, -1), { day: 'numeric', month: 'short', year: 'numeric' })}`;
+
+  const openEvent = (e: EventInstanceDTO) => setTarget({ kind: 'existing', calendarId: e.calendarId, id: e.id, recurrenceId: e.recurrenceId });
+  const create = (start: Date, end: Date, allDay: boolean) => setTarget({ kind: 'new', start, end, allDay });
+  const newEvent = () => {
+    const s = new Date(date);
+    const now = new Date();
+    s.setHours(now.getHours() + 1, 0, 0, 0);
+    create(s, new Date(s.getTime() + 3_600_000), false);
+  };
+  const toggle = (id: string) => {
+    const next = new Set(hidden);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    pimSave.mutate({ hiddenCalendars: [...next] });
+  };
+
+  const viewProps = { events: visible, onEventClick: openEvent, onCreate: create };
+
+  return (
+    <div className="app">
+      <TitleBar section="calendar" />
+      {!nc.data ? (
+        <div className="center-fill">
+          <Spinner large />
+        </div>
+      ) : !connected ? (
+        <div className="workspace">
+          <section className="panel" style={{ flex: 1 }}>
+            <PimNotConnected />
+          </section>
+        </div>
+      ) : (
+        <div className="workspace" data-view={isMobile ? mobileView : undefined}>
+          <aside className="panel nav-panel" style={{ width: 250, flex: 'none' }}>
+            <div className="nav cal-side">
+              <div style={{ padding: '4px 4px 8px' }}>
+                <button className="btn primary" style={{ width: '100%' }} onClick={newEvent} disabled={!calendars.data?.some((c) => !c.readOnly)}>
+                  <Plus size={16} /> {t('calendar.newEvent')}
+                </button>
+              </div>
+              <MiniMonth
+                value={date}
+                onChange={(d) => {
+                  go(view, d);
+                  setMobileView('list');
+                }}
+              />
+              <div className="nav-section-title">{t('calendar.calendars')}</div>
+              {calendars.isLoading && <Spinner />}
+              {calendars.error && <div className="alert" style={{ margin: 8 }}>{(calendars.error as Error).message}</div>}
+              {calendars.data?.map((c) => (
+                <label key={c.id} className="cal-toggle">
+                  <input type="checkbox" checked={!hidden.has(c.id)} onChange={() => toggle(c.id)} style={{ accentColor: c.color }} />
+                  <span className="cal-swatch" style={{ background: c.color }} />
+                  <span className="f-name">{c.name}</span>
+                  {c.readOnly && (
+                    <span className="f-lock" title={t('pim.readOnly')}>
+                      <Lock size={12} />
+                    </span>
+                  )}
+                </label>
+              ))}
+            </div>
+          </aside>
+          <div className="right-area">
+            <section className="panel cal-main" style={{ flex: 1 }}>
+              <div className="cal-toolbar">
+                <button className="btn small" onClick={() => go(view, new Date())}>
+                  {t('calendar.today')}
+                </button>
+                <button className="icon-btn" onClick={() => step(-1)} aria-label={t('calendar.prev')}>
+                  <ChevronLeft size={18} />
+                </button>
+                <button className="icon-btn" onClick={() => step(1)} aria-label={t('calendar.next')}>
+                  <ChevronRight size={18} />
+                </button>
+                <h2 className="cal-title">{title}</h2>
+                {events.isFetching && <Spinner />}
+                <div className="segmented cal-views">
+                  {VIEWS.map((v) => (
+                    <button key={v} className={view === v ? 'active' : ''} onClick={() => go(v, date)}>
+                      {t(`calendar.${v}`)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {events.error && <div className="alert" style={{ margin: '0 12px 8px' }}>{(events.error as Error).message}</div>}
+              <div className="cal-body">
+                {view === 'month' && <MonthView anchor={date} {...viewProps} onDayClick={(d) => go('day', d)} />}
+                {view === 'week' && <TimeGrid days={Array.from({ length: 7 }, (_, i) => addDays(from, i))} {...viewProps} onDayClick={(d) => go('day', d)} />}
+                {view === 'day' && <TimeGrid days={[date]} {...viewProps} />}
+                {view === 'agenda' && <AgendaView from={from} days={AGENDA_DAYS} events={visible} onEventClick={openEvent} />}
+              </div>
+            </section>
+          </div>
+        </div>
+      )}
+      {isMobile && connected && (
+        <nav className="bottom-nav">
+          <button className={mobileView === 'folders' ? 'active' : ''} onClick={() => setMobileView('folders')}>
+            <CalendarDays size={20} /> {t('calendar.calendars')}
+          </button>
+          <button className="primary" onClick={newEvent}>
+            <Plus size={20} /> {t('calendar.newEvent')}
+          </button>
+          <button className={mobileView === 'list' ? 'active' : ''} onClick={() => setMobileView('list')}>
+            <List size={20} /> {t('calendar.agenda')}
+          </button>
+        </nav>
+      )}
+      {target && calendars.data && <EventDialog key={JSON.stringify(target)} target={target} calendars={calendars.data} onClose={() => setTarget(null)} />}
+      <SettingsDialog />
+    </div>
+  );
+}
