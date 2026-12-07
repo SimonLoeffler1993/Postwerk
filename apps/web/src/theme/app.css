@@ -1824,6 +1824,239 @@ table.simple th {
   font-weight: 600;
 }
 
+/* ------------------------- Bereichswechsler ------------------------- */
+
+.titlebar .app-switch {
+  display: flex;
+  gap: 2px;
+  margin-right: 8px;
+}
+.titlebar .app-switch a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 30px;
+  border-radius: var(--radius);
+  color: var(--accent-contrast);
+  opacity: 0.78;
+}
+.titlebar .app-switch a:hover {
+  background: rgba(255, 255, 255, 0.16);
+  opacity: 1;
+}
+.titlebar .app-switch a.active {
+  background: rgba(255, 255, 255, 0.26);
+  opacity: 1;
+}
+.titlebar .tb-title {
+  flex: 1;
+  font-weight: 600;
+  font-size: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pim-empty {
+  flex-direction: column;
+  gap: 8px;
+  text-align: center;
+  padding: 32px;
+  color: var(--text-2);
+}
+.pim-empty h2 {
+  margin: 8px 0 0;
+  font-size: 18px;
+  color: var(--text);
+}
+.pim-empty p {
+  max-width: 420px;
+  margin: 0 0 8px;
+}
+
+/* ------------------------------ Kontakte ------------------------------ */
+
+.sender-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  border-radius: 4px;
+}
+.sender-btn:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--text-3);
+}
+
+.suggestion .s-contact {
+  color: var(--accent);
+  margin-right: 6px;
+  vertical-align: -2px;
+}
+
+.contact-search {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+}
+.contact-search > svg {
+  position: absolute;
+  left: 10px;
+  color: var(--text-3);
+  pointer-events: none;
+}
+.contact-search .input {
+  padding-left: 32px;
+  padding-right: 30px;
+}
+.contact-search .icon-btn {
+  position: absolute;
+  right: 3px;
+  width: 26px;
+  height: 26px;
+}
+.contact-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px;
+  cursor: pointer;
+  border-left: 3px solid transparent;
+}
+.contact-row:hover {
+  background: var(--surface-hover);
+}
+.contact-row.selected {
+  background: var(--accent-soft);
+  border-left-color: var(--accent);
+}
+.contact-row .c-text {
+  min-width: 0;
+  flex: 1;
+}
+.contact-row .c-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.contact-row .c-sub {
+  font-size: 12px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.contact-detail {
+  overflow-y: auto;
+  padding: 20px 24px 32px;
+  flex: 1;
+}
+.contact-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 20px;
+  flex-wrap: wrap;
+}
+.contact-head h1 {
+  font-size: 22px;
+  margin: 0 0 2px;
+  overflow-wrap: anywhere;
+}
+.contact-photo {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+.contact-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.contact-fields {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 640px;
+}
+.contact-field {
+  display: grid;
+  grid-template-columns: 160px 1fr;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+.contact-field dt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+.contact-field dt svg {
+  color: var(--text-3);
+  flex: none;
+}
+.contact-field dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.contact-editor {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.contact-editor-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border);
+}
+.contact-editor-head h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.contact-editor-body {
+  overflow-y: auto;
+  padding: 16px 20px 32px;
+  max-width: 720px;
+}
+.contact-editor-body h4 {
+  margin: 18px 0 8px;
+  font-size: 14px;
+}
+.contact-editor .multi-row,
+.contact-editor .address-block .row {
+  align-items: center;
+}
+.contact-editor .multi-row .field,
+.contact-editor .address-block .field {
+  margin-bottom: 8px;
+}
+.contact-editor .multi-row .icon-btn,
+.contact-editor .address-block .icon-btn {
+  flex: none;
+  margin-bottom: 8px;
+}
+.address-block {
+  padding: 4px 0 8px;
+  border-bottom: 1px dashed var(--border);
+  margin-bottom: 8px;
+}
+
 /* ------------------------------ Mobil ------------------------------ */
 
 .bottom-nav,
@@ -1837,6 +2070,16 @@ table.simple th {
   }
   .titlebar .brand {
     min-width: 0;
+  }
+  .titlebar .app-switch a {
+    width: 32px;
+  }
+  .titlebar .tb-title {
+    display: none;
+  }
+  .contact-field {
+    grid-template-columns: 1fr;
+    gap: 2px;
   }
   .titlebar .tb-actions {
     min-width: 0;

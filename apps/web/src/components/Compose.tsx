@@ -33,7 +33,7 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import type { AddressDTO, AttachmentDTO, CloudShareSettings, DraftInput, IdentityDTO, MessageDTO, UploadDTO } from '@postwerk/shared';
+import { parseAddressList, type AddressDTO, type AttachmentDTO, type CloudShareSettings, type DraftInput, type IdentityDTO, type MessageDTO, type UploadDTO } from '@postwerk/shared';
 import { api, uploadFile } from '../api/client';
 import { accountUrl, keys, useAccounts, useNextcloud } from '../api/hooks';
 import { confirmDialog, toast, useUi, type ComposeState } from '../store/ui';
@@ -234,7 +234,7 @@ export function Compose({ state }: { state: ComposeState }) {
     const sig = sigHtml(initialIdentity);
     if (!src) {
       return {
-        to: state.to ? [{ address: state.to }] : [],
+        to: state.to ? parseAddressList(state.to) : [],
         cc: [] as AddressDTO[],
         bcc: [] as AddressDTO[],
         subject: '',

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
-import { Bell, HelpCircle, LogOut, Search, Settings, Shield, Users, X, Moon, Sun } from 'lucide-react';
+import { Bell, CalendarDays, Contact, HelpCircle, LogOut, Mail, Search, Settings, Shield, Users, X, Moon, Sun } from 'lucide-react';
+import { NavLink } from 'react-router-dom';
 import { api } from '../api/client';
 import { useMe, usePrefsMutation, useMailboxes } from '../api/hooks';
 import { useUi } from '../store/ui';
@@ -9,7 +10,9 @@ import { Avatar, useMenu } from './primitives';
 import { useMailRoute } from '../lib/mail';
 import { mailboxLabel } from '../lib/format';
 
-export function TitleBar() {
+export type AppSection = 'mail' | 'calendar' | 'contacts';
+
+export function TitleBar({ section }: { section: AppSection }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
   const { data: me } = useMe();
@@ -64,7 +67,19 @@ export function TitleBar() {
         <img src="/icons/icon.svg" alt="" />
         <span>Postwerk</span>
       </div>
-      <div className="search" role="search">
+      <nav className="app-switch" aria-label={t('apps.mail')}>
+        <NavLink to="/mail" className={section === 'mail' ? 'active' : ''} title={t('apps.mail')} aria-label={t('apps.mail')}>
+          <Mail size={18} />
+        </NavLink>
+        <NavLink to="/calendar" className={section === 'calendar' ? 'active' : ''} title={t('apps.calendar')} aria-label={t('apps.calendar')}>
+          <CalendarDays size={18} />
+        </NavLink>
+        <NavLink to="/contacts" className={section === 'contacts' ? 'active' : ''} title={t('apps.contacts')} aria-label={t('apps.contacts')}>
+          <Contact size={18} />
+        </NavLink>
+      </nav>
+      {section !== 'mail' && <span className="tb-title">{t(`apps.${section}`)}</span>}
+      <div className="search" role="search" hidden={section !== 'mail'}>
         <input
           ref={inputRef}
           value={value}

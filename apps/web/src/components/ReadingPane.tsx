@@ -18,12 +18,18 @@ import {
   Trash2,
   Archive,
   MailOpen,
+  BookUser,
+  Copy,
+  UserPlus,
 } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import type { AddressDTO, AttachmentDTO, MessageDTO } from '@postwerk/shared';
-import { accountUrl, useMe, useMessage, useFlagMutation } from '../api/hooks';
+import { accountUrl, useAddressbooks, useContactByEmail, useMe, useMessage, useFlagMutation, useNextcloud } from '../api/hooks';
 import { useMailActions, useMailRoute } from '../lib/mail';
 import { displayName, escapeHtml, formatFullDate, formatSize } from '../lib/format';
-import { useUi } from '../store/ui';
+import { toast, useUi } from '../store/ui';
+import { contactNewUrl } from '../lib/pim';
+import type { MenuEntry } from './primitives';
 import { Avatar, Spinner, useMenu } from './primitives';
 import { MessageFrame, printMessage } from './MessageFrame';
 import { Compose } from './Compose';
@@ -79,6 +85,12 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
   const { mailboxId } = useMailRoute();
   const menu = useMenu();
   const m = q.data;
+  const navigate = useNavigate();
+  const nc = useNextcloud();
+  const connected = !!nc.data?.connected;
+  const books = useAddressbooks(connected);
+  const sender = m?.from[0];
+  const known = useContactByEmail(sender?.address, connected);
 
   useEffect(() => setRemote(false), [messageId]);
 
@@ -115,6 +127,29 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
   if (!m) return null;
 
   const from = m.from[0];
+  const defaultBook =
+    books.data?.find((b) => b.id === nc.data?.settings.pim.defaultAddressbook && !b.readOnly) ?? books.data?.find((b) => !b.readOnly);
+  const contact = known.data?.contact ?? null;
+  const contactEntry: MenuEntry[] =
+    connected && from
+      ? contact
+        ? [{ label: t('contacts.showContact'), icon: <BookUser size={16} />, onClick: () => navigate(`/contacts/${encodeURIComponent(contact.addressbookId)}/${encodeURIComponent(contact.id)}`) }]
+        : defaultBook
+          ? [{ label: t('contacts.saveSender'), icon: <UserPlus size={16} />, onClick: () => navigate(contactNewUrl(defaultBook.id, { name: from.name, email: from.address })) }]
+          : []
+      : [];
+  const senderMenu = (el: HTMLElement) =>
+    from &&
+    menu.open(el, [
+      { header: from.name ? `${from.name} <${from.address}>` : from.address },
+      { label: t('contacts.writeMail'), icon: <Mail size={16} />, onClick: () => useUi.getState().openCompose({ mode: 'new', accountId, to: from.name ? `"${from.name.replace(/"/g, '')}" <${from.address}>` : from.address }) },
+      ...contactEntry,
+      {
+        label: t('contacts.copyAddress'),
+        icon: <Copy size={16} />,
+        onClick: () => void navigator.clipboard?.writeText(from.address).then(() => toast(t('contacts.copied'))),
+      },
+    ]);
   const plain = !!m.html?.includes('class="pw-plain"');
   const showRemoteBanner = m.hasRemoteContent && !remote && !me?.prefs.loadRemoteImages;
 
@@ -131,7 +166,9 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
           <Avatar name={from?.name} email={from?.address} size={42} />
           <div className="who">
             <div className="from">
-              {displayName(from)} {from?.name && <span className="addr" title={from.address}>&lt;{from.address}&gt;</span>}
+              <button type="button" className="sender-btn" onClick={(e) => senderMenu(e.currentTarget)} title={from?.address}>
+                {displayName(from)} {from?.name && <span className="addr">&lt;{from.address}&gt;</span>}
+              </button>
             </div>
             {m.to.length > 0 && (
               <div className="recips">
@@ -189,6 +226,7 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
                     onClick: () => flag.mutate({ accountId, ids: [m.id], flagged: !m.flagged, mailboxId }),
                     disabled: !actions.canWrite,
                   },
+                  ...(contactEntry.length ? ['sep' as const, ...contactEntry] : []),
                   'sep',
                   { label: t('reader.print'), icon: <Printer size={16} />, onClick: print },
                 ])
