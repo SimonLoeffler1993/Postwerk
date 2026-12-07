@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Postwerk – Compose-Assistent</title>
+    <meta name="description" content="docker-compose.yml und .env für Postwerk Schritt für Schritt erstellen – alles im Browser." />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="style.css" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'" />
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="https://github.com/SimonLoeffler1993/Postwerk">
+        <img src="favicon.svg" alt="" width="28" height="28" />
+        <span>Postwerk</span>
+      </a>
+      <span class="top-title">Compose-Assistent</span>
+      <a class="top-link" href="https://github.com/SimonLoeffler1993/Postwerk#readme">Dokumentation ↗</a>
+    </header>
+
+    <main class="layout">
+      <section class="wizard" aria-label="Einstellungen">
+        <p class="intro">
+          Beantworte ein paar Fragen und erhalte eine fertige <code>docker-compose.yml</code> – wahlweise mit den Einstellungen
+          direkt in der Datei oder in einer separaten <code>.env</code>. Alles passiert in deinem Browser, nichts wird übertragen.
+        </p>
+
+        <ol class="steps" role="tablist">
+          <li><button type="button" role="tab" data-step="0">Grundlagen</button></li>
+          <li><button type="button" role="tab" data-step="1">Adresse &amp; Proxy</button></li>
+          <li><button type="button" role="tab" data-step="2">Sicherheit</button></li>
+          <li><button type="button" role="tab" data-step="3">System</button></li>
+        </ol>
+
+        <!-- Schritt 1 -->
+        <div class="panel" data-panel="0">
+          <h2>1. Grundlagen</h2>
+          <fieldset>
+            <legend>Image</legend>
+            <div class="choice">
+              <label><input type="radio" name="image" value="latest" data-k="image" /> <b>Neueste Version</b><small>ghcr.io/…/postwerk:latest – aktualisieren mit <code>docker compose pull</code></small></label>
+              <label><input type="radio" name="image" value="version" data-k="image" /> <b>Feste Version</b><small>z.B. 1.2 – Updates nur, wenn du die Version änderst</small></label>
+              <label><input type="radio" name="image" value="build" data-k="image" /> <b>Selbst bauen</b><small>aus dem geklonten Repository (<code>build: .</code>)</small></label>
+            </div>
+          </fieldset>
+          <div class="field" data-show="image=version">
+            <label for="f-version">Version</label>
+            <input id="f-version" class="input" data-k="version" placeholder="1.2" />
+          </div>
+          <div class="grid2">
+            <div class="field">
+              <label for="f-container">Containername</label>
+              <input id="f-container" class="input" data-k="container" />
+            </div>
+            <div class="field">
+              <label for="f-port">Port auf dem Host</label>
+              <input id="f-port" class="input" type="number" min="1" max="65535" data-k="port" />
+            </div>
+          </div>
+          <label class="check"><input type="checkbox" data-k="localhost" /> Port nur auf <code>127.0.0.1</code> öffnen <small>(sinnvoll, wenn ein Proxy auf demselben Host läuft)</small></label>
+          <div class="field">
+            <label for="f-data">Datenverzeichnis auf dem Host</label>
+            <input id="f-data" class="input" data-k="dataPath" />
+            <small class="hint">Hier liegen Datenbank, Schlüssel und Uploads – in die Datensicherung aufnehmen.</small>
+          </div>
+          <label class="check"><input type="checkbox" data-k="selinux" /> SELinux-Label <code>:Z</code> setzen <small>(nötig auf Fedora, RHEL, Rocky …, sonst wirkungslos)</small></label>
+        </div>
+
+        <!-- Schritt 2 -->
+        <div class="panel" data-panel="1">
+          <h2>2. Adresse &amp; Reverse Proxy</h2>
+          <div class="field">
+            <label for="f-url">Öffentliche Adresse (<code>PUBLIC_URL</code>)</label>
+            <input id="f-url" class="input" data-k="publicUrl" placeholder="https://mail.example.home" />
+            <small class="hint">Unter dieser Adresse rufst du Postwerk auf. App-Installation und Push funktionieren nur über HTTPS.</small>
+          </div>
+          <fieldset>
+            <legend>Reverse Proxy</legend>
+            <div class="choice">
+              <label><input type="radio" name="proxy" value="none" data-k="proxy" /> <b>Keiner</b><small>Postwerk direkt über den Port erreichen</small></label>
+              <label><input type="radio" name="proxy" value="traefik" data-k="proxy" /> <b>Traefik</b><small>Labels und externes Netzwerk werden ergänzt</small></label>
+              <label><input type="radio" name="proxy" value="caddy" data-k="proxy" /> <b>Caddy (neu)</b><small>Caddy-Container mit automatischem HTTPS wird mit angelegt</small></label>
+              <label><input type="radio" name="proxy" value="other" data-k="proxy" /> <b>Nginx Proxy Manager / anderer</b><small>Postwerk kommt in das Netzwerk deines Proxys</small></label>
+            </div>
+          </fieldset>
+
+          <div data-show="proxy=traefik">
+            <div class="grid2">
+              <div class="field">
+                <label for="f-entry">Entrypoint</label>
+                <input id="f-entry" class="input" data-k="traefikEntrypoint" />
+              </div>
+              <div class="field">
+                <label for="f-resolver">Certresolver <small>(leer = keiner)</small></label>
+                <input id="f-resolver" class="input" data-k="traefikResolver" />
+              </div>
+            </div>
+          </div>
+          <div data-show="proxy=traefik,other">
+            <div class="field">
+              <label for="f-network">Docker-Netzwerk des Proxys</label>
+              <input id="f-network" class="input" data-k="network" />
+              <small class="hint">Muss bereits existieren (<code>docker network create …</code>).</small>
+            </div>
+            <label class="check"><input type="checkbox" data-k="proxyPorts" /> Port zusätzlich direkt veröffentlichen</label>
+          </div>
+          <div data-show="proxy=caddy">
+            <label class="check"><input type="checkbox" data-k="caddyInternal" /> Interne Zertifizierungsstelle verwenden (<code>tls internal</code>) <small>– für Adressen, die aus dem Internet nicht erreichbar sind, z.B. <code>.home</code></small></label>
+            <div class="field" data-show="caddyInternal=false">
+              <label for="f-email">E-Mail für Let's Encrypt <small>(optional)</small></label>
+              <input id="f-email" class="input" type="email" data-k="caddyEmail" placeholder="admin@example.com" />
+            </div>
+          </div>
+          <div class="note" data-show="proxy=other">
+            Im Proxy einen Host auf <code data-text="upstream"></code> anlegen und <b>Websockets</b> aktivieren (Nginx Proxy Manager: „Websockets Support“).
+          </div>
+        </div>
+
+        <!-- Schritt 3 -->
+        <div class="panel" data-panel="2">
+          <h2>3. Sicherheit</h2>
+          <fieldset>
+            <legend>Schlüssel für Postfach-Passwörter (<code>APP_SECRET</code>)</legend>
+            <div class="choice">
+              <label><input type="radio" name="secretMode" value="auto" data-k="secretMode" /> <b>Automatisch</b><small>Postwerk erzeugt beim ersten Start <code>secret.key</code> im Datenverzeichnis</small></label>
+              <label><input type="radio" name="secretMode" value="set" data-k="secretMode" /> <b>Selbst festlegen</b><small>Schlüssel steht in der Compose- bzw. .env-Datei</small></label>
+            </div>
+          </fieldset>
+          <div data-show="secretMode=set">
+            <div class="field">
+              <label for="f-secret">Schlüssel <small>(mind. 16 Zeichen)</small></label>
+              <div class="row">
+                <input id="f-secret" class="input mono" data-k="secret" autocomplete="off" spellcheck="false" />
+                <button type="button" class="btn" id="gen-secret">Neu erzeugen</button>
+              </div>
+              <small class="hint">Wird im Browser erzeugt und nie übertragen oder im Link gespeichert.</small>
+            </div>
+          </div>
+          <div class="note warn">
+            <b>Sichern!</b> Ohne diesen Schlüssel lassen sich die gespeicherten Postfach-Passwörter nicht mehr entschlüsseln.
+          </div>
+          <label class="check"><input type="checkbox" data-k="allowRegistration" /> Selbstregistrierung erlauben <small>(Startwert, später in den Einstellungen umschaltbar)</small></label>
+          <label class="check"><input type="checkbox" data-k="proxyAllowPrivate" /> Bild-Proxy darf private Netze abrufen <small>(nur nötig für Bilder von Servern im eigenen LAN – schwächt den SSRF-Schutz)</small></label>
+        </div>
+
+        <!-- Schritt 4 -->
+        <div class="panel" data-panel="3">
+          <h2>4. System &amp; Optionen</h2>
+          <div class="field">
+            <label for="f-tz">Zeitzone</label>
+            <select id="f-tz" class="input" data-k="tz"></select>
+          </div>
+          <div class="grid2">
+            <div class="field">
+              <label for="f-puid">Benutzer-ID (<code>PUID</code>)</label>
+              <input id="f-puid" class="input" type="number" min="0" data-k="puid" />
+            </div>
+            <div class="field">
+              <label for="f-pgid">Gruppen-ID (<code>PGID</code>)</label>
+              <input id="f-pgid" class="input" type="number" min="0" data-k="pgid" />
+            </div>
+          </div>
+          <small class="hint">Besitzer der Dateien im Datenverzeichnis – herausfinden mit <code>id</code>.</small>
+          <div class="grid2">
+            <div class="field">
+              <label for="f-upload">Max. Größe pro Anhang (MB)</label>
+              <input id="f-upload" class="input" type="number" min="1" data-k="maxUpload" />
+            </div>
+            <div class="field">
+              <label for="f-session">Anmeldung gültig (Tage)</label>
+              <input id="f-session" class="input" type="number" min="1" data-k="sessionDays" />
+            </div>
+          </div>
+          <div class="field">
+            <label for="f-log">Log-Level</label>
+            <select id="f-log" class="input" data-k="logLevel">
+              <option value="debug">debug</option>
+              <option value="info">info</option>
+              <option value="warn">warn</option>
+              <option value="error">error</option>
+            </select>
+          </div>
+          <label class="check"><input type="checkbox" data-k="ispdb" /> Thunderbird-Datenbank zur Server-Erkennung nutzen <small>(sendet nur die Domain)</small></label>
+          <label class="check"><input type="checkbox" data-k="onlyChanged" /> Nur vom Standard abweichende Einstellungen ausgeben</label>
+        </div>
+
+        <div class="nav">
+          <button type="button" class="btn" id="prev">← Zurück</button>
+          <button type="button" class="btn ghost" id="reset">Zurücksetzen</button>
+          <button type="button" class="btn primary" id="next">Weiter →</button>
+        </div>
+      </section>
+
+      <section class="output" aria-label="Ergebnis">
+        <div class="out-head">
+          <div class="seg" role="radiogroup" aria-label="Wo sollen die Einstellungen stehen?">
+            <label><input type="radio" name="envMode" value="inline" data-k="envMode" /> In der Compose-Datei</label>
+            <label><input type="radio" name="envMode" value="file" data-k="envMode" /> Separate .env-Datei</label>
+          </div>
+        </div>
+        <div class="tabs" role="tablist" id="tabs"></div>
+        <div class="file">
+          <div class="file-bar">
+            <span id="file-name"></span>
+            <span class="grow"></span>
+            <button type="button" class="btn small" id="copy">Kopieren</button>
+            <button type="button" class="btn small primary" id="download">Herunterladen</button>
+          </div>
+          <pre id="preview" tabindex="0"></pre>
+        </div>
+        <ul class="warnings" id="warnings"></ul>
+        <div class="quick">
+          <h3>Schnellstart</h3>
+          <pre id="quick"></pre>
+        </div>
+        <p class="share">
+          <button type="button" class="btn small ghost" id="share">Link zu diesen Einstellungen kopieren</button>
+          <small>(ohne Schlüssel)</small>
+        </p>
+      </section>
+    </main>
+
+    <footer class="foot">
+      Postwerk – selbst gehosteter Web-Mailer · <a href="https://github.com/SimonLoeffler1993/Postwerk">GitHub</a>
+    </footer>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <script src="app.js"></script>
+  </body>
+</html>

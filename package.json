@@ -20,7 +20,8 @@
     "test": "npm run test --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "format": "prettier --write .",
-    "screenshots": "node scripts/screenshots.mjs"
+    "screenshots": "node scripts/screenshots.mjs",
+    "check:site": "node scripts/check-site.mjs"
   },
   "devDependencies": {
     "playwright": "^1.65.2",
