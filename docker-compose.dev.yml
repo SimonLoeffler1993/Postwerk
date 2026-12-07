@@ -8,6 +8,9 @@
 #              Web/JMAP: http://127.0.0.1:18081  (Session: /.well-known/jmap)
 #              Beim ersten Start steht das temporäre Admin-Passwort im Log:
 #                docker compose -f docker-compose.dev.yml logs stalwart | head -20
+# nextcloud  – Nextcloud für Freigabelinks, Kalender und Kontakte (Benutzer admin / admin)
+#              http://127.0.0.1:18082 – in Postwerk unter Einstellungen → Nextcloud verbinden.
+#              Nur bei Bedarf starten: docker compose -f docker-compose.dev.yml --profile nextcloud up -d
 
 services:
   greenmail:
@@ -29,5 +32,19 @@ services:
     volumes:
       - stalwart-data:/var/lib/stalwart
 
+  nextcloud:
+    image: nextcloud:apache
+    profiles: [nextcloud]
+    environment:
+      SQLITE_DATABASE: nextcloud
+      NEXTCLOUD_ADMIN_USER: admin
+      NEXTCLOUD_ADMIN_PASSWORD: admin
+      NEXTCLOUD_TRUSTED_DOMAINS: "127.0.0.1 localhost"
+    ports:
+      - "127.0.0.1:18082:80"
+    volumes:
+      - nextcloud-data:/var/www/html
+
 volumes:
   stalwart-data:
+  nextcloud-data:

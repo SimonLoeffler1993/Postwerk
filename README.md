@@ -28,6 +28,10 @@ Die Oberfläche orientiert sich an bekannten Office-Programmen (Menüband, Ordne
   - Große Anhänge als Nextcloud-Freigabelink, mit Ablaufdatum, Passwort und Leserechten ([mehr](#nextcloud-freigaben))
   - Identitäten und Signaturen
   - Antworten, Allen antworten, Weiterleiten (inkl. Anhänge)
+- **Kalender & Kontakte** aus der eigenen Nextcloud (CalDAV/CardDAV) ([mehr](#kalender--kontakte)):
+  - Monats-, Wochen-, Tages- und Listenansicht, Serientermine, Erinnerungen
+  - Teilnehmer einladen und Einladungen direkt in der Mail annehmen oder ablehnen
+  - Adressbuch mit Autovervollständigung im Empfängerfeld, Absender als Kontakt speichern
 - **Datenschutz:**
   - HTML-Mails werden bereinigt und in einer Sandbox ohne Skripte angezeigt.
   - Externe Bilder sind standardmäßig blockiert und laufen nur über einen Proxy mit SSRF-Schutz.
@@ -214,6 +218,35 @@ gespeichert und beim Trennen wieder widerrufen wird. Das eigene Nextcloud-Passwo
 - In Entwürfen steht nur ein Platzhalter; hochgeladen wird erst beim Senden.
 - Nextcloud-Instanzen im LAN und selbstsignierte Zertifikate (Option in den Einstellungen) werden unterstützt.
 
+## Kalender & Kontakte
+
+Mit verbundener Nextcloud erscheinen oben links neben dem Logo die Bereiche **Kalender** und **Kontakte**. Postwerk
+liest und schreibt direkt per CalDAV/CardDAV, es gibt keine eigene Kopie der Daten. Änderungen sind sofort in der
+Nextcloud und auf allen anderen synchronisierten Geräten zu sehen. Eine zusätzliche Anmeldung ist nicht nötig; das
+App-Passwort aus dem Nextcloud-Login gilt auch für Kalender und Kontakte.
+
+- **Kalender:**
+  - Alle eigenen und geteilten Kalender mit Termin-Komponente werden angezeigt. Geteilte Kalender ohne Schreibrecht
+    sind nur lesbar. Einzelne Kalender lassen sich ausblenden.
+  - Termine mit Wiederholung (täglich, wöchentlich mit Wochentagen, monatlich, jährlich; Ende am Datum oder nach N
+    Terminen) und Erinnerung. Bei Serien lässt sich ein einzelner Termin oder die ganze Serie ändern bzw. löschen.
+  - Termine werden mit der Zeitzone des Browsers gespeichert. Komplexere Wiederholungsregeln und unbekannte
+    Eigenschaften aus anderen Programmen bleiben beim Bearbeiten erhalten.
+- **Einladungen:**
+  - Hat ein Termin Teilnehmer, verschickt Postwerk die Einladung über das gewählte Postfach (iMIP, `METHOD:REQUEST`).
+    Bei Änderungen geht ein Update raus, beim Löschen bzw. Entfernen von Teilnehmern eine Absage. Die Nextcloud
+    verschickt in diesem Fall keine eigenen Einladungen (`SCHEDULE-AGENT=CLIENT`).
+  - Eingehende Einladungen zeigen in der Leseansicht einen Banner mit *Annehmen*, *Vorläufig* und *Ablehnen*. Der
+    Termin wird im gewählten Kalender gespeichert, und die Antwort geht an den Organisator. Absagen lassen sich aus
+    dem Kalender entfernen, Antworten von Teilnehmern übernehmen. Überschneidungen werden angezeigt.
+- **Kontakte:**
+  - Adressbücher mit Suche, Kontaktgruppen als Filter und Bearbeitung von Name, Firma, E-Mail-Adressen,
+    Telefonnummern, Anschriften, Geburtstag, Website und Notiz.
+  - Das Empfängerfeld schlägt Kontakte aus allen Adressbüchern vor.
+  - Ein Klick auf den Absender einer Mail bietet *Als Kontakt speichern* bzw. *Kontakt anzeigen*.
+- Standardkalender, Standard-Adressbuch und Standard-Erinnerung lassen sich unter **Einstellungen → Nextcloud**
+  festlegen.
+
 ## Exchange ActiveSync
 
 Postwerk spricht ActiveSync als Client: Protokollversion 16.1, 16.0, 14.1 oder 14.0, je nachdem, was der Server anbietet.
@@ -290,6 +323,16 @@ IT_EAS=1 IT_EAS_URL=https://mail.example.com IT_EAS_USER=user@example.com IT_EAS
 ```
 
 ActiveSync wird bei `npm test` außerdem immer gegen einen eingebauten Mock-Server getestet (`apps/server/test/eas-mock.ts`).
+
+Nextcloud (Freigabelinks, CalDAV, CardDAV) wird bei `npm test` gegen einen Mock getestet
+(`apps/server/test/nextcloud-mock.ts`). Für manuelle Tests gibt es eine echte Nextcloud als optionalen Dienst:
+
+```bash
+docker compose -f docker-compose.dev.yml --profile nextcloud up -d   # http://127.0.0.1:18082, admin / admin
+```
+
+Zusammen mit GreenMail lassen sich so auch Einladungen durchspielen: zwei GreenMail-Postfächer anlegen, mit dem einen
+einen Termin mit dem anderen als Teilnehmer speichern und die Einladung im zweiten Postfach annehmen.
 
 ### Screenshots aktualisieren
 
