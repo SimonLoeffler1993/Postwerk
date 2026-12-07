@@ -1,5 +1,10 @@
-/** Jede Migration wird genau einmal ausgeführt (PRAGMA user_version). Nur anhängen! */
-export const migrations: string[] = [
+/**
+ * Frühere, handgepflegte Migrationen (bis Postwerk 0.1, gezählt über PRAGMA user_version).
+ * EINGEFROREN – nicht mehr ändern oder erweitern! Sie werden nur noch ausgeführt, um ältere
+ * Datenbanken auf Stand 2 zu bringen, bevor sie in die Prisma-Migrationen übernommen werden
+ * (siehe migrate.ts). Neue Schemaänderungen gehören nach prisma/schema.prisma.
+ */
+export const legacyMigrations: string[] = [
   /* 1 */ `
   CREATE TABLE users (
     id TEXT PRIMARY KEY,

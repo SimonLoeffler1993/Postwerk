@@ -45,37 +45,37 @@ export default async function mailRoutes(
    * Provider mit Rechteprüfung. Team-Postfächer: 'read' erlaubt Lesen und den
    * Gelesen-Status, alles Weitere (verschieben, löschen, senden, Ordner) braucht 'full'.
    */
-  const provider = (req: FastifyRequest<P>, need: AccountAccess = 'read'): MailProvider =>
+  const provider = (req: FastifyRequest<P>, need: AccountAccess = 'read'): Promise<MailProvider> =>
     ctx.manager.get(requireUser(req).id, req.params.accountId, need);
   /** Änderung an alle Benutzer mit Zugriff melden (Team-Postfächer) */
-  const notifyChanged = (req: FastifyRequest<P>, mailboxId: string | null = null) => {
-    for (const uid of ctx.accounts.usersWithAccess(req.params.accountId)) {
+  const notifyChanged = async (req: FastifyRequest<P>, mailboxId: string | null = null) => {
+    for (const uid of await ctx.accounts.usersWithAccess(req.params.accountId)) {
       ctx.hub.send(uid, { type: 'mailbox.changed', accountId: req.params.accountId, mailboxId });
     }
   };
 
   /* ------------------------------ Ordner ------------------------------ */
 
-  app.get<P>('/api/accounts/:accountId/mailboxes', async (req) => run(() => provider(req).listMailboxes()));
+  app.get<P>('/api/accounts/:accountId/mailboxes', async (req) => run(async () => (await provider(req)).listMailboxes()));
 
   app.post<P>('/api/accounts/:accountId/mailboxes', async (req) => {
     const { name, parentId } = parse(createMailboxSchema, req.body);
-    await run(() => provider(req, 'full').createMailbox(name, parentId));
-    notifyChanged(req);
+    await run(async () => (await provider(req, 'full')).createMailbox(name, parentId));
+    await notifyChanged(req);
     return { ok: true };
   });
 
   app.post<P>('/api/accounts/:accountId/mailboxes/rename', async (req) => {
     const { id, name } = parse(z.object({ id: z.string().min(1), name: z.string().trim().min(1).max(200) }), req.body);
-    await run(() => provider(req, 'full').renameMailbox(id, name));
-    notifyChanged(req);
+    await run(async () => (await provider(req, 'full')).renameMailbox(id, name));
+    await notifyChanged(req);
     return { ok: true };
   });
 
   app.post<P>('/api/accounts/:accountId/mailboxes/delete', async (req) => {
     const { id } = parse(z.object({ id: z.string().min(1) }), req.body);
-    await run(() => provider(req, 'full').deleteMailbox(id));
-    notifyChanged(req);
+    await run(async () => (await provider(req, 'full')).deleteMailbox(id));
+    await notifyChanged(req);
     return { ok: true };
   });
 
@@ -92,8 +92,8 @@ export default async function mailRoutes(
 
   app.get<P>('/api/accounts/:accountId/messages', async (req) => {
     const q = parse(listQuery, req.query);
-    return run(() =>
-      provider(req).listMessages(q.mailbox, {
+    return run(async () =>
+      (await provider(req)).listMessages(q.mailbox, {
         offset: q.offset,
         limit: q.limit,
         search: q.q || undefined,
@@ -108,8 +108,8 @@ export default async function mailRoutes(
     async (req): Promise<MessageDTO> => {
       const user = requireUser(req);
       const { accountId, messageId } = req.params;
-      const { summary, parsed } = await run(() => ctx.manager.get(user.id, accountId).getMessage(messageId));
-      const prefs = ctx.users.getPrefs(user.id);
+      const { summary, parsed } = await run(async () => (await ctx.manager.get(user.id, accountId)).getMessage(messageId));
+      const prefs = await ctx.users.getPrefs(user.id);
       const allowRemote = req.query.remote === '1' || (req.query.remote !== '0' && prefs.loadRemoteImages);
       const base = `/api/accounts/${encodeURIComponent(accountId)}/messages/${encodeURIComponent(messageId)}/attachments/`;
       const byCid = new Map(parsed.attachments.filter((a) => a.cid).map((a) => [a.cid!, a]));
@@ -162,7 +162,7 @@ export default async function mailRoutes(
   }>('/api/accounts/:accountId/messages/:messageId/attachments/:attachmentId', async (req, reply) => {
     const user = requireUser(req);
     const { accountId, messageId, attachmentId } = req.params;
-    const att = await run(() => ctx.manager.get(user.id, accountId).getAttachment(messageId, attachmentId));
+    const att = await run(async () => (await ctx.manager.get(user.id, accountId)).getAttachment(messageId, attachmentId));
     const type = att.contentType.toLowerCase().split(';')[0].trim();
     const inline = req.query.download !== '1' && SAFE_INLINE.has(type);
     reply
@@ -177,22 +177,22 @@ export default async function mailRoutes(
   app.post<P>('/api/accounts/:accountId/messages/flags', async (req) => {
     const { ids, seen, flagged } = parse(flagsSchema, req.body);
     // Gelesen-Status darf auch Lesezugriff ändern, Kennzeichnen nur mit Vollzugriff
-    await run(() => provider(req, flagged === undefined ? 'read' : 'full').setFlags(ids, { seen, flagged }));
-    notifyChanged(req);
+    await run(async () => (await provider(req, flagged === undefined ? 'read' : 'full')).setFlags(ids, { seen, flagged }));
+    await notifyChanged(req);
     return { ok: true };
   });
 
   app.post<P>('/api/accounts/:accountId/messages/move', async (req) => {
     const { ids, targetMailboxId } = parse(moveSchema, req.body);
-    await run(() => provider(req, 'full').move(ids, targetMailboxId));
-    notifyChanged(req);
+    await run(async () => (await provider(req, 'full')).move(ids, targetMailboxId));
+    await notifyChanged(req);
     return { ok: true };
   });
 
   app.post<P>('/api/accounts/:accountId/messages/delete', async (req) => {
     const { ids, permanent } = parse(deleteSchema, req.body);
-    await run(() => provider(req, 'full').delete(ids, permanent));
-    notifyChanged(req);
+    await run(async () => (await provider(req, 'full')).delete(ids, permanent));
+    await notifyChanged(req);
     return { ok: true };
   });
 
@@ -200,22 +200,22 @@ export default async function mailRoutes(
 
   const buildOutgoing = async (req: FastifyRequest<P>, d: DraftInput): Promise<OutgoingMessage> => {
     const user = requireUser(req);
-    const account = ctx.accounts.getRecord(user.id, req.params.accountId, 'full');
+    const account = await ctx.accounts.getRecord(user.id, req.params.accountId, 'full');
     const identity = d.identityId
-      ? ctx.accounts.getIdentity(user.id, d.identityId, 'full')
-      : ctx.accounts.defaultIdentity(account.id);
+      ? await ctx.accounts.getIdentity(user.id, d.identityId, 'full')
+      : await ctx.accounts.defaultIdentity(account.id);
     if (identity && identity.accountId !== account.id) throw badRequest('Identität gehört nicht zu diesem Postfach');
     const from = identity ? { name: identity.name || undefined, address: identity.email } : { address: account.email };
 
     const attachments: OutgoingAttachment[] = [];
     for (const id of d.uploads) {
-      const u = uploads.read(user.id, id);
+      const u = await uploads.read(user.id, id);
       attachments.push({ filename: u.filename, contentType: u.contentType, content: u.content });
     }
     if (d.forwardAttachments?.attachmentIds.length) {
-      const p = provider(req, 'full');
+      const p = await provider(req, 'full');
       for (const attId of d.forwardAttachments.attachmentIds) {
-        const a = await run(() => p.getAttachment(d.forwardAttachments!.messageId, attId));
+        const a = await run(async () => p.getAttachment(d.forwardAttachments!.messageId, attId));
         attachments.push({ filename: a.filename, contentType: a.contentType, content: a.content });
       }
     }
@@ -253,17 +253,17 @@ export default async function mailRoutes(
     const d = parse(draftSchema, req.body);
     if (!d.to.length && !d.cc.length && !d.bcc.length) throw badRequest('Mindestens ein Empfänger ist erforderlich');
     const msg = await buildOutgoing(req, d);
-    await run(() => provider(req, 'full').send(msg, { replyToMessageId: d.replyToMessageId, draftId: d.draftId }));
-    for (const id of d.uploads) uploads.remove(user.id, id);
-    notifyChanged(req);
+    await run(async () => (await provider(req, 'full')).send(msg, { replyToMessageId: d.replyToMessageId, draftId: d.draftId }));
+    for (const id of d.uploads) await uploads.remove(user.id, id);
+    await notifyChanged(req);
     return { ok: true };
   });
 
   app.post<P>('/api/accounts/:accountId/drafts', { bodyLimit: 60 * 1024 * 1024 }, async (req) => {
     const d = parse(draftSchema, req.body);
     const msg = await buildOutgoing(req, d);
-    const id = await run(() => provider(req, 'full').saveDraft(msg, d.draftId));
-    notifyChanged(req);
+    const id = await run(async () => (await provider(req, 'full')).saveDraft(msg, d.draftId));
+    await notifyChanged(req);
     return { id };
   });
 }

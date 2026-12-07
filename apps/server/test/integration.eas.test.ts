@@ -46,7 +46,7 @@ describe.skipIf(!enabled)('ActiveSync gegen echten Server', () => {
 
   it('Anmeldung, Ordner, Liste, Lesen', async () => {
     await prov().verify();
-    expect(store.state().protocolVersion).toMatch(/^1[46]\./);
+    expect((await store.state()).protocolVersion).toMatch(/^1[46]\./);
     const boxes = await prov().listMailboxes();
     const inbox = boxes.find((b) => b.role === 'inbox');
     expect(inbox).toBeDefined();

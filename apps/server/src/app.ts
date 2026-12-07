@@ -39,7 +39,7 @@ export async function buildApp(db: Db, opts: { logger?: boolean } = {}): Promise
     logController: new LogController({ disableRequestLogging: config.logLevel !== 'debug' }),
   });
 
-  const ctx = createContext(db, app.log);
+  const ctx = await createContext(db, app.log);
   const uploads = new UploadStore(db, config.dataDir);
 
   app.decorateRequest('user', null);
@@ -77,10 +77,10 @@ export async function buildApp(db: Db, opts: { logger?: boolean } = {}): Promise
     if (!req.url.startsWith('/api/')) return;
     const token = req.cookies[SESSION_COOKIE];
     if (token) {
-      const session = ctx.users.findSession(token);
+      const session = await ctx.users.findSession(token);
       if (session) {
         try {
-          req.user = ctx.users.get(session.userId);
+          req.user = await ctx.users.get(session.userId);
           req.session = session;
         } catch {
           /* Benutzer gelöscht */
@@ -152,12 +152,9 @@ export async function buildApp(db: Db, opts: { logger?: boolean } = {}): Promise
 
   /* -------------------------- Aufräumjobs -------------------------- */
   const cleanup = setInterval(() => {
-    try {
-      uploads.cleanup();
-      ctx.users.purgeExpired();
-    } catch (err) {
-      app.log.warn({ err }, 'Aufräumen fehlgeschlagen');
-    }
+    Promise.all([uploads.cleanup(), ctx.users.purgeExpired()]).catch((err) =>
+      app.log.warn({ err }, 'Aufräumen fehlgeschlagen'),
+    );
   }, 3_600_000);
   cleanup.unref();
 

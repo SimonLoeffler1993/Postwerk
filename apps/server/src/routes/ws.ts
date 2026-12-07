@@ -25,7 +25,7 @@ export default async function wsRoutes(app: FastifyInstance, { ctx }: { ctx: App
     }
 
     const client = ctx.hub.add(user.id, socket);
-    ctx.manager.ensureWatchers(user.id);
+    void ctx.manager.ensureWatchers(user.id);
     socket.send(JSON.stringify({ type: 'hello', userId: user.id }));
 
     socket.on('message', (raw: Buffer) => {
@@ -40,12 +40,15 @@ export default async function wsRoutes(app: FastifyInstance, { ctx }: { ctx: App
 
     socket.on('close', () => {
       const remaining = ctx.hub.remove(user.id, client);
+      if (remaining !== 0) return;
       // Watcher beenden, wenn niemand mehr online ist und kein Push abonniert wurde
-      if (remaining === 0 && !ctx.push.hasSubscriptions(user.id)) {
-        setTimeout(() => {
-          if (ctx.hub.count(user.id) === 0 && !ctx.push.hasSubscriptions(user.id)) ctx.manager.stopWatchers(user.id);
-        }, 60_000).unref();
-      }
+      setTimeout(async () => {
+        try {
+          if (ctx.hub.count(user.id) === 0 && !(await ctx.push.hasSubscriptions(user.id))) await ctx.manager.stopWatchers(user.id);
+        } catch (err) {
+          app.log.warn({ err }, 'Watcher konnten nicht beendet werden');
+        }
+      }, 60_000).unref();
     });
   });
 }

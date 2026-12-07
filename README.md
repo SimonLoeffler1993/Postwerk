@@ -120,6 +120,10 @@ Alles liegt in `./data`:
 
 Die E-Mails selbst bleiben auf dem Mailserver.
 
+Beim Start bringt Postwerk die Datenbank automatisch auf den neuesten Stand. Vor einem Update
+empfiehlt sich trotzdem eine Sicherung von `postwerk.db`. Datenbanken älterer Versionen werden dabei
+einmalig in die Prisma-Migrationen übernommen; die Tabellen werden umgebaut, die Daten bleiben erhalten.
+
 ## HTTPS / Reverse Proxy
 
 Die App-Installation (PWA) und Push-Benachrichtigungen funktionieren nur über **HTTPS** (Ausnahme: `localhost`).
@@ -220,6 +224,30 @@ npm test               # Unit-Tests
 npm run build          # Produktions-Build (apps/web/dist + apps/server/dist)
 ```
 
+### Datenbank & Migrationen
+
+Der Server greift über [Prisma](https://www.prisma.io/) auf SQLite zu (`better-sqlite3`). Das Schema
+steht in `apps/server/prisma/schema.prisma`, die Migrationen in `apps/server/prisma/migrations/`.
+
+```bash
+# 1. schema.prisma ändern, dann Migration erzeugen (legt sie an und wendet sie auf ./data/postwerk.db an)
+npm run db:migrate --workspace=@postwerk/server -- --name kurze_beschreibung
+
+npm run db:status --workspace=@postwerk/server    # Stand der Datenbank
+npm run db:studio --workspace=@postwerk/server    # Daten im Browser ansehen
+```
+
+Beim Serverstart wendet `src/db/migrate.ts` ausstehende Migrationen selbst an. Das Produktions-Image
+braucht dafür keine Prisma-CLI. Die Buchführung (`_prisma_migrations`) ist dieselbe wie bei
+`prisma migrate`. Jede Migration läuft in einer Transaktion; schlägt sie fehl, bleibt die Datenbank
+unverändert und der Server startet nicht.
+
+**Bitte beachten:** Prisma kennt weder `CHECK`-Constraints noch `COLLATE NOCASE`. Beides steht nur im
+SQL von `0_init` (`users.username` und `groups.name` ohne Beachtung der Groß-/Kleinschreibung,
+erlaubte Werte für `accounts.protocol` und `account_shares.permission`). Baut eine erzeugte Migration
+eine dieser Tabellen neu auf (`-- RedefineTables`), muss das SQL von Hand ergänzt werden.
+Ein Test (`test/migrate.test.ts`) prüft, dass Schema und Migrationen zusammenpassen.
+
 ### Integrationstests mit echten Mailservern
 
 ```bash
@@ -281,6 +309,8 @@ packages/shared   Gemeinsame Typen & Zod-Schemas
 apps/server       Fastify-API
   src/mail/         Provider-Schnittstelle, IMAP/SMTP (ImapFlow, Nodemailer), JMAP-Client & -Provider
   src/mail/eas/     ActiveSync: WBXML, Client (Provisioning), Provider, Sync-Cache
+  src/db/           Datenbankzugriff (Prisma Client) und Migrations-Runner
+  prisma/           Datenbankschema und Migrationen
   src/routes/       REST-Endpunkte, WebSocket
   src/services/     Benutzer, Gruppen, Postfächer & Freigaben, Einstellungen, Uploads
   src/push/         Web Push

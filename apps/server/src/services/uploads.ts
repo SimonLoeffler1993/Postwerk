@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync, readdirSync, createWriteStream } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, readdirSync, statSync, createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import type { Readable } from 'node:stream';
 import path from 'node:path';
@@ -39,42 +39,39 @@ export class UploadStore {
       rmSync(target, { force: true });
       throw new HttpError(413, 'Datei ist zu groß');
     }
-    const size = readFileSync(target).length;
+    const size = statSync(target).size;
     const safeName = path.basename(filename || 'anhang').slice(0, 200);
-    this.db.run(
-      'INSERT INTO uploads (id, user_id, filename, content_type, size, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-      id,
-      userId,
-      safeName,
-      contentType || 'application/octet-stream',
-      size,
-      Date.now(),
-    );
+    await this.db.upload.create({
+      data: {
+        id,
+        userId,
+        filename: safeName,
+        contentType: contentType || 'application/octet-stream',
+        size: BigInt(size),
+        createdAt: BigInt(Date.now()),
+      },
+    });
     return { id, filename: safeName, contentType, size };
   }
 
-  read(userId: string, id: string): { filename: string; contentType: string; content: Buffer } {
-    const row = this.db.get<{ filename: string; content_type: string }>(
-      'SELECT filename, content_type FROM uploads WHERE id = ? AND user_id = ?',
-      id,
-      userId,
-    );
+  async read(userId: string, id: string): Promise<{ filename: string; contentType: string; content: Buffer }> {
+    const row = await this.db.upload.findFirst({ where: { id, userId } });
     if (!row) throw notFound('Anhang nicht gefunden (abgelaufen?)');
-    return { filename: row.filename, contentType: row.content_type, content: readFileSync(this.file(id)) };
+    return { filename: row.filename, contentType: row.contentType, content: readFileSync(this.file(id)) };
   }
 
-  remove(userId: string, id: string) {
-    const r = this.db.run('DELETE FROM uploads WHERE id = ? AND user_id = ?', id, userId);
-    if (r.changes) rmSync(this.file(id), { force: true });
+  async remove(userId: string, id: string) {
+    const r = await this.db.upload.deleteMany({ where: { id, userId } });
+    if (r.count) rmSync(this.file(id), { force: true });
   }
 
-  cleanup() {
-    const cutoff = Date.now() - MAX_AGE_MS;
-    const old = this.db.all<{ id: string }>('SELECT id FROM uploads WHERE created_at < ?', cutoff);
+  async cleanup() {
+    const cutoff = BigInt(Date.now() - MAX_AGE_MS);
+    const old = await this.db.upload.findMany({ where: { createdAt: { lt: cutoff } }, select: { id: true } });
     for (const { id } of old) rmSync(this.file(id), { force: true });
-    this.db.run('DELETE FROM uploads WHERE created_at < ?', cutoff);
+    await this.db.upload.deleteMany({ where: { createdAt: { lt: cutoff } } });
     // verwaiste Dateien
-    const known = new Set(this.db.all<{ id: string }>('SELECT id FROM uploads').map((r) => r.id));
+    const known = new Set((await this.db.upload.findMany({ select: { id: true } })).map((r) => r.id));
     for (const f of readdirSync(this.dir)) if (!known.has(f)) rmSync(path.join(this.dir, f), { force: true });
   }
 }

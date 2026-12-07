@@ -4,16 +4,13 @@ import type { Db } from '../db/index.js';
 export class SettingsService {
   constructor(private db: Db) {}
 
-  get<T>(key: string): T | undefined {
-    const row = this.db.get<{ value: string }>('SELECT value FROM settings WHERE key = ?', key);
+  async get<T>(key: string): Promise<T | undefined> {
+    const row = await this.db.setting.findUnique({ where: { key } });
     return row ? (JSON.parse(row.value) as T) : undefined;
   }
 
-  set(key: string, value: unknown) {
-    this.db.run(
-      'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-      key,
-      JSON.stringify(value),
-    );
+  async set(key: string, value: unknown) {
+    const json = JSON.stringify(value);
+    await this.db.setting.upsert({ where: { key }, create: { key, value: json }, update: { value: json } });
   }
 }

@@ -24,22 +24,26 @@ export function setSessionCookie(req: FastifyRequest, reply: FastifyReply, token
 }
 
 export default async function authRoutes(app: FastifyInstance, { ctx }: { ctx: AppContext }) {
-  const me = (user: UserDTO, csrf: string): MeDTO => ({ user, csrfToken: csrf, prefs: ctx.users.getPrefs(user.id) });
+  const me = async (user: UserDTO, csrf: string): Promise<MeDTO> => ({
+    user,
+    csrfToken: csrf,
+    prefs: await ctx.users.getPrefs(user.id),
+  });
 
-  const login = (req: FastifyRequest, reply: FastifyReply, user: UserDTO): MeDTO => {
-    const { token, session } = ctx.users.createSession(user.id, req.headers['user-agent']);
+  const login = async (req: FastifyRequest, reply: FastifyReply, user: UserDTO): Promise<MeDTO> => {
+    const { token, session } = await ctx.users.createSession(user.id, req.headers['user-agent']);
     setSessionCookie(req, reply, token);
     return me(user, session.csrf);
   };
 
   app.get('/api/setup/status', async (): Promise<SetupStatusDTO> => ({
-    needsSetup: ctx.users.count() === 0,
-    allowRegistration: allowRegistration(ctx),
+    needsSetup: (await ctx.users.count()) === 0,
+    allowRegistration: await allowRegistration(ctx),
     version: config.version,
   }));
 
   app.post('/api/setup', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
-    if (ctx.users.count() > 0) throw forbidden('Einrichtung bereits abgeschlossen');
+    if ((await ctx.users.count()) > 0) throw forbidden('Einrichtung bereits abgeschlossen');
     const data = parse(setupSchema, req.body);
     const user = await ctx.users.create({ ...data, isAdmin: true });
     return login(req, reply, user);
@@ -53,14 +57,14 @@ export default async function authRoutes(app: FastifyInstance, { ctx }: { ctx: A
   });
 
   app.post('/api/auth/register', { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } }, async (req, reply) => {
-    if (!allowRegistration(ctx)) throw forbidden('Registrierung ist deaktiviert');
+    if (!(await allowRegistration(ctx))) throw forbidden('Registrierung ist deaktiviert');
     const data = parse(setupSchema, req.body);
     const user = await ctx.users.create({ ...data, isAdmin: false });
     return login(req, reply, user);
   });
 
   app.post('/api/auth/logout', async (req, reply) => {
-    if (req.session) ctx.users.deleteSession(req.session.id);
+    if (req.session) await ctx.users.deleteSession(req.session.id);
     reply.clearCookie(SESSION_COOKIE, { path: '/' });
     return { ok: true };
   });

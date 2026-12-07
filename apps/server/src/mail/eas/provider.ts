@@ -175,13 +175,13 @@ export class EasProvider implements MailProvider {
 
   private folderSync(force = true): Promise<boolean> {
     return withLock(this.lockKey('hierarchy'), async () => {
-      if (!force && Date.now() - this.hierarchyFresh < 60_000 && this.store.folders().length) return false;
+      if (!force && Date.now() - this.hierarchyFresh < 60_000 && (await this.store.folders()).length) return false;
       let changed = false;
       for (let attempt = 0; attempt < 2; attempt++) {
-        const res = await this.client.command('FolderSync', el('FolderHierarchy:FolderSync', el('FolderHierarchy:SyncKey', this.store.state().folderSyncKey)));
+        const res = await this.client.command('FolderSync', el('FolderHierarchy:FolderSync', el('FolderHierarchy:SyncKey', (await this.store.state()).folderSyncKey)));
         const status = num(res ?? undefined, 'FolderHierarchy:Status');
         if (status === 9 && attempt === 0) {
-          this.store.resetHierarchy();
+          await this.store.resetHierarchy();
           continue;
         }
         if (status !== 1) throw new EasError(`Ordnerabgleich fehlgeschlagen (Status ${status ?? '–'})`, status);
@@ -190,10 +190,10 @@ export class EasProvider implements MailProvider {
           const serverId = text(c, 'FolderHierarchy:ServerId');
           if (!serverId) continue;
           changed = true;
-          if (c.tag === 'FolderHierarchy:Delete') this.store.deleteFolder(serverId);
+          if (c.tag === 'FolderHierarchy:Delete') await this.store.deleteFolder(serverId);
           else if (c.tag === 'FolderHierarchy:Add' || c.tag === 'FolderHierarchy:Update') {
             const parent = text(c, 'FolderHierarchy:ParentId');
-            this.store.upsertFolder({
+            await this.store.upsertFolder({
               serverId,
               parentId: parent && parent !== '0' ? parent : null,
               name: text(c, 'FolderHierarchy:DisplayName') ?? serverId,
@@ -201,7 +201,8 @@ export class EasProvider implements MailProvider {
             });
           }
         }
-        this.store.setState({ folderSyncKey: text(res!, 'FolderHierarchy:SyncKey') ?? this.store.state().folderSyncKey });
+        const key = text(res!, 'FolderHierarchy:SyncKey');
+        if (key) await this.store.setState({ folderSyncKey: key });
         break;
       }
       this.hierarchyFresh = Date.now();
@@ -210,24 +211,24 @@ export class EasProvider implements MailProvider {
   }
 
   private async ensureFolders() {
-    if (!this.store.folders().length) await this.folderSync();
+    if (!(await this.store.folders()).length) await this.folderSync();
   }
 
-  private mailFolders() {
-    return this.store.folders().filter((f) => MAIL_TYPES.has(f.type));
+  private async mailFolders() {
+    return (await this.store.folders()).filter((f) => MAIL_TYPES.has(f.type));
   }
 
-  private folderOrThrow(id: string) {
-    const f = this.store.folder(id);
+  private async folderOrThrow(id: string) {
+    const f = await this.store.folder(id);
     if (!f || !MAIL_TYPES.has(f.type)) throw notFound('Ordner nicht gefunden');
     return f;
   }
 
   async listMailboxes(): Promise<MailboxDTO[]> {
     await this.folderSync(false);
-    const folders = this.mailFolders();
+    const folders = await this.mailFolders();
     const ids = new Set(folders.map((f) => f.serverId));
-    const counts = this.store.counts();
+    const counts = await this.store.counts();
     return sortMailboxes(
       folders.map((f) => {
         const parentId = f.parentId && ids.has(f.parentId) ? f.parentId : null;
@@ -245,7 +246,7 @@ export class EasProvider implements MailProvider {
   private folderCommand(cmd: 'FolderCreate' | 'FolderUpdate' | 'FolderDelete', build: (syncKey: string) => WNode): Promise<WNode> {
     return withLock(this.lockKey('hierarchy'), async () => {
       for (let attempt = 0; ; attempt++) {
-        const res = await this.client.command(cmd, build(this.store.state().folderSyncKey));
+        const res = await this.client.command(cmd, build((await this.store.state()).folderSyncKey));
         const status = num(res ?? undefined, 'FolderHierarchy:Status');
         if (status === 9 && attempt === 0) {
           // Schlüssel veraltet: Hierarchie neu holen (ohne Sperre, wir halten sie bereits)
@@ -256,7 +257,7 @@ export class EasProvider implements MailProvider {
         if (status === 2) throw new HttpError(409, 'Ein Ordner mit diesem Namen existiert bereits', 'conflict');
         if (status !== 1) throw new EasError(`Ordneroperation fehlgeschlagen (Status ${status ?? '–'})`, status);
         const key = text(res!, 'FolderHierarchy:SyncKey');
-        if (key) this.store.setState({ folderSyncKey: key });
+        if (key) await this.store.setState({ folderSyncKey: key });
         return res!;
       }
     });
@@ -271,15 +272,15 @@ export class EasProvider implements MailProvider {
       const serverId = text(c, 'FolderHierarchy:ServerId')!;
       const parent = text(c, 'FolderHierarchy:ParentId');
       known.add(serverId);
-      this.store.upsertFolder({ serverId, parentId: parent && parent !== '0' ? parent : null, name: text(c, 'FolderHierarchy:DisplayName') ?? serverId, type: num(c, 'FolderHierarchy:Type') ?? 1 });
+      await this.store.upsertFolder({ serverId, parentId: parent && parent !== '0' ? parent : null, name: text(c, 'FolderHierarchy:DisplayName') ?? serverId, type: num(c, 'FolderHierarchy:Type') ?? 1 });
     }
-    for (const f of this.store.folders()) if (!known.has(f.serverId)) this.store.deleteFolder(f.serverId);
-    this.store.setState({ folderSyncKey: text(res!, 'FolderHierarchy:SyncKey') ?? '0' });
+    for (const f of await this.store.folders()) if (!known.has(f.serverId)) await this.store.deleteFolder(f.serverId);
+    await this.store.setState({ folderSyncKey: text(res!, 'FolderHierarchy:SyncKey') ?? '0' });
   }
 
   async createMailbox(name: string, parentId?: string | null): Promise<void> {
     await this.ensureFolders();
-    if (parentId) this.folderOrThrow(parentId);
+    if (parentId) await this.folderOrThrow(parentId);
     const res = await this.folderCommand('FolderCreate', (key) =>
       el(
         'FolderHierarchy:FolderCreate',
@@ -290,12 +291,12 @@ export class EasProvider implements MailProvider {
       ),
     );
     const serverId = text(res, 'FolderHierarchy:ServerId');
-    if (serverId) this.store.upsertFolder({ serverId, parentId: parentId || null, name, type: 12 });
+    if (serverId) await this.store.upsertFolder({ serverId, parentId: parentId || null, name, type: 12 });
   }
 
   async renameMailbox(id: string, newName: string): Promise<void> {
     await this.ensureFolders();
-    const f = this.folderOrThrow(id);
+    const f = await this.folderOrThrow(id);
     if (ROLE_BY_TYPE[f.type]) throw badRequest('Spezialordner können nicht umbenannt werden');
     await this.folderCommand('FolderUpdate', (key) =>
       el(
@@ -306,15 +307,15 @@ export class EasProvider implements MailProvider {
         el('FolderHierarchy:DisplayName', newName),
       ),
     );
-    this.store.upsertFolder({ ...f, name: newName });
+    await this.store.upsertFolder({ ...f, name: newName });
   }
 
   async deleteMailbox(id: string): Promise<void> {
     await this.ensureFolders();
-    const f = this.folderOrThrow(id);
+    const f = await this.folderOrThrow(id);
     if (ROLE_BY_TYPE[f.type]) throw badRequest('Spezialordner können nicht gelöscht werden');
     await this.folderCommand('FolderDelete', (key) => el('FolderHierarchy:FolderDelete', el('FolderHierarchy:SyncKey', key), el('FolderHierarchy:ServerId', id)));
-    this.store.deleteFolder(id);
+    await this.store.deleteFolder(id);
   }
 
   /* ------------------------------ Sync ------------------------------ */
@@ -331,7 +332,7 @@ export class EasProvider implements MailProvider {
       let resets = 0;
 
       for (let round = 0; round < maxRounds + 1; round++) {
-        const folder = this.store.folder(folderId);
+        const folder = await this.store.folder(folderId);
         if (!folder) throw notFound('Ordner nicht gefunden');
 
         if (folder.syncKey === '0') {
@@ -347,7 +348,7 @@ export class EasProvider implements MailProvider {
             throw notFound('Ordner nicht gefunden');
           }
           if (st !== 1 || !key) throw new EasError(`Synchronisation fehlgeschlagen (Status ${st ?? '–'})`, st);
-          this.store.setFolderSync(folderId, key, false);
+          await this.store.setFolderSync(folderId, key, false);
           continue;
         }
 
@@ -374,7 +375,7 @@ export class EasProvider implements MailProvider {
         const res = await this.client.command('Sync', body);
         if (!res) {
           // leere Antwort = keine Änderungen
-          this.store.setFolderSync(folderId, folder.syncKey, true);
+          await this.store.setFolderSync(folderId, folder.syncKey, true);
           break;
         }
         const top = num(res, 'AirSync:Status');
@@ -383,7 +384,7 @@ export class EasProvider implements MailProvider {
         if (st === 3 && resets++ < 1) {
           // ungültiger SyncKey → Ordner neu aufbauen
           this.log.warn({ folderId }, 'ActiveSync: SyncKey ungültig, Ordner wird neu synchronisiert');
-          this.store.resetFolder(folderId);
+          await this.store.resetFolder(folderId);
           if (commands) throw new HttpError(409, 'Der Ordner wurde neu synchronisiert – bitte erneut versuchen', 'eas_resync');
           continue;
         }
@@ -403,7 +404,7 @@ export class EasProvider implements MailProvider {
           const data = child(c, 'AirSync:ApplicationData');
           if (c.tag === 'AirSync:Add') {
             const item = itemFromAppData(folderId, serverId, data);
-            this.store.upsertItem(item);
+            await this.store.upsertItem(item);
             result.added.push({ ...item, draft: folder.type === 3 });
           } else if (c.tag === 'AirSync:Change') {
             const f: { seen?: boolean; flagged?: boolean; answered?: boolean } = {};
@@ -411,15 +412,15 @@ export class EasProvider implements MailProvider {
             if (child(data, 'Email:Flag')) f.flagged = text(data, 'Email:Flag', 'Email:FlagStatus') === '2';
             const verb = num(data, 'Email2:LastVerbExecuted');
             if (verb !== undefined) f.answered = verb === 1 || verb === 2;
-            this.store.updateFlags(serverId, f);
+            await this.store.updateFlags(serverId, f);
           } else if (c.tag === 'AirSync:Delete' || c.tag === 'AirSync:SoftDelete') {
-            this.store.deleteItem(serverId);
+            await this.store.deleteItem(serverId);
           }
         }
 
         const key = text(coll, 'AirSync:SyncKey') ?? folder.syncKey;
         const more = !!child(coll, 'AirSync:MoreAvailable');
-        this.store.setFolderSync(folderId, key, !more);
+        await this.store.setFolderSync(folderId, key, !more);
         if (!more || round + 1 >= maxRounds) break;
       }
       return result;
@@ -430,14 +431,14 @@ export class EasProvider implements MailProvider {
 
   async listMessages(mailboxId: string, opts: ListOptions): Promise<MessageListDTO> {
     await this.ensureFolders();
-    const folder = this.folderOrThrow(mailboxId);
+    const folder = await this.folderOrThrow(mailboxId);
     // Beim Blättern über den Cache hinaus weitere Fenster holen
     const needed = opts.offset + opts.limit;
-    const cached = this.store.counts().get(mailboxId)?.total ?? 0;
+    const cached = (await this.store.counts()).get(mailboxId)?.total ?? 0;
     const rounds = folder.complete || needed <= cached ? 3 : Math.min(20, Math.ceil((needed - cached) / WINDOW) + 2);
     await this.syncFolder(mailboxId, { maxRounds: rounds });
-    const complete = this.store.folder(mailboxId)?.complete ?? true;
-    const { items, total } = this.store.listItems(mailboxId, opts);
+    const complete = (await this.store.folder(mailboxId))?.complete ?? true;
+    const { items, total } = await this.store.listItems(mailboxId, opts);
     return {
       items: items.map(toSummary),
       total,
@@ -466,7 +467,7 @@ export class EasProvider implements MailProvider {
     const fetch = child(res!, 'ItemOperations:Response', 'ItemOperations:Fetch');
     const st = num(fetch, 'ItemOperations:Status');
     if (st === 6 || st === 8) {
-      this.store.deleteItem(serverId);
+      await this.store.deleteItem(serverId);
       throw notFound('Nachricht nicht gefunden');
     }
     if (st !== 1) throw new EasError(`Abruf fehlgeschlagen (Status ${st ?? '–'})`, st);
@@ -489,7 +490,7 @@ export class EasProvider implements MailProvider {
     const { folderId, serverId } = decodeItemId(id);
     const { raw, props } = await this.raw(id);
     const parsed = await parseRaw(raw);
-    const cached = this.store.item(serverId);
+    const cached = await this.store.item(serverId);
     const summary: MessageSummaryDTO = cached
       ? toSummary(cached)
       : {
@@ -504,7 +505,7 @@ export class EasProvider implements MailProvider {
           seen: text(props, 'Email:Read') === '1',
           flagged: text(props, 'Email:Flag', 'Email:FlagStatus') === '2',
           answered: false,
-          draft: this.store.folder(folderId)?.type === 3,
+          draft: (await this.store.folder(folderId))?.type === 3,
           hasAttachments: parsed.attachments.some((a) => !a.inline),
           size: raw.length,
         };
@@ -544,13 +545,13 @@ export class EasProvider implements MailProvider {
       const commands = serverIds.map((sid) => el('AirSync:Change', el('AirSync:ServerId', sid), el('AirSync:ApplicationData', data)));
       const r = await this.syncFolder(folderId, { commands, maxRounds: 1 });
       this.checkResponses(r.responses, 'Markieren');
-      for (const sid of serverIds) this.store.updateFlags(sid, flags);
+      for (const sid of serverIds) await this.store.updateFlags(sid, flags);
     }
   }
 
   async move(ids: string[], targetMailboxId: string): Promise<void> {
     await this.ensureFolders();
-    this.folderOrThrow(targetMailboxId);
+    await this.folderOrThrow(targetMailboxId);
     const moves: { folderId: string; serverId: string }[] = [];
     for (const [folderId, sids] of groupByFolder(ids)) {
       if (folderId === targetMailboxId) continue;
@@ -570,7 +571,7 @@ export class EasProvider implements MailProvider {
       const st = num(r, 'Move:Status');
       if (st === 3) {
         const dst = text(r, 'Move:DstMsgId') || src;
-        this.store.moveItem(src, targetMailboxId, dst);
+        await this.store.moveItem(src, targetMailboxId, dst);
       } else {
         failed++;
         this.log.warn({ src, status: st }, 'ActiveSync: Verschieben fehlgeschlagen');
@@ -581,13 +582,13 @@ export class EasProvider implements MailProvider {
 
   async delete(ids: string[], permanent = false): Promise<void> {
     await this.ensureFolders();
-    const trash = this.store.folderByType(4)?.serverId;
+    const trash = (await this.store.folderByType(4))?.serverId;
     for (const [folderId, serverIds] of groupByFolder(ids)) {
       const hard = permanent || !trash || folderId === trash;
       const commands = serverIds.map((sid) => el('AirSync:Delete', el('AirSync:ServerId', sid)));
       const r = await this.syncFolder(folderId, { commands, maxRounds: 1, deletesAsMoves: !hard });
       this.checkResponses(r.responses, 'Löschen');
-      for (const sid of serverIds) this.store.deleteItem(sid);
+      for (const sid of serverIds) await this.store.deleteItem(sid);
       for (const sid of serverIds) this.raws.delete(encodeItemId(folderId, sid));
     }
   }
@@ -604,7 +605,7 @@ export class EasProvider implements MailProvider {
       try {
         const { folderId, serverId } = decodeItemId(opts.replyToMessageId);
         await this.compose('SmartReply', mime, el('ComposeMail:Source', el('ComposeMail:FolderId', folderId), el('ComposeMail:ItemId', serverId)));
-        this.store.updateFlags(serverId, { answered: true });
+        await this.store.updateFlags(serverId, { answered: true });
         sent = true;
       } catch (e) {
         if (e instanceof EasError && e.httpStatus === 401) throw e;
@@ -631,9 +632,10 @@ export class EasProvider implements MailProvider {
   }
 
   async saveDraft(msg: OutgoingMessage, replaceId?: string | null): Promise<string | null> {
+    await this.client.ensureVersion();
     if (this.client.versionNumber < 16) throw badRequest('Entwürfe benötigen ActiveSync 16 oder neuer');
     await this.ensureFolders();
-    const drafts = this.store.folderByType(3);
+    const drafts = await this.store.folderByType(3);
     if (!drafts) throw notFound('Kein Entwürfe-Ordner vorhanden');
     const cid = clientId();
     const attachments = msg.attachments.length
@@ -674,7 +676,7 @@ export class EasProvider implements MailProvider {
     const serverId = text(resp, 'AirSync:ServerId');
     if (st !== 1 || !serverId) throw new EasError(`Entwurf konnte nicht gespeichert werden (Status ${st ?? '–'})`, st);
 
-    this.store.upsertItem({
+    await this.store.upsertItem({
       folderId: drafts.serverId,
       serverId,
       date: new Date().toISOString(),
@@ -711,10 +713,10 @@ export class EasProvider implements MailProvider {
       while (!ctrl.signal.aborted) {
         try {
           await this.ensureFolders();
-          const inbox = this.store.folderByType(2);
+          const inbox = await this.store.folderByType(2);
           // Posteingang muss einen SyncKey haben, bevor Ping ihn überwachen kann
           if (inbox && inbox.syncKey === '0') await this.syncFolder(inbox.serverId, { maxRounds: 1 });
-          const watched = this.mailFolders()
+          const watched = (await this.mailFolders())
             .filter((f) => f.syncKey !== '0')
             .sort((a, b) => (a.type === 2 ? -1 : b.type === 2 ? 1 : 0))
             .slice(0, maxFolders);

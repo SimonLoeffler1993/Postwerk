@@ -5,3 +5,4 @@ data/
 *.log
 coverage/
 apps/web/dev-dist/
+apps/server/src/generated/

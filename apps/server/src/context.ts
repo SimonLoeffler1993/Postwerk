@@ -28,7 +28,7 @@ export interface AppContext {
   push: PushService;
   log: FastifyBaseLogger;
   /** Nach geänderten Freigaben/Gruppen: Watcher abgleichen und Clients informieren */
-  accessChanged(userIds: Iterable<string>): void;
+  accessChanged(userIds: Iterable<string>): Promise<void>;
 }
 
 declare module 'fastify' {
@@ -38,17 +38,17 @@ declare module 'fastify' {
   }
 }
 
-export function createContext(db: Db, log: FastifyBaseLogger): AppContext {
+export async function createContext(db: Db, log: FastifyBaseLogger): Promise<AppContext> {
   const box = new SecretBox(config.secret);
   const users = new UserService(db);
   const accounts = new AccountService(db, box);
   const settings = new SettingsService(db);
   const hub = new RealtimeHub();
-  const push = new PushService(db, settings, log);
+  const push = await PushService.create(db, settings, log);
 
-  const onEvent = (account: AccountRecord, ev: ProviderEvent) => {
+  const onEvent = async (account: AccountRecord, ev: ProviderEvent) => {
     // Empfänger: Besitzer + alle Mitglieder freigegebener Gruppen
-    const recipients = accounts.usersWithAccess(account.id);
+    const recipients = await accounts.usersWithAccess(account.id);
     const send = (e: RealtimeEvent) => {
       for (const uid of recipients) hub.send(uid, e);
     };
@@ -76,11 +76,17 @@ export function createContext(db: Db, log: FastifyBaseLogger): AppContext {
     }
   };
 
-  const manager = new MailManager(accounts, log, onEvent);
+  // Ereignisse der Reihe nach verteilen – die Empfängerliste wird asynchron geladen
+  let events: Promise<void> = Promise.resolve();
+  const manager = new MailManager(accounts, log, (account, ev) => {
+    events = events
+      .then(() => onEvent(account, ev))
+      .catch((err) => log.warn({ err, account: account.id }, 'Ereignis konnte nicht verteilt werden'));
+  });
   const groups = new GroupService(db);
-  const accessChanged = (userIds: Iterable<string>) => {
+  const accessChanged = async (userIds: Iterable<string>) => {
     for (const uid of new Set(userIds)) {
-      manager.syncUser(uid, hub.count(uid) > 0 || push.hasSubscriptions(uid));
+      await manager.syncUser(uid, hub.count(uid) > 0 || (await push.hasSubscriptions(uid)));
       hub.send(uid, { type: 'accounts.changed' });
     }
   };
@@ -103,6 +109,6 @@ export async function adminGuard(req: FastifyRequest, _reply: FastifyReply) {
   if (!u.isAdmin) throw forbidden();
 }
 
-export function allowRegistration(ctx: AppContext): boolean {
-  return ctx.settings.get<boolean>('allowRegistration') ?? config.allowRegistrationDefault;
+export async function allowRegistration(ctx: AppContext): Promise<boolean> {
+  return (await ctx.settings.get<boolean>('allowRegistration')) ?? config.allowRegistrationDefault;
 }
