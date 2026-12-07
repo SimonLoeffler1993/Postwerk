@@ -9,13 +9,13 @@ const TIMEOUT_MS = 30_000;
 /** Uploads: Abbruch erst, wenn so lange keine Daten fließen */
 const UPLOAD_IDLE_MS = 120_000;
 
-interface RawResponse {
+export interface RawResponse {
   status: number;
   headers: http.IncomingHttpHeaders;
   body: Buffer;
 }
 
-interface RequestOptions {
+export interface RequestOptions {
   headers?: Record<string, string>;
   body?: Buffer | string | Readable;
   /** Länge bei Stream-Body (Content-Length) */
@@ -86,7 +86,7 @@ export class NextcloudClient {
     return new NextcloudClient(c.serverUrl, { loginName: c.loginName, appPassword: c.appPassword, userId: c.userId }, allowSelfSigned);
   }
 
-  private request(method: string, target: string, opts: RequestOptions = {}): Promise<RawResponse> {
+  request(method: string, target: string, opts: RequestOptions = {}): Promise<RawResponse> {
     const url = new URL(target.startsWith('http') ? target : this.baseUrl + target);
     const mod = url.protocol === 'http:' ? http : https;
     const headers: Record<string, string> = { 'User-Agent': USER_AGENT, ...opts.headers };
@@ -198,6 +198,12 @@ export class NextcloudClient {
 
   /* --------------------------------- WebDAV --------------------------------- */
 
+  /** Benutzer-ID für DAV-Pfade */
+  get davUser(): string {
+    if (!this.creds) throw new NextcloudError('Nicht verbunden');
+    return this.creds.userId;
+  }
+
   private dav(path: string) {
     if (!this.creds) throw new NextcloudError('Nicht verbunden');
     return `/remote.php/dav/files/${encodeURIComponent(this.creds.userId)}/${davPath(path)}`;
@@ -269,7 +275,7 @@ function parseJson(b: Buffer): unknown {
   }
 }
 
-function davError(res: RawResponse, what: string): NextcloudError {
+export function davError(res: RawResponse, what: string): NextcloudError {
   if (res.status === 401) return new NextcloudError('Anmeldung fehlgeschlagen – bitte die Nextcloud neu verbinden');
   if (res.status === 403) return new NextcloudError(`${what} (keine Berechtigung)`);
   const msg = /<s:message>([^<]*)<\/s:message>/.exec(res.body.toString('utf8'))?.[1];

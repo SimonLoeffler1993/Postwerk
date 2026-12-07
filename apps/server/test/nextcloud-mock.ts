@@ -1,9 +1,21 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 
+export interface DavCollection {
+  displayname: string;
+  color?: string;
+  readOnly?: boolean;
+  /** nur Aufgaben (VTODO) */
+  todoOnly?: boolean;
+  ctag: number;
+  objects: Map<string, { data: string; etag: string }>;
+}
+
+const xmlEsc = (s: string) => s.replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' })[c]!);
+
 /**
  * Minimaler Nextcloud-Server für Tests: Login Flow v2, OCS (Benutzer, Capabilities, Freigaben,
- * App-Passwort) und WebDAV (MKCOL, PROPFIND, PUT, DELETE).
+ * App-Passwort), WebDAV (MKCOL, PROPFIND, PUT, DELETE) sowie CalDAV/CardDAV im Speicher.
  */
 export class MockNextcloud {
   url = '';
@@ -20,6 +32,16 @@ export class MockNextcloud {
   policy = { passwordEnforced: false, expireEnforced: false, expireDays: 7 };
   /** nächsten PUT mit diesem Status ablehnen */
   failNextUpload: number | null = null;
+
+  calendars = new Map<string, DavCollection>([
+    ['personal', { displayname: 'Persönlich', color: '#795AAB', ctag: 1, objects: new Map() }],
+    ['shared_by_bob', { displayname: 'Team (Bob)', color: '#E9322D', readOnly: true, ctag: 1, objects: new Map() }],
+    ['tasks', { displayname: 'Aufgaben', todoOnly: true, ctag: 1, objects: new Map() }],
+  ]);
+  addressbooks = new Map<string, DavCollection>([['contacts', { displayname: 'Kontakte', ctag: 1, objects: new Map() }]]);
+  /** Anzahl der REPORT-Anfragen (für Cache-Tests) */
+  reports = 0;
+  private etagSeq = 1;
 
   private server = http.createServer((req, res) => void this.handle(req, res));
 
@@ -100,6 +122,9 @@ export class MockNextcloud {
       return ocs({ id: share.id });
     }
 
+    const pim = /^\/remote\.php\/dav\/(calendars|addressbooks\/users)\/([^/]+)\/(?:([^/]+)\/(?:([^/]+))?)?$/.exec(p);
+    if (pim) return this.handlePim(req, res, pim[1] === 'calendars' ? 'cal' : 'card', pim[2], pim[3], pim[4], body);
+
     const dav = /^\/remote\.php\/dav\/files\/([^/]+)(\/.*)?$/.exec(p);
     if (dav) {
       if (dav[1] !== this.userId) return json(403, {});
@@ -129,5 +154,93 @@ export class MockNextcloud {
       }
     }
     json(404, { message: `Mock: ${req.method} ${p}` });
+  }
+
+  /** Pfad eines Objekts (wie ihn die Nextcloud in href liefert) */
+  davHref(kind: 'cal' | 'card', coll: string, name?: string) {
+    const base = kind === 'cal' ? `/remote.php/dav/calendars/${this.userId}/` : `/remote.php/dav/addressbooks/users/${this.userId}/`;
+    return `${base}${coll}/${name ?? ''}`;
+  }
+
+  private handlePim(req: http.IncomingMessage, res: http.ServerResponse, kind: 'cal' | 'card', user: string, coll?: string, name?: string, body = Buffer.alloc(0)) {
+    const send = (status: number, xml = '', headers: Record<string, string> = {}) => {
+      res.writeHead(status, { 'Content-Type': 'application/xml; charset=utf-8', ...headers });
+      res.end(xml);
+    };
+    if (user !== this.userId) return send(403);
+    const store = kind === 'cal' ? this.calendars : this.addressbooks;
+    const ms = (inner: string) => `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:cal="urn:ietf:params:xml:ns:caldav" xmlns:card="urn:ietf:params:xml:ns:carddav" xmlns:cs="http://calendarserver.org/ns/" xmlns:x1="http://apple.com/ns/ical/">${inner}</d:multistatus>`;
+    const ok = (href: string, props: string) => `<d:response><d:href>${encodeURI(href)}</d:href><d:propstat><d:prop>${props}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`;
+
+    // Home: Sammlungen auflisten
+    if (!coll) {
+      if (req.method !== 'PROPFIND') return send(405);
+      const home = kind === 'cal' ? `/remote.php/dav/calendars/${this.userId}/` : `/remote.php/dav/addressbooks/users/${this.userId}/`;
+      let inner = ok(home, '<d:resourcetype><d:collection/></d:resourcetype>');
+      for (const [id, c] of store) {
+        const type = kind === 'cal' ? '<cal:calendar/>' : '<card:addressbook/>';
+        const privs = c.readOnly ? '<d:privilege><d:read/></d:privilege>' : '<d:privilege><d:read/></d:privilege><d:privilege><d:write/></d:privilege>';
+        const comps = kind === 'cal' ? `<cal:supported-calendar-component-set><cal:comp name="${c.todoOnly ? 'VTODO' : 'VEVENT'}"/></cal:supported-calendar-component-set>` : '';
+        inner += ok(
+          this.davHref(kind, id),
+          `<d:resourcetype><d:collection/>${type}</d:resourcetype><d:displayname>${xmlEsc(c.displayname)}</d:displayname><cs:getctag>ctag-${c.ctag}</cs:getctag>${c.color ? `<x1:calendar-color>${c.color}FF</x1:calendar-color>` : ''}${comps}<d:current-user-privilege-set>${privs}</d:current-user-privilege-set>`,
+        );
+      }
+      return send(207, ms(inner));
+    }
+
+    const c = store.get(coll);
+    if (!c) return send(404);
+    const dataTag = kind === 'cal' ? 'cal:calendar-data' : 'card:address-data';
+
+    if (!name) {
+      if (req.method !== 'REPORT') return send(405);
+      this.reports++;
+      const uid = /<c:text-match[^>]*>([^<]*)<\/c:text-match>/.exec(body.toString('utf8'))?.[1];
+      let inner = '';
+      for (const [n, o] of c.objects) {
+        if (uid && !o.data.includes(`UID:${uid}`)) continue;
+        inner += ok(this.davHref(kind, coll, n), `<d:getetag>${xmlEsc(o.etag)}</d:getetag><${dataTag}>${xmlEsc(o.data)}</${dataTag}>`);
+      }
+      return send(207, ms(inner));
+    }
+
+    const obj = c.objects.get(name);
+    const ifMatch = req.headers['if-match'];
+    const ifNone = req.headers['if-none-match'];
+    switch (req.method) {
+      case 'GET':
+        if (!obj) return send(404);
+        res.writeHead(200, { 'Content-Type': kind === 'cal' ? 'text/calendar' : 'text/vcard', ETag: obj.etag });
+        return res.end(obj.data);
+      case 'PUT': {
+        if (c.readOnly) return send(403);
+        if (ifNone === '*' && obj) return send(412);
+        if (ifMatch && ifMatch !== '*' && (!obj || obj.etag !== ifMatch)) return send(412);
+        const etag = `"e${this.etagSeq++}"`;
+        c.objects.set(name, { data: body.toString('utf8'), etag });
+        c.ctag++;
+        return send(obj ? 204 : 201, '', { ETag: etag });
+      }
+      case 'DELETE':
+        if (c.readOnly) return send(403);
+        if (!obj) return send(404);
+        if (ifMatch && ifMatch !== '*' && obj.etag !== ifMatch) return send(412);
+        c.objects.delete(name);
+        c.ctag++;
+        return send(204);
+      case 'MOVE': {
+        if (!obj) return send(404);
+        const dest = /\/remote\.php\/dav\/(?:calendars|addressbooks\/users)\/[^/]+\/([^/]+)\/([^/]+)$/.exec(decodeURIComponent(new URL(String(req.headers.destination)).pathname));
+        const target = dest && store.get(dest[1]);
+        if (!dest || !target || target.readOnly) return send(403);
+        target.objects.set(dest[2], obj);
+        c.objects.delete(name);
+        c.ctag++;
+        target.ctag++;
+        return send(201);
+      }
+    }
+    return send(405);
   }
 }

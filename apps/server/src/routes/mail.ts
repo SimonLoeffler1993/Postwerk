@@ -17,8 +17,10 @@ import { sanitizeEmailHtml, textToHtml } from '../lib/sanitize.js';
 import type { MailProvider, OutgoingAttachment, OutgoingMessage } from '../mail/provider.js';
 import type { UploadStore } from '../services/uploads.js';
 import type { NextcloudService } from '../services/nextcloud/index.js';
+import { findCalendarPart } from '../services/nextcloud/invitations.js';
 import { cloudLinksHtml, cloudPlaceholderHtml, insertBeforeSignature } from '../services/nextcloud/linkBlock.js';
 import { config } from '../config.js';
+import { wrapHtml } from '../mail/mime.js';
 
 const SAFE_INLINE = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', 'application/pdf', 'text/plain']);
 
@@ -155,6 +157,7 @@ export default async function mailRoutes(
         attachments: parsed.attachments
           .filter((a) => !(a.cid && usedCids.has(a.cid)))
           .map(({ content: _c, ...a }) => a),
+        calendarPartId: findCalendarPart(parsed.attachments)?.id ?? null,
       };
     },
   );
@@ -304,7 +307,3 @@ export default async function mailRoutes(
 }
 
 /** Minimales HTML-Gerüst für ausgehende Mails */
-function wrapHtml(body: string): string {
-  if (/<html[\s>]/i.test(body)) return body;
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head><body style="font-family:Segoe UI,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;color:#1f2328">${body}</body></html>`;
-}

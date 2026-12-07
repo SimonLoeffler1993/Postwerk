@@ -3,13 +3,17 @@ import path from 'node:path';
 import {
   cloudShareSchema,
   DEFAULT_NEXTCLOUD_SETTINGS,
+  DEFAULT_PIM_SETTINGS,
   nextcloudSettingsSchema,
+  pimSettingsSchema,
   type CloudShareSettings,
   type NextcloudLoginDTO,
   type NextcloudPolicyDTO,
   type NextcloudSettings,
   type NextcloudStatusDTO,
+  type PimSettings,
 } from '@postwerk/shared';
+import type { z } from 'zod';
 import type { Db } from '../../db/index.js';
 import type { SecretBox } from '../../lib/crypto.js';
 import { newId } from '../../lib/crypto.js';
@@ -76,6 +80,17 @@ export function applyPolicy(share: CloudShareSettings, policy: NextcloudPolicyDT
 export class NextcloudService {
   private flows = new Map<string, PendingFlow>();
   private policies = new Map<string, { at: number; policy: NextcloudPolicyDTO | null }>();
+  private resetListeners: ((userId: string) => void)[] = [];
+
+  /** Benachrichtigung beim Trennen bzw. Neuverbinden (Zwischenspeicher leeren) */
+  onReset(fn: (userId: string) => void) {
+    this.resetListeners.push(fn);
+  }
+
+  private reset(userId: string) {
+    this.policies.delete(userId);
+    for (const fn of this.resetListeners) fn(userId);
+  }
 
   constructor(
     private db: Db,
@@ -85,7 +100,19 @@ export class NextcloudService {
 
   private parseSettings(json: string): NextcloudSettings {
     const raw = JSON.parse(json) as Partial<NextcloudSettings>;
-    return { ...DEFAULT_NEXTCLOUD_SETTINGS, ...raw, share: { ...DEFAULT_NEXTCLOUD_SETTINGS.share, ...raw.share } };
+    return {
+      ...DEFAULT_NEXTCLOUD_SETTINGS,
+      ...raw,
+      share: { ...DEFAULT_NEXTCLOUD_SETTINGS.share, ...raw.share },
+      pim: { ...DEFAULT_PIM_SETTINGS, ...raw.pim },
+    };
+  }
+
+  /** Verbindung des Benutzers; Fehler 400, wenn keine Nextcloud verbunden ist */
+  async requireLink(userId: string) {
+    const l = await this.link(userId);
+    if (!l) throw badRequest('Keine Nextcloud verbunden');
+    return l;
   }
 
   private async link(userId: string) {
@@ -168,7 +195,7 @@ export class NextcloudService {
     // bisheriges App-Passwort beim erneuten Verbinden widerrufen
     if (existing) await this.revoke(userId);
     await this.db.nextcloudLink.upsert({ where: { userId }, create: { userId, ...data }, update: data });
-    this.policies.delete(userId);
+    this.reset(userId);
     return { done: true };
   }
 
@@ -177,19 +204,31 @@ export class NextcloudService {
     await l?.client.revokeAppPassword().catch(() => undefined);
   }
 
-  async saveSettings(userId: string, input: NextcloudSettings): Promise<NextcloudSettings> {
-    const settings = nextcloudSettingsSchema.parse(input);
-    const folder = `/${settings.folder.split('/').map((s) => s.trim()).filter(Boolean).join('/')}`;
+  async saveSettings(userId: string, input: z.input<typeof nextcloudSettingsSchema>): Promise<NextcloudSettings> {
+    const parsed = nextcloudSettingsSchema.parse(input);
+    const folder = `/${parsed.folder.split('/').map((s) => s.trim()).filter(Boolean).join('/')}`;
     if (folder === '/') throw badRequest('Bitte einen Zielordner angeben');
-    const r = await this.db.nextcloudLink.updateMany({ where: { userId }, data: { settings: JSON.stringify({ ...settings, folder }) } });
-    if (!r.count) throw notFound('Keine Nextcloud verbunden');
-    return { ...settings, folder };
+    const row = await this.db.nextcloudLink.findUnique({ where: { userId }, select: { settings: true } });
+    if (!row) throw notFound('Keine Nextcloud verbunden');
+    const settings: NextcloudSettings = { ...parsed, folder, pim: parsed.pim ?? this.parseSettings(row.settings).pim };
+    await this.db.nextcloudLink.update({ where: { userId }, data: { settings: JSON.stringify(settings) } });
+    return settings;
+  }
+
+  /** Kalender-/Kontakt-Einstellungen teilweise ändern */
+  async savePim(userId: string, patch: Partial<PimSettings>): Promise<PimSettings> {
+    const row = await this.db.nextcloudLink.findUnique({ where: { userId }, select: { settings: true } });
+    if (!row) throw badRequest('Keine Nextcloud verbunden');
+    const settings = this.parseSettings(row.settings);
+    const pim = pimSettingsSchema.parse({ ...settings.pim, ...patch });
+    await this.db.nextcloudLink.update({ where: { userId }, data: { settings: JSON.stringify({ ...settings, pim }) } });
+    return pim;
   }
 
   async disconnect(userId: string) {
     await this.revoke(userId);
     await this.db.nextcloudLink.deleteMany({ where: { userId } });
-    this.policies.delete(userId);
+    this.reset(userId);
   }
 
   /* ------------------------------ Freigeben ------------------------------ */
