@@ -1,8 +1,10 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
-import { useQueryClient, type InfiniteData } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
+import { BookUser } from 'lucide-react';
 import { parseAddressList, type AddressDTO, type MessageListDTO } from '@postwerk/shared';
 import { isValidEmail } from '../lib/format';
+import { searchContacts, useNextcloud } from '../api/hooks';
 
 const RECENT_KEY = 'pw.recentRecipients';
 
@@ -40,6 +42,24 @@ function useAddressBook(): AddressDTO[] {
   }, []);
 }
 
+/** Treffer aus dem Nextcloud-Adressbuch (verzögert, nur mit verbundener Nextcloud) */
+function useContactSuggestions(text: string) {
+  const { data: nc } = useNextcloud();
+  const [q, setQ] = useState('');
+  useEffect(() => {
+    const h = setTimeout(() => setQ(text.trim()), 200);
+    return () => clearTimeout(h);
+  }, [text]);
+  const { data } = useQuery({
+    queryKey: ['contactSearch', q.toLowerCase()],
+    queryFn: ({ signal }) => searchContacts(q, signal),
+    enabled: !!nc?.connected && q.length >= 1,
+    staleTime: 60_000,
+    placeholderData: (prev) => prev,
+  });
+  return q && text.trim() ? (data ?? []) : [];
+}
+
 export function RecipientInput({
   value,
   onChange,
@@ -55,15 +75,29 @@ export function RecipientInput({
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const book = useAddressBook();
+  const contacts = useContactSuggestions(text);
 
+  // Adressbuch zuerst, danach zuletzt verwendete Adressen (ohne Dubletten)
   const suggestions = useMemo(() => {
     const q = text.trim().toLowerCase();
     if (q.length < 1) return [];
     const taken = new Set(value.map((v) => v.address.toLowerCase()));
-    return book
-      .filter((a) => !taken.has(a.address.toLowerCase()) && (a.address.toLowerCase().includes(q) || a.name?.toLowerCase().includes(q)))
-      .slice(0, 8);
-  }, [text, book, value]);
+    const out: (AddressDTO & { contact?: boolean })[] = [];
+    for (const c of contacts) {
+      if (taken.has(c.address.toLowerCase())) continue;
+      taken.add(c.address.toLowerCase());
+      out.push({ name: c.name, address: c.address, contact: true });
+    }
+    for (const a of book) {
+      if (out.length >= 10) break;
+      if (taken.has(a.address.toLowerCase()) || !(a.address.toLowerCase().includes(q) || a.name?.toLowerCase().includes(q))) continue;
+      taken.add(a.address.toLowerCase());
+      out.push(a);
+    }
+    return out.slice(0, 10);
+  }, [text, book, value, contacts]);
+
+  useEffect(() => setActive((a) => (a < suggestions.length ? a : 0)), [suggestions.length]);
 
   const commit = (raw = text) => {
     const parsed = parseAddressList(raw);
@@ -72,8 +106,8 @@ export function RecipientInput({
     setActive(0);
   };
 
-  const pick = (a: AddressDTO) => {
-    onChange([...value, a]);
+  const pick = ({ name, address }: AddressDTO) => {
+    onChange([...value, name ? { name, address } : { address }]);
     setText('');
     setActive(0);
     inputRef.current?.focus();
@@ -146,7 +180,10 @@ export function RecipientInput({
                 pick(s);
               }}
             >
-              <span>{s.name || s.address}</span>
+              <span>
+                {s.contact && <BookUser size={13} className="s-contact" aria-hidden />}
+                {s.name || s.address}
+              </span>
               {s.name && <small>{s.address}</small>}
             </div>
           ))}

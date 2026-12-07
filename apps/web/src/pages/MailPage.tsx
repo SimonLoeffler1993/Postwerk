@@ -14,17 +14,7 @@ import { Compose } from '../components/Compose';
 import { Splitter } from '../components/primitives';
 import { SettingsDialog } from '../components/SettingsDialog';
 import { ShortcutsDialog } from '../components/ShortcutsDialog';
-
-function useIsMobile() {
-  const [m, setM] = useState(() => window.matchMedia('(max-width: 760px)').matches);
-  useEffect(() => {
-    const mql = window.matchMedia('(max-width: 760px)');
-    const on = () => setM(mql.matches);
-    mql.addEventListener('change', on);
-    return () => mql.removeEventListener('change', on);
-  }, []);
-  return m;
-}
+import { useIsMobile } from '../lib/useIsMobile';
 
 /** Ohne Auswahl: erstes Postfach / Posteingang öffnen */
 function useDefaultSelection() {
@@ -181,7 +171,7 @@ export function MailPage() {
 
   return (
     <div className="app">
-      <TitleBar />
+      <TitleBar section="mail" />
       <Ribbon />
       <div className="workspace" data-view={view}>
         {(p.showNavPane || isMobile) && (

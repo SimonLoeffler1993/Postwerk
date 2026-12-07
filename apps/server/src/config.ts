@@ -32,6 +32,8 @@ export const config = {
   allowRegistrationDefault: bool(process.env.ALLOW_REGISTRATION, false),
   useIspdb: bool(process.env.AUTOCONFIG_ISPDB, true),
   maxUploadMb: Number(process.env.MAX_UPLOAD_MB ?? 25),
+  /** Größenlimit für Anhänge, die über die Nextcloud als Link versendet werden */
+  maxCloudUploadMb: Number(process.env.MAX_CLOUD_UPLOAD_MB ?? 2048),
   sessionDays: Number(process.env.SESSION_DAYS ?? 30),
   logLevel: process.env.LOG_LEVEL ?? 'info',
   webDir: process.env.WEB_DIR ? path.resolve(process.env.WEB_DIR) : '',

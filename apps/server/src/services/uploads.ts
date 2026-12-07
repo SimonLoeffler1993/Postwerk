@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync, readdirSync, statSync, createWriteStream } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, readdirSync, statSync, createReadStream, createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import type { Readable } from 'node:stream';
 import path from 'node:path';
@@ -52,6 +52,19 @@ export class UploadStore {
       },
     });
     return { id, filename: safeName, contentType, size };
+  }
+
+  /** Metadaten ohne Dateiinhalt */
+  async info(userId: string, id: string): Promise<UploadDTO> {
+    const row = await this.db.upload.findFirst({ where: { id, userId } });
+    if (!row) throw notFound('Anhang nicht gefunden (abgelaufen?)');
+    return { id, filename: row.filename, contentType: row.contentType, size: Number(row.size) };
+  }
+
+  /** Datei als Stream – für große Anhänge, die nicht in den Speicher geladen werden sollen */
+  async stream(userId: string, id: string): Promise<UploadDTO & { stream: Readable }> {
+    const meta = await this.info(userId, id);
+    return { ...meta, stream: createReadStream(this.file(id)) };
   }
 
   async read(userId: string, id: string): Promise<{ filename: string; contentType: string; content: Buffer }> {

@@ -13,12 +13,18 @@ import type { Db } from './db/index.js';
 import { createContext, SESSION_COOKIE, type AppContext } from './context.js';
 import { HttpError } from './lib/errors.js';
 import { UploadStore } from './services/uploads.js';
+import { NextcloudService } from './services/nextcloud/index.js';
 import authRoutes from './routes/auth.js';
 import userRoutes from './routes/users.js';
 import accountRoutes from './routes/accounts.js';
 import mailRoutes from './routes/mail.js';
 import miscRoutes from './routes/misc.js';
 import wsRoutes from './routes/ws.js';
+import nextcloudRoutes from './routes/nextcloud.js';
+import pimRoutes from './routes/pim.js';
+import { CalendarService } from './services/nextcloud/calendar.js';
+import { ContactsService } from './services/nextcloud/contacts.js';
+import { InvitationService } from './services/nextcloud/invitations.js';
 
 const CSRF_EXEMPT = new Set(['/api/auth/login', '/api/auth/register', '/api/setup']);
 
@@ -36,11 +42,22 @@ export async function buildApp(db: Db, opts: { logger?: boolean } = {}): Promise
     logger: opts.logger === false ? false : { level: config.logLevel },
     trustProxy: config.trustProxy,
     bodyLimit: 2 * 1024 * 1024,
+    // Kalender-/Kontakt-IDs sind base64-kodierte DAV-Pfade
+    routerOptions: { maxParamLength: 1000 },
     logController: new LogController({ disableRequestLogging: config.logLevel !== 'debug' }),
   });
 
   const ctx = await createContext(db, app.log);
   const uploads = new UploadStore(db, config.dataDir);
+  const nextcloud = new NextcloudService(db, ctx.box, uploads);
+  const calendar = new CalendarService(nextcloud);
+  const contacts = new ContactsService(nextcloud);
+  const invitations = new InvitationService(ctx, nextcloud, calendar);
+  // nach Trennen/Neuverbinden keine alten Daten aus dem Zwischenspeicher liefern
+  nextcloud.onReset((userId) => {
+    calendar.forget(userId);
+    contacts.forget(userId);
+  });
 
   app.decorateRequest('user', null);
   app.decorateRequest('session', null);
@@ -117,8 +134,10 @@ export async function buildApp(db: Db, opts: { logger?: boolean } = {}): Promise
   await app.register(authRoutes, { ctx });
   await app.register(userRoutes, { ctx });
   await app.register(accountRoutes, { ctx });
-  await app.register(mailRoutes, { ctx, uploads });
-  await app.register(miscRoutes, { ctx, uploads });
+  await app.register(mailRoutes, { ctx, uploads, nextcloud });
+  await app.register(miscRoutes, { ctx, uploads, nextcloud });
+  await app.register(nextcloudRoutes, { nextcloud });
+  await app.register(pimRoutes, { ctx, nextcloud, calendar, contacts, invitations });
   await app.register(wsRoutes, { ctx });
 
   /* -------------------- Frontend (SPA) ausliefern -------------------- */

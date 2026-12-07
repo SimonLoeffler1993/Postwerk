@@ -1,7 +1,7 @@
 import type { AddressDTO, MailboxDTO, MessageSummaryDTO } from '@postwerk/shared';
 import i18n from '../i18n';
 
-const locale = () => (i18n.language === 'en' ? 'en-GB' : 'de-DE');
+export const locale = () => (i18n.language === 'en' ? 'en-GB' : 'de-DE');
 
 function startOfDay(d: Date) {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate());

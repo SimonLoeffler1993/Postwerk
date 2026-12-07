@@ -195,6 +195,8 @@ export interface MessageDTO extends MessageSummaryDTO {
   text: string | null;
   attachments: AttachmentDTO[];
   hasRemoteContent: boolean;
+  /** ID des text/calendar-Teils (Einladung), falls vorhanden */
+  calendarPartId?: string | null;
 }
 
 export interface MessageListDTO {
@@ -209,6 +211,256 @@ export interface UploadDTO {
   filename: string;
   contentType: string;
   size: number;
+}
+
+/* ------------------------------------------------------------------ */
+/* Nextcloud: große Anhänge als Freigabelink                            */
+/* ------------------------------------------------------------------ */
+
+/** Voreinstellungen für Freigabelinks (pro Mail überschreibbar) */
+export interface CloudShareSettings {
+  /** 'edit': Empfänger dürfen die Datei überschreiben */
+  permission: 'read' | 'edit';
+  /** nur ansehen, kein Download */
+  hideDownload: boolean;
+  /** Link läuft nach X Tagen ab, null = nie */
+  expireDays: number | null;
+  /** 'generate': zufälliges Passwort pro Freigabe, steht in der Mail */
+  password: 'none' | 'generate';
+  /** Hinweis auf der Freigabeseite der Nextcloud */
+  note: string;
+}
+
+export interface NextcloudSettings {
+  /** Anhänge ab dieser Größe automatisch als Link versenden */
+  thresholdMb: number;
+  /** Zielordner in der Nextcloud */
+  folder: string;
+  /** selbstsigniertes TLS-Zertifikat akzeptieren */
+  allowSelfSigned: boolean;
+  share: CloudShareSettings;
+  /** Kalender & Kontakte */
+  pim: PimSettings;
+}
+
+export interface PimSettings {
+  /** IDs ausgeblendeter Kalender */
+  hiddenCalendars: string[];
+  /** Kalender für neue Termine und angenommene Einladungen */
+  defaultCalendar: string | null;
+  /** Adressbuch für neue Kontakte */
+  defaultAddressbook: string | null;
+  /** Erinnerung für neue Termine (Minuten vorher), null = keine */
+  defaultReminder: number | null;
+}
+
+export const DEFAULT_PIM_SETTINGS: PimSettings = {
+  hiddenCalendars: [],
+  defaultCalendar: null,
+  defaultAddressbook: null,
+  defaultReminder: 15,
+};
+
+export const DEFAULT_NEXTCLOUD_SETTINGS: NextcloudSettings = {
+  thresholdMb: 10,
+  folder: '/Postwerk-Anhänge',
+  allowSelfSigned: false,
+  share: { permission: 'read', hideDownload: false, expireDays: 14, password: 'none', note: '' },
+  pim: DEFAULT_PIM_SETTINGS,
+};
+
+/** Vorgaben des Nextcloud-Servers für Freigabelinks */
+export interface NextcloudPolicyDTO {
+  passwordEnforced: boolean;
+  expireEnforced: boolean;
+  /** höchstens zulässige bzw. voreingestellte Ablaufzeit in Tagen */
+  expireMaxDays: number | null;
+}
+
+export interface NextcloudStatusDTO {
+  connected: boolean;
+  serverUrl?: string;
+  loginName?: string;
+  settings: NextcloudSettings;
+  /** null = nicht verbunden oder Server nicht erreichbar */
+  policy: NextcloudPolicyDTO | null;
+  /** Größenlimit für normale Anhänge (MB) */
+  maxUploadMb: number;
+  /** Größenlimit für Anhänge, die als Link versendet werden (MB) */
+  maxCloudUploadMb: number;
+}
+
+export interface NextcloudLoginDTO {
+  flowId: string;
+  /** im Browser öffnen: dort meldet sich der Benutzer bei der Nextcloud an */
+  loginUrl: string;
+}
+
+/* ------------------------------------------------------------------ */
+/* Kalender & Kontakte (CalDAV/CardDAV der Nextcloud)                   */
+/* ------------------------------------------------------------------ */
+
+export interface CalendarDTO {
+  id: string;
+  name: string;
+  /** #rrggbb */
+  color: string;
+  /** geteilter Kalender ohne Schreibrecht */
+  readOnly: boolean;
+}
+
+export type PartStat = 'NEEDS-ACTION' | 'ACCEPTED' | 'TENTATIVE' | 'DECLINED' | 'DELEGATED';
+export type AttendeeRole = 'REQ-PARTICIPANT' | 'OPT-PARTICIPANT' | 'CHAIR' | 'NON-PARTICIPANT';
+
+export interface AttendeeDTO {
+  address: string;
+  name?: string;
+  partstat: PartStat;
+  role: AttendeeRole;
+}
+
+export interface RecurrenceDTO {
+  freq: 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY';
+  interval: number;
+  /** Wochentage bei WEEKLY: MO, TU, WE, TH, FR, SA, SU */
+  byDay?: string[];
+  /** letztes Datum (YYYY-MM-DD) */
+  until?: string | null;
+  count?: number | null;
+}
+
+/**
+ * Zeitangaben: Termine mit Uhrzeit als ISO-Zeitpunkt (UTC), ganztägige als YYYY-MM-DD.
+ * Bei ganztägigen Terminen ist `end` exklusiv (Tag nach dem letzten Tag), wie in iCalendar.
+ */
+export interface EventInstanceDTO {
+  id: string;
+  calendarId: string;
+  uid: string;
+  /** Kennung des Einzeltermins einer Serie (iCal-RECURRENCE-ID), sonst null */
+  recurrenceId: string | null;
+  title: string;
+  start: string;
+  end: string;
+  allDay: boolean;
+  location: string;
+  color: string;
+  recurring: boolean;
+  readOnly: boolean;
+  hasAttendees: boolean;
+  /** eigene Teilnahme, falls eingeladen */
+  myPartstat: PartStat | null;
+}
+
+export interface EventDTO {
+  id: string;
+  calendarId: string;
+  etag: string;
+  uid: string;
+  title: string;
+  start: string;
+  end: string;
+  allDay: boolean;
+  /** IANA-Zeitzone des Termins (null = UTC/schwebend) */
+  timezone: string | null;
+  location: string;
+  description: string;
+  recurrence: RecurrenceDTO | null;
+  /** Wiederholungsregel, die die Oberfläche nicht abbilden kann (bleibt beim Speichern erhalten) */
+  recurrenceCustom: string | null;
+  /** angezeigter Einzeltermin einer Serie */
+  recurrenceId: string | null;
+  reminderMinutes: number | null;
+  organizer: AddressDTO | null;
+  attendees: AttendeeDTO[];
+  sequence: number;
+  readOnly: boolean;
+}
+
+export interface AddressbookDTO {
+  id: string;
+  name: string;
+  readOnly: boolean;
+}
+
+export interface TypedValue {
+  /** z.B. home, work, cell – frei */
+  type: string;
+  value: string;
+}
+
+export interface PostalAddressDTO {
+  type: string;
+  street: string;
+  city: string;
+  region: string;
+  postcode: string;
+  country: string;
+}
+
+export interface ContactNameDTO {
+  given: string;
+  family: string;
+  additional: string;
+  prefix: string;
+  suffix: string;
+}
+
+export interface ContactDTO {
+  id: string;
+  addressbookId: string;
+  etag: string;
+  uid: string;
+  /** Anzeigename */
+  fn: string;
+  name: ContactNameDTO;
+  org: string;
+  title: string;
+  emails: TypedValue[];
+  phones: TypedValue[];
+  addresses: PostalAddressDTO[];
+  /** YYYY-MM-DD bzw. --MM-DD ohne Jahr */
+  birthday: string | null;
+  url: string;
+  note: string;
+  /** Gruppen (CATEGORIES) */
+  groups: string[];
+  /** data:-URI oder URL (nur in der Einzelansicht) */
+  photo: string | null;
+  readOnly: boolean;
+}
+
+export interface ContactHitDTO {
+  name?: string;
+  address: string;
+  contactId: string;
+  addressbookId: string;
+}
+
+export interface InvitationDTO {
+  method: string;
+  uid: string;
+  title: string;
+  start: string;
+  end: string;
+  allDay: boolean;
+  location: string;
+  description: string;
+  recurring: boolean;
+  organizer: AddressDTO | null;
+  attendees: AttendeeDTO[];
+  /** eigene Adresse unter den Teilnehmern (über die Identitäten des Kontos) */
+  myAddress: string | null;
+  myPartstat: PartStat | null;
+  /** bei METHOD:REPLY: der antwortende Teilnehmer */
+  replyFrom: AttendeeDTO | null;
+  /** Termin liegt bereits im Kalender */
+  existing: { calendarId: string; eventId: string; myPartstat: PartStat | null } | null;
+  /** die Einladung ist älter als der gespeicherte Termin */
+  outdated: boolean;
+  conflicts: EventInstanceDTO[];
+  /** Nextcloud verbunden (sonst nur Anzeige) */
+  connected: boolean;
 }
 
 export interface AutoconfigResultDTO {
@@ -355,6 +607,135 @@ const addressSchema = z.object({
   address: z.string().trim().email(),
 });
 
+export const cloudShareSchema = z.object({
+  permission: z.enum(['read', 'edit']),
+  hideDownload: z.boolean(),
+  expireDays: z.number().int().min(1).max(365).nullable(),
+  password: z.enum(['none', 'generate']),
+  note: z.string().max(1000),
+});
+
+export const nextcloudSettingsSchema = z.object({
+  thresholdMb: z.number().min(0.1).max(100_000),
+  folder: z
+    .string()
+    .trim()
+    .min(1)
+    .max(500)
+    .refine((v) => !v.split('/').some((seg) => seg === '..'), 'Ungültiger Ordner'),
+  allowSelfSigned: z.boolean(),
+  share: cloudShareSchema,
+  /** fehlt = bisherige Kalender-/Kontakt-Einstellungen behalten */
+  pim: z.lazy(() => pimSettingsSchema).optional(),
+});
+
+export const pimSettingsSchema = z.object({
+  hiddenCalendars: z.array(z.string().max(500)).max(200),
+  defaultCalendar: z.string().max(500).nullable(),
+  defaultAddressbook: z.string().max(500).nullable(),
+  defaultReminder: z.number().int().min(0).max(40_320).nullable(),
+});
+
+const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+const localDateTimeRe = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/;
+
+export const recurrenceSchema = z.object({
+  freq: z.enum(['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY']),
+  interval: z.number().int().min(1).max(999),
+  byDay: z.array(z.enum(['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'])).max(7).optional(),
+  until: z.string().regex(dateRe).nullable().optional(),
+  count: z.number().int().min(1).max(5000).nullable().optional(),
+});
+
+export const attendeeInputSchema = z.object({
+  address: z.string().trim().email(),
+  name: z.string().max(300).optional(),
+  role: z.enum(['REQ-PARTICIPANT', 'OPT-PARTICIPANT', 'CHAIR', 'NON-PARTICIPANT']).optional(),
+});
+
+/**
+ * Termin speichern. `start`/`end`: ganztägig YYYY-MM-DD (end exklusiv),
+ * sonst lokale Uhrzeit YYYY-MM-DDTHH:mm in `timezone`.
+ */
+export const eventInputSchema = z
+  .object({
+    title: z.string().trim().max(500).default(''),
+    allDay: z.boolean(),
+    start: z.string(),
+    end: z.string(),
+    timezone: z.string().max(100).default('UTC'),
+    location: z.string().max(1000).default(''),
+    description: z.string().max(50_000).default(''),
+    /** null = keine Wiederholung; fehlt = bisherige Regel behalten */
+    recurrence: recurrenceSchema.nullable().optional(),
+    reminderMinutes: z.number().int().min(0).max(40_320).nullable().default(null),
+    attendees: z.array(attendeeInputSchema).max(200).default([]),
+  })
+  .refine((e) => (e.allDay ? dateRe.test(e.start) && dateRe.test(e.end) : localDateTimeRe.test(e.start) && localDateTimeRe.test(e.end)), 'Ungültige Zeitangabe')
+  .refine((e) => e.end >= e.start, 'Das Ende liegt vor dem Beginn');
+export type EventInput = z.infer<typeof eventInputSchema>;
+
+export const eventSaveSchema = z.object({
+  event: eventInputSchema,
+  /** anderer Kalender = Termin verschieben */
+  calendarId: z.string().max(500).optional(),
+  /** bei Serien: nur diesen Einzeltermin oder alle */
+  scope: z.enum(['all', 'this']).default('all'),
+  recurrenceId: z.string().max(100).nullable().optional(),
+  /** Einladungen an die Teilnehmer über dieses Konto senden */
+  invite: z.object({ accountId: z.string(), identityId: z.string().optional() }).nullable().optional(),
+});
+
+export const contactInputSchema = z.object({
+  fn: z.string().trim().max(500).default(''),
+  name: z
+    .object({
+      given: z.string().max(200).default(''),
+      family: z.string().max(200).default(''),
+      additional: z.string().max(200).default(''),
+      prefix: z.string().max(100).default(''),
+      suffix: z.string().max(100).default(''),
+    })
+    .default({ given: '', family: '', additional: '', prefix: '', suffix: '' }),
+  org: z.string().max(500).default(''),
+  title: z.string().max(500).default(''),
+  emails: z.array(z.object({ type: z.string().max(50).default(''), value: z.string().trim().email() })).max(50).default([]),
+  phones: z.array(z.object({ type: z.string().max(50).default(''), value: z.string().trim().min(1).max(100) })).max(50).default([]),
+  addresses: z
+    .array(
+      z.object({
+        type: z.string().max(50).default(''),
+        street: z.string().max(500).default(''),
+        city: z.string().max(200).default(''),
+        region: z.string().max(200).default(''),
+        postcode: z.string().max(50).default(''),
+        country: z.string().max(200).default(''),
+      }),
+    )
+    .max(20)
+    .default([]),
+  birthday: z
+    .string()
+    .regex(/^(\d{4}|--)-?\d{2}-\d{2}$/)
+    .nullable()
+    .default(null),
+  url: z.string().max(2000).default(''),
+  note: z.string().max(50_000).default(''),
+  groups: z.array(z.string().max(200)).max(50).default([]),
+});
+export type ContactInput = z.infer<typeof contactInputSchema>;
+
+export const invitationRespondSchema = z.object({
+  partstat: z.enum(['ACCEPTED', 'TENTATIVE', 'DECLINED']),
+  calendarId: z.string().max(500).optional(),
+  comment: z.string().max(2000).optional(),
+});
+
+export const nextcloudLoginSchema = z.object({
+  serverUrl: z.string().trim().url().max(500),
+  allowSelfSigned: z.boolean().optional(),
+});
+
 export const draftSchema = z.object({
   identityId: z.string().optional(),
   to: z.array(addressSchema).default([]),
@@ -365,8 +746,12 @@ export const draftSchema = z.object({
   text: z.string().max(10_000_000).optional(),
   inReplyTo: z.string().nullable().optional(),
   references: z.array(z.string()).optional(),
-  /** IDs aus /api/uploads */
+  /** IDs aus /api/uploads – als normaler Anhang */
   uploads: z.array(z.string()).default([]),
+  /** IDs aus /api/uploads – beim Senden in die Nextcloud laden und als Link einfügen */
+  cloudUploads: z.array(z.string()).default([]),
+  /** Abweichende Freigabe-Optionen nur für diese Mail */
+  cloudShare: cloudShareSchema.partial().optional(),
   /** Anhänge einer bestehenden Nachricht übernehmen (Weiterleiten) */
   forwardAttachments: z
     .object({ messageId: z.string(), attachmentIds: z.array(z.string()) })

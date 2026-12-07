@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, Info, Mail, Palette, Plus, Shield, Users, Download, ChevronRight, Trash2, UsersRound, Pencil } from 'lucide-react';
+import { Bell, Cloud, Info, Mail, Palette, Plus, Shield, Users, Download, ChevronRight, Trash2, UsersRound, Pencil } from 'lucide-react';
 import type { GroupDTO, Protocol, UserDTO } from '@postwerk/shared';
 import { api } from '../api/client';
 import { useAccounts, useMe, usePrefsMutation, useSetupStatus } from '../api/hooks';
@@ -11,9 +11,10 @@ import { disablePush, enablePush, isPushActive, pushSupported } from '../lib/pus
 import { setLanguage } from '../i18n';
 import { Dialog, Spinner } from './primitives';
 import { AccountEditor } from './AccountEditor';
+import { NextcloudSection } from './NextcloudSettings';
 import { getInstallPrompt, isStandalone } from '../lib/install';
 
-type Section = 'accounts' | 'appearance' | 'notifications' | 'security' | 'users' | 'groups' | 'about';
+type Section = 'accounts' | 'nextcloud' | 'appearance' | 'notifications' | 'security' | 'users' | 'groups' | 'about';
 
 export const PROTOCOL_LABEL: Record<Protocol, string> = { imap: 'IMAP/SMTP', jmap: 'JMAP', eas: 'ActiveSync' };
 
@@ -28,6 +29,7 @@ export function SettingsDialog() {
   const go = (s: string) => setOpen(s);
   const items: { key: Section; icon: React.ReactNode; label: string; admin?: boolean }[] = [
     { key: 'accounts', icon: <Mail size={18} />, label: t('settings.accounts') },
+    { key: 'nextcloud', icon: <Cloud size={18} />, label: t('nextcloud.title') },
     { key: 'appearance', icon: <Palette size={18} />, label: t('settings.appearance') },
     { key: 'notifications', icon: <Bell size={18} />, label: t('settings.notifications') },
     { key: 'security', icon: <Shield size={18} />, label: t('settings.security') },
@@ -50,6 +52,7 @@ export function SettingsDialog() {
         </div>
         <div className="settings-content">
           {section === 'accounts' && <AccountsSection sub={sub} go={go} />}
+          {section === 'nextcloud' && <NextcloudSection />}
           {section === 'appearance' && <AppearanceSection />}
           {section === 'notifications' && <NotificationsSection />}
           {section === 'security' && <SecuritySection />}

@@ -1,0 +1,268 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { randomBytes } from 'node:crypto';
+import type { FastifyInstance } from 'fastify';
+import { MockNextcloud } from './nextcloud-mock.js';
+import { MockEasServer } from './eas-mock.js';
+import { applyPolicy, generateSharePassword } from '../src/services/nextcloud/index.js';
+import { normalizeServerUrl } from '../src/services/nextcloud/client.js';
+import { cloudLinksHtml, cloudPlaceholderHtml, insertBeforeSignature } from '../src/services/nextcloud/linkBlock.js';
+import { htmlToText } from '../src/mail/mime.js';
+import { DEFAULT_NEXTCLOUD_SETTINGS } from '@postwerk/shared';
+
+// Kleine Limits, damit der Test ohne riesige Dateien auskommt (vor allen Imports setzen)
+vi.hoisted(() => {
+  process.env.MAX_UPLOAD_MB = '1';
+  process.env.MAX_CLOUD_UPLOAD_MB = '5';
+});
+
+describe('Nextcloud: Hilfsfunktionen', () => {
+  it('normalisiert die Server-Adresse', () => {
+    expect(normalizeServerUrl('https://cloud.example.org/')).toBe('https://cloud.example.org');
+    expect(normalizeServerUrl('https://example.org/nextcloud/index.php/apps/files')).toBe('https://example.org/nextcloud');
+    expect(() => normalizeServerUrl('ftp://example.org')).toThrow();
+  });
+
+  it('erzeugt Passwörter mit allen Zeichenklassen', () => {
+    for (let i = 0; i < 20; i++) {
+      const pw = generateSharePassword();
+      expect(pw).toHaveLength(16);
+      expect(pw).toMatch(/[A-Z]/);
+      expect(pw).toMatch(/[a-z]/);
+      expect(pw).toMatch(/[0-9]/);
+      expect(pw).toMatch(/[!#%+\-=?_]/);
+    }
+  });
+
+  it('passt Freigaben an erzwungene Server-Vorgaben an', () => {
+    const share = { ...DEFAULT_NEXTCLOUD_SETTINGS.share, password: 'none' as const, expireDays: null };
+    expect(applyPolicy(share, null)).toEqual(share);
+    expect(applyPolicy(share, { passwordEnforced: true, expireEnforced: true, expireMaxDays: 5 })).toMatchObject({ password: 'generate', expireDays: 5 });
+    expect(applyPolicy({ ...share, expireDays: 3 }, { passwordEnforced: false, expireEnforced: true, expireMaxDays: 5 }).expireDays).toBe(3);
+  });
+
+  it('Link-Block: vor der Signatur, HTML maskiert, als Text lesbar', () => {
+    const block = cloudLinksHtml([{ filename: 'a<b>.zip', size: 3 * 1024 * 1024, url: 'https://c.example/s/x', expiration: '2027-01-31', password: 'Pw!1' }]);
+    expect(block).toContain('a&lt;b&gt;.zip');
+    expect(block).toContain('31.01.2027');
+    const html = insertBeforeSignature('<p>Hallo</p><p></p><p>-- </p><p>Anna</p>', block);
+    expect(html.indexOf('postwerk-cloud-links')).toBeLessThan(html.indexOf('<p>-- </p>'));
+    expect(insertBeforeSignature('<p>Hallo</p>', block).endsWith('</div>')).toBe(true);
+    const text = htmlToText(html);
+    expect(text).toContain('https://c.example/s/x');
+    expect(text).toContain('Pw!1');
+    expect(cloudPlaceholderHtml([{ filename: 'gross.iso', size: 10 }], 'en')).toContain('when sending');
+  });
+});
+
+describe('Nextcloud über die HTTP-API', () => {
+  let nc: MockNextcloud;
+  let eas: MockEasServer;
+  let app: FastifyInstance;
+  let db: import('../src/db/index.js').Db;
+  let cookie = '';
+  let csrf = '';
+  let accountId = '';
+
+  const req = async (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, payload?: unknown) => {
+    const res = await app.inject({ method, url, payload: payload as never, headers: { cookie, ...(method !== 'GET' ? { 'x-csrf-token': csrf } : {}) } });
+    return { status: res.statusCode, body: res.body ? JSON.parse(res.body) : null };
+  };
+
+  const upload = async (name: string, content: Buffer) => {
+    const boundary = '----postwerk-test';
+    const payload = Buffer.concat([
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\nContent-Type: application/octet-stream\r\n\r\n`),
+      content,
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]);
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/uploads',
+      payload,
+      headers: { cookie, 'x-csrf-token': csrf, 'content-type': `multipart/form-data; boundary=${boundary}` },
+    });
+    return { status: res.statusCode, body: JSON.parse(res.body) };
+  };
+
+  const mail = (extra: Record<string, unknown>) => ({ to: [{ address: 'bernd@example.org' }], subject: 'Große Datei', html: '<p>Anbei</p><p></p><p>-- </p><p>Anna</p>', ...extra });
+
+  beforeAll(async () => {
+    nc = await new MockNextcloud().start();
+    eas = await new MockEasServer().start();
+    const { buildApp } = await import('../src/app.js');
+    const { openDb } = await import('../src/db/index.js');
+    db = openDb(':memory:');
+    app = (await buildApp(db, { logger: false })).app;
+    const setup = await app.inject({ method: 'POST', url: '/api/setup', payload: { username: 'anna', password: 'geheim123' } });
+    cookie = String(setup.headers['set-cookie']).split(';')[0];
+    csrf = JSON.parse(setup.body).csrfToken;
+    const acc = await req('POST', '/api/accounts', {
+      protocol: 'eas',
+      name: 'Exchange',
+      email: 'anna@example.org',
+      config: { serverUrl: eas.url, username: 'anna', authType: 'basic' },
+      password: 'geheim',
+    });
+    expect(acc.status).toBe(200);
+    accountId = acc.body.id;
+  });
+
+  afterAll(async () => {
+    await app.close();
+    await nc.stop();
+    await eas.stop();
+  });
+
+  const big = randomBytes(2 * 1024 * 1024);
+
+  it('ohne Nextcloud: Status und normales Größenlimit', async () => {
+    const st = await req('GET', '/api/nextcloud');
+    expect(st.body).toMatchObject({ connected: false, maxUploadMb: 1, maxCloudUploadMb: 5, policy: null });
+    expect((await upload('gross.bin', big)).status).toBe(413);
+    const cloud = await req('POST', `/api/accounts/${accountId}/send`, mail({ cloudUploads: ['gibt-es-nicht'] }));
+    expect(cloud.status).toBe(400);
+    expect(cloud.body.error).toMatch(/Keine Nextcloud verbunden/);
+  });
+
+  it('verbindet per Login Flow v2 und speichert das App-Passwort verschlüsselt', async () => {
+    const start = await req('POST', '/api/nextcloud/login', { serverUrl: `${nc.url}/index.php/apps/files` });
+    expect(start.status).toBe(200);
+    expect(start.body.loginUrl).toBe(`${nc.url}/index.php/login/v2/flow/abc`);
+    expect(JSON.stringify(start.body)).not.toContain('poll-token');
+
+    expect((await req('POST', `/api/nextcloud/login/${start.body.flowId}/poll`)).body).toEqual({ done: false });
+    nc.loginCompleted = true;
+    expect((await req('POST', `/api/nextcloud/login/${start.body.flowId}/poll`)).body).toEqual({ done: true });
+    // Flow ist verbraucht
+    expect((await req('POST', `/api/nextcloud/login/${start.body.flowId}/poll`)).status).toBe(404);
+
+    const row = await db.nextcloudLink.findFirstOrThrow();
+    expect(row).toMatchObject({ serverUrl: nc.url, loginName: 'anna', ncUserId: 'anna-id' });
+    expect(row.secret).not.toContain(nc.appPassword);
+
+    const st = await req('GET', '/api/nextcloud');
+    expect(st.body).toMatchObject({
+      connected: true,
+      serverUrl: nc.url,
+      loginName: 'anna',
+      settings: DEFAULT_NEXTCLOUD_SETTINGS,
+      policy: { passwordEnforced: false, expireEnforced: false },
+    });
+  });
+
+  it('prüft und speichert die Freigabe-Voreinstellungen', async () => {
+    const share = { permission: 'read', hideDownload: true, expireDays: 3, password: 'generate', note: 'Gruß von Anna' };
+    const bad = await req('PUT', '/api/nextcloud/settings', { ...DEFAULT_NEXTCLOUD_SETTINGS, share: { ...share, expireDays: 0 } });
+    expect(bad.status).toBe(400);
+    const traversal = await req('PUT', '/api/nextcloud/settings', { ...DEFAULT_NEXTCLOUD_SETTINGS, folder: '/a/../b' });
+    expect(traversal.status).toBe(400);
+    const ok = await req('PUT', '/api/nextcloud/settings', { ...DEFAULT_NEXTCLOUD_SETTINGS, folder: ' Mail // Anhänge/ ', share });
+    expect(ok.status).toBe(200);
+    expect(ok.body.folder).toBe('/Mail/Anhänge');
+    expect((await req('GET', '/api/nextcloud')).body.settings.share).toEqual(share);
+  });
+
+  it('erlaubt mit Nextcloud größere Uploads, aber nicht als normalen Anhang', async () => {
+    const up = await upload('gross.bin', big);
+    expect(up.status).toBe(200);
+    const res = await req('POST', `/api/accounts/${accountId}/send`, mail({ uploads: [up.body.id] }));
+    expect(res.status).toBe(413);
+    expect(res.body.error).toMatch(/Nextcloud-Link/);
+    expect((await upload('zu-gross.bin', randomBytes(6 * 1024 * 1024))).status).toBe(413);
+  });
+
+  it('Entwurf: nur Platzhalter, nichts wird hochgeladen', async () => {
+    const up = await upload('entwurf.bin', big);
+    const res = await req('POST', `/api/accounts/${accountId}/drafts`, mail({ cloudUploads: [up.body.id] }));
+    expect(res.status).toBe(200);
+    expect(nc.files.size).toBe(0);
+    expect(nc.shares).toHaveLength(0);
+    const draft = eas.inFolder('2').at(-1)!;
+    expect(draft.mime).toContain('entwurf.bin');
+    expect(draft.mime).toContain('Nextcloud-Link');
+  });
+
+  it('Senden: Datei landet in der Nextcloud, die Mail enthält den Link statt des Anhangs', async () => {
+    const up = await upload('gross.bin', big);
+    const sentBefore = eas.sent.length;
+    const res = await req('POST', `/api/accounts/${accountId}/send`, mail({ cloudUploads: [up.body.id], cloudShare: { permission: 'edit' } }));
+    expect(res.status).toBe(200);
+
+    const [path, file] = [...nc.files.entries()][0];
+    expect(path).toMatch(/^\/Mail\/Anhänge\/\d{4}-\d{2}-\d{2}\/gross\.bin$/);
+    expect(file.content.equals(big)).toBe(true);
+
+    const share = nc.shares[0];
+    expect(share.path).toBe(path);
+    expect(share.form).toMatchObject({ shareType: '3', permissions: '3' }); // Überschreibung pro Mail: Lesen + Ändern
+    expect(share.form.password).toHaveLength(16);
+    expect(share.form.expireDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(share.updates[0]).toEqual({ note: 'Gruß von Anna', hideDownload: 'true' });
+
+    expect(eas.sent.length).toBe(sentBefore + 1);
+    const mime = eas.sent.at(-1)!.mime;
+    const decoded = decodeMime(mime);
+    expect(decoded).toContain(`${nc.url}/s/share1`);
+    expect(decoded).toContain(share.form.password);
+    expect(decoded.indexOf('postwerk-cloud-links')).toBeLessThan(decoded.indexOf('<p>-- </p>'));
+    expect(mime).not.toMatch(/filename="?gross\.bin/);
+
+    // Upload ist nach dem Senden aufgeräumt
+    expect((await req('POST', `/api/accounts/${accountId}/send`, mail({ cloudUploads: [up.body.id] }))).status).toBe(404);
+  });
+
+  it('gleicher Dateiname wird nicht überschrieben', async () => {
+    const up = await upload('gross.bin', big);
+    expect((await req('POST', `/api/accounts/${accountId}/send`, mail({ cloudUploads: [up.body.id] }))).status).toBe(200);
+    expect([...nc.files.keys()].map((k) => k.split('/').pop())).toEqual(['gross.bin', 'gross (2).bin']);
+  });
+
+  it('schlägt das Hochladen fehl, wird nicht gesendet', async () => {
+    const up = await upload('voll.bin', big);
+    const sentBefore = eas.sent.length;
+    nc.failNextUpload = 507;
+    const res = await req('POST', `/api/accounts/${accountId}/send`, mail({ cloudUploads: [up.body.id] }));
+    expect(res.status).toBe(502);
+    expect(res.body.error).toMatch(/Speicherplatz/);
+    expect(eas.sent.length).toBe(sentBefore);
+  });
+
+  it('räumt hochgeladene Dateien auf, wenn eine spätere Freigabe scheitert', async () => {
+    const a = await upload('eins.bin', Buffer.from('1'));
+    const b = await upload('zwei.bin', Buffer.from('2'));
+    const before = nc.files.size;
+    // zweiter PUT scheitert: die erste Datei muss wieder verschwinden
+    const origPut = nc.failNextUpload;
+    expect(origPut).toBeNull();
+    let puts = 0;
+    const handle = (nc as unknown as { files: Map<string, unknown> }).files;
+    const set = handle.set.bind(handle);
+    handle.set = (k: string, v: unknown) => {
+      if (++puts === 1) nc.failNextUpload = 500;
+      return set(k, v);
+    };
+    const res = await req('POST', `/api/accounts/${accountId}/send`, mail({ cloudUploads: [a.body.id, b.body.id] }));
+    handle.set = set;
+    expect(res.status).toBe(502);
+    expect(nc.files.size).toBe(before);
+  });
+
+  it('Trennen widerruft das App-Passwort', async () => {
+    expect((await req('DELETE', '/api/nextcloud')).status).toBe(200);
+    expect(nc.revoked).toEqual([nc.appPassword]);
+    expect((await req('GET', '/api/nextcloud')).body.connected).toBe(false);
+    expect(await db.nextcloudLink.count()).toBe(0);
+    const up = await upload('klein.bin', Buffer.from('x'));
+    const res = await req('POST', `/api/accounts/${accountId}/send`, mail({ cloudUploads: [up.body.id] }));
+    expect(res.status).toBe(400);
+  });
+});
+
+/** quoted-printable und base64-Teile einer MIME-Nachricht grob dekodieren (für Inhaltsprüfungen) */
+function decodeMime(mime: string): string {
+  const qp = mime.replace(/=\r?\n/g, '').replace(/=([0-9A-F]{2})/g, (_m, h: string) => String.fromCharCode(parseInt(h, 16)));
+  const b64 = [...mime.matchAll(/Content-Transfer-Encoding: base64\r?\n(?:[^\r\n]+\r?\n)*?\r?\n([A-Za-z0-9+/=\r\n]+)/g)]
+    .map((m) => Buffer.from(m[1].replace(/\s/g, ''), 'base64').toString('utf8'))
+    .join('\n');
+  return Buffer.from(qp, 'latin1').toString('utf8') + '\n' + b64;
+}

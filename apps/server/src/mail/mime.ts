@@ -100,10 +100,17 @@ export async function buildRaw(
       contentDisposition: a.inline ? ('inline' as const) : ('attachment' as const),
     })),
     headers: { 'X-Mailer': 'Postwerk' },
+    icalEvent: msg.icalEvent ? { method: msg.icalEvent.method, content: msg.icalEvent.content, filename: 'invite.ics' } : undefined,
   });
   const node = composer.compile();
   if (opts.keepBcc) (node as unknown as { keepBcc: boolean }).keepBcc = true;
   return node.build();
+}
+
+/** HTML-Fragment in ein vollständiges Dokument mit Grundformatierung einbetten */
+export function wrapHtml(body: string): string {
+  if (/<html[\s>]/i.test(body)) return body;
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head><body style="font-family:Segoe UI,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;color:#1f2328">${body}</body></html>`;
 }
 
 /** Einfache HTML→Text-Umwandlung für den text/plain-Teil und Vorschauen */

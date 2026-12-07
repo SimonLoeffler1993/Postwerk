@@ -11,6 +11,10 @@ import { legacyMigrations } from '../src/db/legacy-migrations.js';
 import { hashPassword } from '../src/lib/crypto.js';
 import { UserService } from '../src/services/users.js';
 
+/** alle Migrationen in Reihenfolge – und die nach 0_init (laufen auch bei übernommenen Datenbanken) */
+const ALL = loadMigrations().map((m) => m.name);
+const AFTER_INIT = ALL.filter((n) => n !== INIT_MIGRATION);
+
 const tmp = mkdtempSync(path.join(os.tmpdir(), 'postwerk-migrate-'));
 let n = 0;
 const file = () => path.join(tmp, `db-${++n}.db`);
@@ -54,7 +58,9 @@ describe('Datenbank-Migrationen (Prisma)', () => {
     const db = track(openDb(f));
     expect(await db.user.count()).toBe(0);
 
-    const [row] = appliedMigrations(f);
+    const rows = appliedMigrations(f);
+    expect(rows.map((r) => r.migration_name)).toEqual(ALL);
+    const [row] = rows;
     const sql = readFileSync(path.join(migrationsDir(), INIT_MIGRATION, 'migration.sql'));
     expect(row.migration_name).toBe(INIT_MIGRATION);
     expect(row.checksum).toBe(createHash('sha256').update(sql).digest('hex'));
@@ -64,10 +70,10 @@ describe('Datenbank-Migrationen (Prisma)', () => {
   it('zweiter Start wendet nichts erneut an', () => {
     const f = file();
     const db = new Database(f);
-    expect(migrate(db).applied).toEqual([INIT_MIGRATION]);
+    expect(migrate(db).applied).toEqual(ALL);
     expect(migrate(db)).toEqual({ applied: [], baselined: false });
     db.close();
-    expect(appliedMigrations(f)).toHaveLength(1);
+    expect(appliedMigrations(f)).toHaveLength(ALL.length);
   });
 
   it('bestehende Datenbank (Stand 2) wird übernommen – Daten bleiben erhalten', async () => {
@@ -108,7 +114,7 @@ describe('Datenbank-Migrationen (Prisma)', () => {
     // Login und Sitzung funktionieren weiter
     const users = new UserService(db);
     expect((await users.verifyLogin('anna', 'geheim123'))?.id).toBe('u1');
-    expect(appliedMigrations(f).map((r) => r.migration_name)).toEqual([INIT_MIGRATION]);
+    expect(appliedMigrations(f).map((r) => r.migration_name)).toEqual(ALL);
   });
 
   it('übernommene Datenbank hat exakt das Schema einer neuen', () => {
@@ -128,7 +134,7 @@ describe('Datenbank-Migrationen (Prisma)', () => {
     const f = file();
     const old = legacyDb(f, 1);
     old.exec("INSERT INTO users (id, username, password_hash) VALUES ('u1', 'anna', 'x')");
-    expect(migrate(old)).toEqual({ applied: [], baselined: true });
+    expect(migrate(old)).toEqual({ applied: AFTER_INIT, baselined: true });
     expect(old.prepare('SELECT COUNT(*) AS n FROM groups').get()).toEqual({ n: 0 });
     expect(old.prepare('SELECT username FROM users').get()).toEqual({ username: 'anna' });
     old.close();

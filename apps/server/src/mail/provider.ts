@@ -45,6 +45,8 @@ export interface OutgoingMessage {
   inReplyTo?: string | null;
   references?: string[];
   attachments: OutgoingAttachment[];
+  /** iMIP: Einladung, Antwort oder Absage als text/calendar-Teil */
+  icalEvent?: { method: 'REQUEST' | 'REPLY' | 'CANCEL'; content: string };
 }
 
 export interface SendOptions {

@@ -8,11 +8,23 @@ import {
 } from '@tanstack/react-query';
 import type {
   AccountDTO,
+  AddressbookDTO,
+  CalendarDTO,
+  ContactDTO,
+  ContactHitDTO,
+  ContactInput,
+  EventDTO,
+  EventInstanceDTO,
+  InvitationDTO,
+  PimSettings,
   MailboxDTO,
   MeDTO,
   MessageDTO,
   MessageListDTO,
   MessageSummaryDTO,
+  NextcloudLoginDTO,
+  NextcloudSettings,
+  NextcloudStatusDTO,
   SetupStatusDTO,
   UserPrefs,
 } from '@postwerk/shared';
@@ -30,6 +42,14 @@ export const keys = {
   messages: (accountId: string, mailboxId?: string, filter?: ListFilter, q?: string) =>
     ['messages', accountId, mailboxId, filter, q].filter((x) => x !== undefined),
   message: (accountId: string, messageId: string) => ['message', accountId, messageId] as const,
+  nextcloud: ['nextcloud'] as const,
+  calendars: ['calendars'] as const,
+  events: (from: string, to: string) => ['events', from, to] as const,
+  event: (calId: string, id: string, rid?: string | null) => ['event', calId, id, rid ?? ''] as const,
+  addressbooks: ['addressbooks'] as const,
+  contacts: (book?: string) => ['contacts', book ?? ''] as const,
+  contact: (book: string, id: string) => ['contact', book, id] as const,
+  invitation: (accountId: string, messageId: string) => ['invitation', accountId, messageId] as const,
 };
 
 const acc = (id: string) => `/api/accounts/${encodeURIComponent(id)}`;
@@ -197,3 +217,209 @@ export function usePrefsMutation() {
 }
 
 export const accountUrl = acc;
+
+/* ------------------------------ Nextcloud ------------------------------ */
+
+/** Verbindungsstatus, Einstellungen und Größenlimits für Anhänge */
+export function useNextcloud(enabled = true) {
+  return useQuery({
+    queryKey: keys.nextcloud,
+    queryFn: () => api.get<NextcloudStatusDTO>('/api/nextcloud'),
+    enabled,
+    staleTime: 60_000,
+  });
+}
+
+/** Login Flow v2 starten: liefert die Anmeldeseite der Nextcloud und eine Flow-ID zum Nachfragen */
+export function useNextcloudConnect() {
+  return useMutation({
+    mutationFn: (input: { serverUrl: string; allowSelfSigned?: boolean }) => api.post<NextcloudLoginDTO>('/api/nextcloud/login', input),
+  });
+}
+
+export function pollNextcloudLogin(flowId: string) {
+  return api.post<{ done: boolean }>(`/api/nextcloud/login/${encodeURIComponent(flowId)}/poll`);
+}
+
+export function useNextcloudSettings() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (settings: NextcloudSettings) => api.put<NextcloudSettings>('/api/nextcloud/settings', settings),
+    onSuccess: (settings) =>
+      qc.setQueryData<NextcloudStatusDTO>(keys.nextcloud, (st) => (st ? { ...st, settings } : st)),
+  });
+}
+
+export function useNextcloudDisconnect() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.del('/api/nextcloud'),
+    onSuccess: () => qc.invalidateQueries({ queryKey: keys.nextcloud }),
+  });
+}
+
+/** Kalender-/Kontakt-Einstellungen teilweise speichern */
+export function usePimSettings() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (patch: Partial<PimSettings>) => api.put<PimSettings>('/api/nextcloud/pim', patch),
+    onMutate: (patch) =>
+      qc.setQueryData<NextcloudStatusDTO>(keys.nextcloud, (st) => (st ? { ...st, settings: { ...st.settings, pim: { ...st.settings.pim, ...patch } } } : st)),
+    onSettled: () => qc.invalidateQueries({ queryKey: keys.nextcloud }),
+  });
+}
+
+/* ------------------------------- Kalender ------------------------------- */
+
+const calUrl = (calId: string) => `/api/calendars/${encodeURIComponent(calId)}/events`;
+
+export function useCalendars(enabled = true) {
+  return useQuery({ queryKey: keys.calendars, queryFn: () => api.get<CalendarDTO[]>('/api/calendars'), enabled, staleTime: 60_000 });
+}
+
+export function useEvents(from: string, to: string, enabled = true) {
+  return useQuery({
+    queryKey: keys.events(from, to),
+    queryFn: () => api.get<EventInstanceDTO[]>(`/api/calendars/events?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`),
+    enabled,
+    placeholderData: (prev) => prev,
+    refetchInterval: 5 * 60_000,
+    staleTime: 30_000,
+  });
+}
+
+export function useEvent(calId: string | undefined, id: string | undefined, recurrenceId?: string | null) {
+  return useQuery({
+    queryKey: keys.event(calId ?? '', id ?? '', recurrenceId),
+    queryFn: () => api.get<EventDTO>(`${calUrl(calId!)}/${encodeURIComponent(id!)}${recurrenceId ? `?recurrenceId=${encodeURIComponent(recurrenceId)}` : ''}`),
+    enabled: !!calId && !!id,
+    staleTime: 0,
+  });
+}
+
+export interface EventSaveInput {
+  event: Record<string, unknown>;
+  calendarId?: string;
+  scope?: 'all' | 'this';
+  recurrenceId?: string | null;
+  invite?: { accountId: string; identityId?: string } | null;
+  etag?: string;
+}
+
+export function useSaveEvent() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ calId, id, body }: { calId: string; id?: string; body: EventSaveInput }) =>
+      id
+        ? api.put<{ event: EventDTO; inviteError?: string }>(`${calUrl(calId)}/${encodeURIComponent(id)}`, body)
+        : api.post<{ event: EventDTO; inviteError?: string }>(calUrl(calId), body),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['events'] });
+      void qc.invalidateQueries({ queryKey: ['event'] });
+    },
+  });
+}
+
+export function useDeleteEvent() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ calId, id, scope, recurrenceId, notify }: { calId: string; id: string; scope: 'all' | 'this'; recurrenceId?: string | null; notify?: string }) => {
+      const q = new URLSearchParams({ scope });
+      if (recurrenceId) q.set('recurrenceId', recurrenceId);
+      if (notify) q.set('notify', notify);
+      return api.del<{ ok: true; inviteError?: string }>(`${calUrl(calId)}/${encodeURIComponent(id)}?${q}`);
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: ['events'] }),
+  });
+}
+
+/* ------------------------------- Kontakte ------------------------------- */
+
+const bookUrl = (book: string) => `/api/addressbooks/${encodeURIComponent(book)}/contacts`;
+
+export function useAddressbooks(enabled = true) {
+  return useQuery({ queryKey: keys.addressbooks, queryFn: () => api.get<AddressbookDTO[]>('/api/addressbooks'), enabled, staleTime: 60_000 });
+}
+
+export function useContacts(enabled = true) {
+  return useQuery({ queryKey: keys.contacts(), queryFn: () => api.get<ContactDTO[]>('/api/contacts'), enabled, staleTime: 30_000 });
+}
+
+export function useContact(book: string | undefined, id: string | undefined) {
+  return useQuery({
+    queryKey: keys.contact(book ?? '', id ?? ''),
+    queryFn: () => api.get<ContactDTO>(`${bookUrl(book!)}/${encodeURIComponent(id!)}`),
+    enabled: !!book && !!id,
+  });
+}
+
+export function useContactByEmail(address: string | undefined, enabled = true) {
+  return useQuery({
+    queryKey: ['contactByEmail', address?.toLowerCase() ?? ''],
+    queryFn: () => api.get<{ contact: ContactDTO | null }>(`/api/contacts/by-email?address=${encodeURIComponent(address!)}`),
+    enabled: !!address && enabled,
+    staleTime: 60_000,
+  });
+}
+
+export function searchContacts(q: string, signal?: AbortSignal) {
+  return api.get<ContactHitDTO[]>(`/api/contacts/search?q=${encodeURIComponent(q)}`, { signal });
+}
+
+export function useSaveContact() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ book, id, input, etag }: { book: string; id?: string; input: ContactInput; etag?: string }) =>
+      id ? api.put<ContactDTO>(`${bookUrl(book)}/${encodeURIComponent(id)}`, { ...input, etag }) : api.post<ContactDTO>(bookUrl(book), input),
+    onSuccess: (c) => qc.setQueryData(keys.contact(c.addressbookId, c.id), c),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['contacts'] });
+      void qc.invalidateQueries({ queryKey: ['contactByEmail'] });
+    },
+  });
+}
+
+export function useDeleteContact() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ book, id }: { book: string; id: string }) => api.del(`${bookUrl(book)}/${encodeURIComponent(id)}`),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['contacts'] });
+      void qc.invalidateQueries({ queryKey: ['contactByEmail'] });
+    },
+  });
+}
+
+/* ------------------------------ Einladungen ------------------------------ */
+
+export function useInvitation(accountId: string, messageId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: keys.invitation(accountId, messageId),
+    queryFn: () => api.get<InvitationDTO>(`${acc(accountId)}/messages/${encodeURIComponent(messageId)}/invitation`),
+    enabled,
+    retry: false,
+  });
+}
+
+export function useRespondInvitation(accountId: string, messageId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { partstat: 'ACCEPTED' | 'TENTATIVE' | 'DECLINED'; calendarId?: string; comment?: string }) =>
+      api.post<{ ok: true; eventId: string | null }>(`${acc(accountId)}/messages/${encodeURIComponent(messageId)}/invitation/respond`, body),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: keys.invitation(accountId, messageId) });
+      void qc.invalidateQueries({ queryKey: ['events'] });
+    },
+  });
+}
+
+export function useApplyInvitation(accountId: string, messageId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.post<{ ok: true; changed: boolean }>(`${acc(accountId)}/messages/${encodeURIComponent(messageId)}/invitation/apply`),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: keys.invitation(accountId, messageId) });
+      void qc.invalidateQueries({ queryKey: ['events'] });
+    },
+  });
+}

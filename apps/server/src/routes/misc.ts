@@ -6,12 +6,13 @@ import { parse } from '../lib/validate.js';
 import { badRequest } from '../lib/errors.js';
 import { fetchImage } from '../lib/imageProxy.js';
 import type { UploadStore } from '../services/uploads.js';
+import type { NextcloudService } from '../services/nextcloud/index.js';
 import { config } from '../config.js';
 
 /** Uploads, Push-Abos und Bild-Proxy */
 export default async function miscRoutes(
   app: FastifyInstance,
-  { ctx, uploads }: { ctx: AppContext; uploads: UploadStore },
+  { ctx, uploads, nextcloud }: { ctx: AppContext; uploads: UploadStore; nextcloud: NextcloudService },
 ) {
   app.addHook('preHandler', authGuard);
 
@@ -19,7 +20,9 @@ export default async function miscRoutes(
 
   app.post('/api/uploads', async (req) => {
     const user = requireUser(req);
-    const file = await req.file({ limits: { fileSize: config.maxUploadMb * 1024 * 1024, files: 1 } });
+    // Mit verbundener Nextcloud dürfen Anhänge größer sein – sie werden dann als Link versendet
+    const maxMb = (await nextcloud.isConnected(user.id)) ? Math.max(config.maxCloudUploadMb, config.maxUploadMb) : config.maxUploadMb;
+    const file = await req.file({ limits: { fileSize: maxMb * 1024 * 1024, files: 1 } });
     if (!file) throw badRequest('Keine Datei erhalten');
     return uploads.save(user.id, file.filename, file.mimetype, file.file);
   });
