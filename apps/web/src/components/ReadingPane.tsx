@@ -33,6 +33,7 @@ import type { MenuEntry } from './primitives';
 import { Avatar, Spinner, useMenu } from './primitives';
 import { MessageFrame, printMessage } from './MessageFrame';
 import { Compose } from './Compose';
+import { InvitationBanner } from './InvitationBanner';
 
 function addrList(list: AddressDTO[]) {
   return list.map((a) => (a.name ? `${a.name} <${a.address}>` : a.address)).join(', ');
@@ -247,6 +248,8 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
           </button>
         </div>
       )}
+
+      {m.calendarPartId && <InvitationBanner key={m.id} accountId={accountId} messageId={m.id} />}
 
       {m.attachments.length > 0 && (
         <div className="attachments">

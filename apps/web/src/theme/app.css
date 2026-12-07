@@ -2881,3 +2881,103 @@ table.simple th {
     flex-wrap: wrap;
   }
 }
+
+/* ---------- Einladungen in Mails ---------- */
+.invite-card {
+  margin: 10px 20px 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-l);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+.invite-card.cancel {
+  border-left-color: var(--danger);
+}
+.invite-card.cancel .invite-title {
+  text-decoration: line-through;
+}
+.invite-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.invite-icon {
+  color: var(--accent);
+  flex: none;
+  margin-top: 2px;
+}
+.invite-card.cancel .invite-icon {
+  color: var(--danger);
+}
+.invite-main {
+  flex: 1;
+  min-width: 0;
+}
+.invite-kind {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-3);
+}
+.invite-title {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 1px 0 2px;
+  overflow-wrap: anywhere;
+}
+.invite-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  color: var(--text-2);
+}
+.invite-meta span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.invite-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.invite-line.warn {
+  color: var(--text);
+  background: var(--warning-bg);
+  border: 1px solid var(--warning-border);
+  border-radius: var(--radius-s);
+  padding: 4px 8px;
+}
+.invite-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.invite-cal {
+  width: auto;
+  height: 28px;
+  font-size: 13px;
+}
+.invite-comment {
+  max-width: 480px;
+}
+.invite-attendees summary {
+  cursor: pointer;
+  color: var(--text-2);
+}
+.invite-attendees .attendee-list {
+  margin-top: 6px;
+  max-width: 480px;
+}
+@media (max-width: 760px) {
+  .invite-card {
+    margin: 8px 8px 0;
+  }
+}

@@ -268,7 +268,7 @@ export class InvitationService {
     if (method !== 'REQUEST') throw badRequest('Auf diese Nachricht kann nicht geantwortet werden');
     const mine = await myAddresses(this.ctx, userId, accountId);
     const me = attendeesOf(ev).find((a) => mine.has(a.address.toLowerCase()));
-    if (!me) throw badRequest('Sie stehen nicht auf der Teilnehmerliste dieser Einladung');
+    if (!me) throw badRequest('Du stehst nicht auf der Teilnehmerliste dieser Einladung');
     const organizer = organizerOf(ev);
     const uid = String(ev.getFirstPropertyValue('uid') ?? '');
     const rid = ev.getFirstPropertyValue('recurrence-id');
