@@ -54,6 +54,8 @@ const PROVISION_STATUS = new Set([142, 143, 144]);
 export class EasClient {
   private _url: URL | null = null;
   private provisioning: Promise<void> | null = null;
+  /** ausgehandelte Protokollversion (aus der Ablage geladen, siehe ensureVersion) */
+  private protocolVersion: string | null = null;
 
   constructor(
     private cfg: EasConfig,
@@ -77,7 +79,7 @@ export class EasClient {
   }
 
   get version(): string {
-    return this.store.state().protocolVersion ?? '14.1';
+    return this.protocolVersion ?? '14.1';
   }
 
   get versionNumber(): number {
@@ -140,12 +142,16 @@ export class EasClient {
     const header = res.headers['ms-asprotocolversions'];
     const version = pickVersion(Array.isArray(header) ? header.join(',') : header);
     if (!version) throw new EasError(`Der Server unterstützt keine passende ActiveSync-Version (angeboten: ${header ?? '–'}; benötigt 14.0 oder neuer)`);
-    this.store.setState({ protocolVersion: version });
+    await this.store.setState({ protocolVersion: version });
+    this.protocolVersion = version;
     return version;
   }
 
+  /** Protokollversion aus der Ablage laden oder (erstmalig) aushandeln */
   async ensureVersion() {
-    if (!this.store.state().protocolVersion) await this.negotiate();
+    if (this.protocolVersion) return;
+    this.protocolVersion = (await this.store.state()).protocolVersion;
+    if (!this.protocolVersion) await this.negotiate();
   }
 
   /**
@@ -158,7 +164,7 @@ export class EasClient {
     const url = new URL(`${this.url.toString()}?${params.toString()}`);
     const headers: Record<string, string> = { 'MS-ASProtocolVersion': this.version };
     if (body) headers['Content-Type'] = 'application/vnd.ms-sync.wbxml';
-    const pk = this.store.state().policyKey;
+    const pk = (await this.store.state()).policyKey;
     if (pk && cmd !== 'Provision') headers['X-MS-PolicyKey'] = pk;
 
     const res = await this.raw('POST', url, headers, body ? encode(body) : null, opts.timeoutMs ?? 60_000, opts.signal);
@@ -200,7 +206,7 @@ export class EasClient {
 
   private async doProvision() {
     const policyType = 'MS-EAS-Provisioning-WBXML';
-    this.store.setState({ policyKey: null });
+    await this.store.setState({ policyKey: null });
     const deviceInfo =
       this.versionNumber >= 14.1
         ? el(
@@ -222,7 +228,7 @@ export class EasClient {
     const policyStatus = num(policy, 'Provision:Status');
     if (policyStatus === 2) {
       // Keine Richtlinie für dieses Gerät nötig
-      this.store.setState({ policyKey: '0' });
+      await this.store.setState({ policyKey: '0' });
       return;
     }
     const tempKey = text(policy, 'Provision:PolicyKey');
@@ -237,6 +243,6 @@ export class EasClient {
     );
     const finalKey = text(second ?? undefined, 'Provision:Policies', 'Provision:Policy', 'Provision:PolicyKey');
     if (!finalKey) throw new EasError('Provisioning: Bestätigung fehlgeschlagen');
-    this.store.setState({ policyKey: finalKey });
+    await this.store.setState({ policyKey: finalKey });
   }
 }

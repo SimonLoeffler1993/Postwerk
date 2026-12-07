@@ -4,7 +4,8 @@ import type { AccountService } from '../services/accounts.js';
 import { ImapSmtpProvider } from './imap.js';
 import { JmapProvider } from './jmap/provider.js';
 import { EasProvider } from './eas/provider.js';
-import { EasStore, memoryStore, type SqlLike } from './eas/store.js';
+import { PrismaEasStore, memoryStore } from './eas/store.js';
+import type { Db } from '../db/index.js';
 import type { AccountRecord, AccountSecrets, MailProvider, ProviderEvent } from './provider.js';
 
 export type ManagerEventHandler = (account: AccountRecord, ev: ProviderEvent) => void;
@@ -27,7 +28,7 @@ export interface CreateProviderOptions {
   /** Verbindungstest: keinen Zustand dauerhaft speichern */
   ephemeral?: boolean;
   /** Datenbank für den ActiveSync-Cache */
-  db?: SqlLike;
+  db?: Db;
 }
 
 export function createProvider(
@@ -43,7 +44,7 @@ export function createProvider(
       return new EasProvider(
         account,
         secrets,
-        opts.ephemeral || !opts.db ? memoryStore(account.id) : new EasStore(opts.db, account.id),
+        opts.ephemeral || !opts.db ? memoryStore(account.id) : new PrismaEasStore(opts.db, account.id),
         log,
       );
     default:
@@ -59,6 +60,8 @@ export class MailManager {
   private entries = new Map<string, Entry>();
   private watchers = new Map<string, Watcher>();
   private sweepTimer: NodeJS.Timeout;
+  /** Watcher-Abgleiche nacheinander ausführen (sonst doppelte Watcher bei parallelen Aufrufen) */
+  private syncQueue: Promise<void> = Promise.resolve();
 
   constructor(
     private accounts: AccountService,
@@ -73,12 +76,17 @@ export class MailManager {
    * Provider für ein Postfach, auf das der Benutzer Zugriff hat (prüft das Recht).
    * Die Verbindung wird pro Postfach geteilt – auch bei Team-Postfächern.
    */
-  get(userId: string, accountId: string, need: AccountAccess = 'read'): MailProvider {
-    const record = this.accounts.getRecord(userId, accountId, need);
+  async get(userId: string, accountId: string, need: AccountAccess = 'read'): Promise<MailProvider> {
+    const record = await this.accounts.getRecord(userId, accountId, need);
     let entry = this.entries.get(accountId);
     if (!entry) {
-      entry = { provider: createProvider(record, this.accounts.getSecrets(accountId), this.log, { db: this.accounts.db }), lastUsed: Date.now() };
-      this.entries.set(accountId, entry);
+      const secrets = await this.accounts.getSecrets(accountId);
+      // während des Wartens kann ein paralleler Aufruf den Provider schon angelegt haben
+      entry = this.entries.get(accountId);
+      if (!entry) {
+        entry = { provider: createProvider(record, secrets, this.log, { db: this.accounts.db }), lastUsed: Date.now() };
+        this.entries.set(accountId, entry);
+      }
     }
     entry.lastUsed = Date.now();
     return entry.provider;
@@ -92,21 +100,29 @@ export class MailManager {
     const w = this.watchers.get(accountId);
     if (w) {
       this.stopWatcher(accountId);
-      for (const userId of w.users) this.ensureWatchers(userId);
+      for (const userId of w.users) await this.ensureWatchers(userId);
     }
   }
 
   /** Benutzer ist online bzw. hat Push: Watcher für alle erreichbaren Postfächer sicherstellen */
-  ensureWatchers(userId: string) {
-    this.syncUser(userId, true);
+  ensureWatchers(userId: string): Promise<void> {
+    return this.syncUser(userId, true);
   }
 
   /**
    * Watcher-Zuordnung eines Benutzers abgleichen (z.B. nach geänderten Freigaben).
    * interested=false: Benutzer aus allen Watchern austragen.
    */
-  syncUser(userId: string, interested: boolean) {
-    const reachable = interested ? this.accounts.listRecords(userId) : [];
+  syncUser(userId: string, interested: boolean): Promise<void> {
+    // Fehler werden protokolliert, nicht weitergereicht: Watcher sind ein Hintergrunddienst
+    this.syncQueue = this.syncQueue
+      .then(() => this.syncUserNow(userId, interested))
+      .catch((err) => this.log.warn({ err, userId }, 'Watcher-Abgleich fehlgeschlagen'));
+    return this.syncQueue;
+  }
+
+  private async syncUserNow(userId: string, interested: boolean) {
+    const reachable = interested ? await this.accounts.listRecords(userId) : [];
     const ids = new Set(reachable.map((a) => a.id));
     // nicht mehr erreichbare Postfächer: austragen, leere Watcher stoppen
     for (const [id, w] of this.watchers) {
@@ -122,7 +138,7 @@ export class MailManager {
         continue;
       }
       try {
-        const provider = createProvider(account, this.accounts.getSecrets(account.id), this.log, { db: this.accounts.db });
+        const provider = createProvider(account, await this.accounts.getSecrets(account.id), this.log, { db: this.accounts.db });
         const stop = provider.watch((ev) => this.onEvent(account, ev));
         this.watchers.set(account.id, { stop, provider, users: new Set([userId]) });
       } catch (err) {
@@ -144,8 +160,8 @@ export class MailManager {
   }
 
   /** Benutzer offline (und ohne Push): aus allen Watchern austragen */
-  stopWatchers(userId: string) {
-    this.syncUser(userId, false);
+  stopWatchers(userId: string): Promise<void> {
+    return this.syncUser(userId, false);
   }
 
   private sweep() {

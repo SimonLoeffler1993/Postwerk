@@ -21,7 +21,10 @@ ENV POSTWERK_VERSION=${POSTWERK_VERSION}
 RUN npm run build
 
 ########################  Produktions-Abhängigkeiten  ########################
+# Läuft auf der Zielplattform: better-sqlite3 ist ein natives Modul. Normalerweise wird ein
+# vorgebautes Binary geladen; die Build-Werkzeuge sind nur der Fallback (Stage wird verworfen).
 FROM node:${NODE_VERSION}-alpine AS deps
+RUN apk add --no-cache python3 make g++
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages/shared/package.json packages/shared/
@@ -40,10 +43,10 @@ WORKDIR /app
 ENV NODE_ENV=production \
     PORT=8080 \
     DATA_DIR=/data \
-    WEB_DIR=/app/web \
-    NODE_OPTIONS="--disable-warning=ExperimentalWarning"
+    WEB_DIR=/app/web
 
 COPY --from=deps /app/node_modules ./node_modules
+# enthält auch server/migrations (Prisma-Migrationen, werden beim Start angewendet)
 COPY --from=build /app/apps/server/dist ./server
 COPY --from=build /app/apps/web/dist ./web
 COPY docker/entrypoint.sh /entrypoint.sh

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { Db } from '../src/db/index.js';
+import { openDb, type Db } from '../src/db/index.js';
 import { SecretBox } from '../src/lib/crypto.js';
 import { AccountService, hasAccess } from '../src/services/accounts.js';
 import { GroupService } from '../src/services/groups.js';
@@ -30,15 +30,14 @@ describe('Team-Postfächer: Zugriffsrechte', () => {
   let infoId: string;
 
   beforeEach(async () => {
-    db = new Db(':memory:');
-    db.migrate();
+    db = openDb(':memory:');
     const users = new UserService(db);
     accounts = new AccountService(db, new SecretBox('test-secret-0123456789-abcdefghij'));
     groups = new GroupService(db);
     anna = (await users.create({ username: 'anna', password: 'geheim123', displayName: 'Anna' })).id;
     bernd = (await users.create({ username: 'bernd', password: 'geheim123' })).id;
     clara = (await users.create({ username: 'clara', password: 'geheim123' })).id;
-    infoId = accounts.create(anna, imapInput('Info'), { password: 'pw' }).id;
+    infoId = (await accounts.create(anna, imapInput('Info'), { password: 'pw' })).id;
   });
 
   it('Rangfolge der Rechte', () => {
@@ -48,72 +47,72 @@ describe('Team-Postfächer: Zugriffsrechte', () => {
     expect(hasAccess('full', 'owner')).toBe(false);
   });
 
-  it('ohne Freigabe sieht nur der Besitzer das Postfach', () => {
-    expect(accounts.list(anna).map((a) => a.id)).toEqual([infoId]);
-    expect(accounts.list(bernd)).toEqual([]);
-    expect(() => accounts.getRecord(bernd, infoId)).toThrow(/nicht gefunden/);
-    expect(accounts.list(anna)[0]).toMatchObject({ access: 'owner', owner: null, shares: [] });
+  it('ohne Freigabe sieht nur der Besitzer das Postfach', async () => {
+    expect((await accounts.list(anna)).map((a) => a.id)).toEqual([infoId]);
+    expect(await accounts.list(bernd)).toEqual([]);
+    await expect(accounts.getRecord(bernd, infoId)).rejects.toThrow(/nicht gefunden/);
+    expect((await accounts.list(anna))[0]).toMatchObject({ access: 'owner', owner: null, shares: [] });
   });
 
-  it('Freigabe an Gruppe mit Lesezugriff', () => {
-    const team = groups.create('Team', [bernd]);
-    const affected = accounts.setShares(anna, infoId, [{ groupId: team.id, permission: 'read' }]);
+  it('Freigabe an Gruppe mit Lesezugriff', async () => {
+    const team = await groups.create('Team', [bernd]);
+    const affected = await accounts.setShares(anna, infoId, [{ groupId: team.id, permission: 'read' }]);
     expect(affected.sort()).toEqual([anna, bernd].sort());
 
-    const [dto] = accounts.list(bernd);
+    const [dto] = await accounts.list(bernd);
     expect(dto).toMatchObject({ id: infoId, access: 'read', owner: { id: anna, displayName: 'Anna' } });
     expect(dto.shares).toBeUndefined(); // Freigaben sieht nur der Besitzer
-    expect(accounts.list(anna)[0].shares).toEqual([{ groupId: team.id, groupName: 'Team', permission: 'read' }]);
+    expect((await accounts.list(anna))[0].shares).toEqual([{ groupId: team.id, groupName: 'Team', permission: 'read' }]);
 
-    expect(accounts.getRecord(bernd, infoId, 'read').id).toBe(infoId);
-    expect(() => accounts.getRecord(bernd, infoId, 'full')).toThrow(/Lesezugriff/);
-    expect(() => accounts.getRecord(bernd, infoId, 'owner')).toThrow(/Besitzer/);
-    expect(accounts.list(clara)).toEqual([]);
-    expect(accounts.usersWithAccess(infoId).sort()).toEqual([anna, bernd].sort());
+    expect((await accounts.getRecord(bernd, infoId, 'read')).id).toBe(infoId);
+    await expect(accounts.getRecord(bernd, infoId, 'full')).rejects.toThrow(/Lesezugriff/);
+    await expect(accounts.getRecord(bernd, infoId, 'owner')).rejects.toThrow(/Besitzer/);
+    expect(await accounts.list(clara)).toEqual([]);
+    expect((await accounts.usersWithAccess(infoId)).sort()).toEqual([anna, bernd].sort());
   });
 
-  it('bestes Recht gewinnt bei mehreren Gruppen', () => {
-    const lesen = groups.create('Lesen', [bernd]);
-    const voll = groups.create('Voll', [bernd]);
-    accounts.setShares(anna, infoId, [
+  it('bestes Recht gewinnt bei mehreren Gruppen', async () => {
+    const lesen = await groups.create('Lesen', [bernd]);
+    const voll = await groups.create('Voll', [bernd]);
+    await accounts.setShares(anna, infoId, [
       { groupId: lesen.id, permission: 'read' },
       { groupId: voll.id, permission: 'full' },
     ]);
-    expect(accounts.access(bernd, infoId)).toBe('full');
-    expect(accounts.list(bernd)).toHaveLength(1);
+    expect(await accounts.access(bernd, infoId)).toBe('full');
+    expect(await accounts.list(bernd)).toHaveLength(1);
   });
 
-  it('nur der Besitzer darf verwalten und freigeben', () => {
-    const team = groups.create('Team', [bernd]);
-    accounts.setShares(anna, infoId, [{ groupId: team.id, permission: 'full' }]);
-    expect(() => accounts.setShares(bernd, infoId, [])).toThrow(/Besitzer/);
-    expect(() => accounts.delete(bernd, infoId)).toThrow(/Besitzer/);
-    expect(() => accounts.update(bernd, infoId, imapInput('X'), { password: 'x' })).toThrow(/Besitzer/);
-    const identity = accounts.list(bernd)[0].identities[0];
+  it('nur der Besitzer darf verwalten und freigeben', async () => {
+    const team = await groups.create('Team', [bernd]);
+    await accounts.setShares(anna, infoId, [{ groupId: team.id, permission: 'full' }]);
+    await expect(accounts.setShares(bernd, infoId, [])).rejects.toThrow(/Besitzer/);
+    await expect(accounts.delete(bernd, infoId)).rejects.toThrow(/Besitzer/);
+    await expect(accounts.update(bernd, infoId, imapInput('X'), { password: 'x' })).rejects.toThrow(/Besitzer/);
+    const identity = (await accounts.list(bernd))[0].identities[0];
     // Absenden mit der Identität des Team-Postfachs ist mit Vollzugriff erlaubt
-    expect(accounts.getIdentity(bernd, identity.id, 'full').id).toBe(identity.id);
+    expect((await accounts.getIdentity(bernd, identity.id, 'full')).id).toBe(identity.id);
   });
 
-  it('Mitglied entfernen oder Gruppe löschen entzieht den Zugriff', () => {
-    const team = groups.create('Team', [bernd, clara]);
-    accounts.setShares(anna, infoId, [{ groupId: team.id, permission: 'read' }]);
-    expect(groups.setMembers(team.id, [clara]).sort()).toEqual([bernd, clara].sort());
-    expect(accounts.access(bernd, infoId)).toBeNull();
-    expect(accounts.access(clara, infoId)).toBe('read');
-    expect(groups.delete(team.id)).toEqual([clara]);
-    expect(accounts.access(clara, infoId)).toBeNull();
+  it('Mitglied entfernen oder Gruppe löschen entzieht den Zugriff', async () => {
+    const team = await groups.create('Team', [bernd, clara]);
+    await accounts.setShares(anna, infoId, [{ groupId: team.id, permission: 'read' }]);
+    expect((await groups.setMembers(team.id, [clara])).sort()).toEqual([bernd, clara].sort());
+    expect(await accounts.access(bernd, infoId)).toBeNull();
+    expect(await accounts.access(clara, infoId)).toBe('read');
+    expect(await groups.delete(team.id)).toEqual([clara]);
+    expect(await accounts.access(clara, infoId)).toBeNull();
   });
 
-  it('Gruppennamen sind eindeutig', () => {
-    groups.create('Team');
-    expect(() => groups.create('team')).toThrow(/gibt es bereits/);
+  it('Gruppennamen sind eindeutig', async () => {
+    await groups.create('Team');
+    await expect(groups.create('team')).rejects.toThrow(/gibt es bereits/);
   });
 
-  it('eigene Postfächer zuerst, dann freigegebene nach Name', () => {
-    const own = accounts.create(bernd, imapInput('Zeta'), { password: 'pw' }).id;
-    const team = groups.create('Team', [bernd]);
-    accounts.setShares(anna, infoId, [{ groupId: team.id, permission: 'read' }]);
-    expect(accounts.list(bernd).map((a) => a.id)).toEqual([own, infoId]);
+  it('eigene Postfächer zuerst, dann freigegebene nach Name', async () => {
+    const own = (await accounts.create(bernd, imapInput('Zeta'), { password: 'pw' })).id;
+    const team = await groups.create('Team', [bernd]);
+    await accounts.setShares(anna, infoId, [{ groupId: team.id, permission: 'read' }]);
+    expect((await accounts.list(bernd)).map((a) => a.id)).toEqual([own, infoId]);
   });
 
   it('Fähigkeiten je Protokoll', () => {

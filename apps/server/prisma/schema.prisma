@@ -1,0 +1,223 @@
+// Datenbankschema von Postwerk (SQLite).
+//
+// Neue Migration:  npm run db:migrate -w @postwerk/server -- --name <name>
+// Beim Serverstart werden ausstehende Migrationen automatisch angewendet (src/db/migrate.ts).
+//
+// Achtung: Prisma kennt weder CHECK-Constraints noch COLLATE NOCASE. Beides steht nur im SQL
+// der Migrationen (users.username, groups.name, accounts.protocol, account_shares.permission).
+// Erzeugt Prisma eine Migration, die eine dieser Tabellen neu aufbaut, muss das SQL von Hand
+// ergänzt werden – sonst gehen die Constraints verloren.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "esm"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+model User {
+  id           String   @id
+  /// COLLATE NOCASE (nur im SQL)
+  username     String   @unique
+  displayName  String   @default("") @map("display_name")
+  passwordHash String   @map("password_hash")
+  isAdmin      Boolean  @default(false) @map("is_admin")
+  /// JSON (UserPrefs)
+  prefs        String   @default("{}")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  sessions          Session[]
+  accounts          Account[]
+  pushSubscriptions PushSubscription[]
+  uploads           Upload[]
+  groupMemberships  GroupMember[]
+
+  @@map("users")
+}
+
+model Session {
+  id        String   @id
+  userId    String   @map("user_id")
+  csrf      String
+  agent     String?
+  createdAt DateTime @default(now()) @map("created_at")
+  /// Unix-Zeit in Millisekunden
+  expiresAt BigInt   @map("expires_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([userId], map: "idx_sessions_user")
+  @@map("sessions")
+}
+
+model Account {
+  id        String   @id
+  userId    String   @map("user_id")
+  name      String
+  email     String
+  /// 'imap' | 'jmap' | 'eas' (CHECK nur im SQL)
+  protocol  String
+  /// JSON (ImapConfig | JmapConfig | EasConfig)
+  config    String
+  /// SecretBox-verschlüsselte AccountSecrets
+  secret    String
+  color     String   @default("#0F6E78")
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user       User           @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  identities Identity[]
+  shares     AccountShare[]
+  easState   EasState?
+  easFolders EasFolder[]
+  easItems   EasItem[]
+
+  @@index([userId], map: "idx_accounts_user")
+  @@map("accounts")
+}
+
+model Identity {
+  id            String  @id
+  accountId     String  @map("account_id")
+  name          String  @default("")
+  email         String
+  signatureHtml String  @default("") @map("signature_html")
+  isDefault     Boolean @default(false) @map("is_default")
+
+  account Account @relation(fields: [accountId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([accountId], map: "idx_identities_account")
+  @@map("identities")
+}
+
+model PushSubscription {
+  id        String   @id
+  userId    String   @map("user_id")
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([userId], map: "idx_push_user")
+  @@map("push_subscriptions")
+}
+
+/// Globale Einstellungen als Key/Value (JSON)
+model Setting {
+  key   String @id
+  value String
+
+  @@map("settings")
+}
+
+/// Temporäre Anhänge beim Verfassen (Datei unter DATA_DIR/uploads/<id>)
+model Upload {
+  id          String @id
+  userId      String @map("user_id")
+  filename    String
+  contentType String @map("content_type")
+  /// Bytes
+  size        BigInt
+  /// Unix-Zeit in Millisekunden
+  createdAt   BigInt @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@map("uploads")
+}
+
+model Group {
+  id        String   @id
+  /// COLLATE NOCASE (nur im SQL)
+  name      String   @unique
+  createdAt DateTime @default(now()) @map("created_at")
+
+  members GroupMember[]
+  shares  AccountShare[]
+
+  @@map("groups")
+}
+
+model GroupMember {
+  groupId String @map("group_id")
+  userId  String @map("user_id")
+
+  group Group @relation(fields: [groupId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([groupId, userId])
+  @@index([userId], map: "idx_group_members_user")
+  @@map("group_members")
+}
+
+/// Freigabe eines Postfachs an eine Gruppe (Team-Postfach)
+model AccountShare {
+  accountId  String @map("account_id")
+  groupId    String @map("group_id")
+  /// 'read' | 'full' (CHECK nur im SQL)
+  permission String
+
+  account Account @relation(fields: [accountId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  group   Group   @relation(fields: [groupId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([accountId, groupId])
+  @@index([groupId], map: "idx_account_shares_group")
+  @@map("account_shares")
+}
+
+/// ActiveSync: Synchronisationszustand (jederzeit neu aufbaubar)
+model EasState {
+  accountId       String  @id @map("account_id")
+  policyKey       String? @map("policy_key")
+  folderSyncKey   String  @default("0") @map("folder_sync_key")
+  protocolVersion String? @map("protocol_version")
+
+  account Account @relation(fields: [accountId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@map("eas_state")
+}
+
+model EasFolder {
+  accountId String  @map("account_id")
+  serverId  String  @map("server_id")
+  parentId  String? @map("parent_id")
+  name      String
+  type      Int
+  syncKey   String  @default("0") @map("sync_key")
+  complete  Boolean @default(false)
+
+  account Account @relation(fields: [accountId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([accountId, serverId])
+  @@map("eas_folders")
+}
+
+/// ActiveSync: Nachrichtencache (jederzeit neu aufbaubar)
+model EasItem {
+  accountId      String  @map("account_id")
+  folderId       String  @map("folder_id")
+  serverId       String  @map("server_id")
+  date           String
+  subject        String  @default("")
+  /// JSON (AddressDTO[])
+  fromJson       String  @default("[]") @map("from_json")
+  /// JSON (AddressDTO[])
+  toJson         String  @default("[]") @map("to_json")
+  preview        String  @default("")
+  seen           Boolean @default(false)
+  flagged        Boolean @default(false)
+  answered       Boolean @default(false)
+  hasAttachments Boolean @default(false) @map("has_attachments")
+  size           Int     @default(0)
+
+  account Account @relation(fields: [accountId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([accountId, serverId])
+  @@index([accountId, folderId, date(sort: Desc)], map: "idx_eas_items_folder")
+  @@map("eas_items")
+}

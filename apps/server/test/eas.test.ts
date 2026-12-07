@@ -130,7 +130,7 @@ describe('ActiveSync-Provider gegen Mock-Server', () => {
 
   it('handelt Version aus und provisioniert nach HTTP 449', async () => {
     await p.verify();
-    expect(store.state()).toMatchObject({ protocolVersion: '16.1', policyKey: mock.policyKey });
+    expect(await store.state()).toMatchObject({ protocolVersion: '16.1', policyKey: mock.policyKey });
     expect(mock.provisionCount).toBe(2);
   });
 
@@ -309,7 +309,7 @@ describe('ActiveSync 14.1', () => {
       const store = memoryStore();
       const p = new EasProvider(account(mock.url), { password: 'geheim' }, store, log);
       await p.verify();
-      expect(store.state().protocolVersion).toBe('14.1');
+      expect((await store.state()).protocolVersion).toBe('14.1');
       await expect(p.saveDraft(outgoing())).rejects.toMatchObject({ statusCode: 400 });
       await p.send(outgoing());
       expect(mock.sent).toHaveLength(1);
@@ -339,35 +339,34 @@ async function waitFor(cond: () => boolean, ms = 8000) {
 
 describe('ActiveSync mit Postwerk-Datenbank', () => {
   it('speichert Zustand dauerhaft und leitet die Fähigkeiten ab', async () => {
-    const { Db } = await import('../src/db/index.js');
+    const { openDb } = await import('../src/db/index.js');
     const { SecretBox } = await import('../src/lib/crypto.js');
     const { AccountService } = await import('../src/services/accounts.js');
     const { UserService } = await import('../src/services/users.js');
     const { createProvider } = await import('../src/mail/manager.js');
-    const db = new Db(':memory:');
-    db.migrate();
+    const db = openDb(':memory:');
     const accounts = new AccountService(db, new SecretBox('test-secret-0123456789-abcdefghij'));
     const uid = (await new UserService(db).create({ username: 'anna', password: 'geheim123' })).id;
     const mock = await new MockEasServer().start();
     try {
       mock.deliver('1', { subject: 'Hallo DB' });
-      const created = accounts.create(
+      const created = await accounts.create(
         uid,
         { protocol: 'eas', name: 'Exchange', email: 'anna@example.org', config: { serverUrl: mock.url, username: 'anna', authType: 'basic', deviceId: 'PWdb01' }, password: 'geheim' },
         { password: 'geheim' },
       );
-      expect(accounts.list(uid)[0].capabilities).toEqual({ drafts: false, folders: true });
+      expect((await accounts.list(uid))[0].capabilities).toEqual({ drafts: false, folders: true });
 
       // Verbindungstest hinterlässt nichts in der Datenbank
-      const record = accounts.getRecord(uid, created.id);
+      const record = await accounts.getRecord(uid, created.id);
       await createProvider(record, { password: 'geheim' }, log, { ephemeral: true, db }).verify();
-      expect(db.get('SELECT * FROM eas_state WHERE account_id = ?', created.id)).toBeUndefined();
+      expect(await db.easState.findUnique({ where: { accountId: created.id } })).toBeNull();
 
       const p = createProvider(record, { password: 'geheim' }, log, { db });
       const list = await p.listMessages('1', { offset: 0, limit: 10 });
       expect(list.items.map((i) => i.subject)).toEqual(['Hallo DB']);
-      expect(accounts.list(uid)[0].capabilities.drafts).toBe(true);
-      expect(db.get<{ n: number }>('SELECT COUNT(*) AS n FROM eas_items WHERE account_id = ?', created.id)?.n).toBe(1);
+      expect((await accounts.list(uid))[0].capabilities.drafts).toBe(true);
+      expect(await db.easItem.count({ where: { accountId: created.id } })).toBe(1);
 
       // neue Instanz nutzt den Cache und den PolicyKey weiter
       const before = mock.provisionCount;
@@ -376,8 +375,8 @@ describe('ActiveSync mit Postwerk-Datenbank', () => {
       expect(mock.provisionCount).toBe(before);
 
       // Postfach löschen räumt den Cache mit auf (ON DELETE CASCADE)
-      accounts.delete(uid, created.id);
-      expect(db.get<{ n: number }>('SELECT COUNT(*) AS n FROM eas_items')?.n).toBe(0);
+      await accounts.delete(uid, created.id);
+      expect(await db.easItem.count()).toBe(0);
     } finally {
       await mock.stop();
     }

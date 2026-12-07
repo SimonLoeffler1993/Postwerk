@@ -1,12 +1,6 @@
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import type { AddressDTO } from '@postwerk/shared';
-
-/** Minimale SQL-Schnittstelle (passt auf `Db` und auf eine reine In-Memory-DB) */
-export interface SqlLike {
-  get<T>(sql: string, ...params: SQLInputValue[]): T | undefined;
-  all<T>(sql: string, ...params: SQLInputValue[]): T[];
-  run(sql: string, ...params: SQLInputValue[]): unknown;
-}
+import type { Db } from '../../db/index.js';
+import type { EasItem as EasItemRow } from '../../generated/prisma/client';
 
 export interface EasState {
   policyKey: string | null;
@@ -39,6 +33,9 @@ export interface EasItem {
   size: number;
 }
 
+export type EasItemInput = Omit<EasItem, 'draft'>;
+export type EasFlags = { seen?: boolean; flagged?: boolean; answered?: boolean };
+
 export interface ItemQuery {
   offset: number;
   limit: number;
@@ -47,235 +44,326 @@ export interface ItemQuery {
   flaggedOnly?: boolean;
 }
 
-interface ItemRow {
-  folder_id: string;
-  server_id: string;
-  date: string;
-  subject: string;
-  from_json: string;
-  to_json: string;
-  preview: string;
-  seen: number;
-  flagged: number;
-  answered: number;
-  has_attachments: number;
-  size: number;
+const DEFAULT_STATE: EasState = { policyKey: null, folderSyncKey: '0', protocolVersion: null };
+const DRAFTS_TYPE = 3;
+
+/** Synchronisationszustand und Nachrichten-Cache eines EAS-Postfachs */
+export interface EasStore {
+  readonly accountId: string;
+
+  state(): Promise<EasState>;
+  setState(patch: Partial<EasState>): Promise<void>;
+  /** Ordnerhierarchie verwerfen (z.B. ungültiger FolderSync-SyncKey) */
+  resetHierarchy(): Promise<void>;
+
+  folders(): Promise<EasFolder[]>;
+  folder(serverId: string): Promise<EasFolder | undefined>;
+  folderByType(type: number): Promise<EasFolder | undefined>;
+  upsertFolder(f: Pick<EasFolder, 'serverId' | 'parentId' | 'name' | 'type'>): Promise<void>;
+  deleteFolder(serverId: string): Promise<void>;
+  setFolderSync(serverId: string, syncKey: string, complete?: boolean): Promise<void>;
+  /** Ordner-Cache leeren und neu synchronisieren lassen */
+  resetFolder(serverId: string): Promise<void>;
+  counts(): Promise<Map<string, { total: number; unread: number }>>;
+
+  item(serverId: string): Promise<EasItem | undefined>;
+  upsertItem(i: EasItemInput): Promise<void>;
+  updateFlags(serverId: string, f: EasFlags): Promise<void>;
+  deleteItem(serverId: string): Promise<void>;
+  /** Nachricht nach dem Verschieben unter neuer ID im Zielordner ablegen */
+  moveItem(serverId: string, folderId: string, newServerId: string): Promise<void>;
+  listItems(folderId: string, q: ItemQuery): Promise<{ items: EasItem[]; total: number }>;
 }
 
-const toItem = (r: ItemRow, draftFolder: string | null): EasItem => ({
-  folderId: r.folder_id,
-  serverId: r.server_id,
+/* ------------------------------------------------------------------ */
+/*                     Dauerhaft: Postwerk-Datenbank                    */
+/* ------------------------------------------------------------------ */
+
+const toItem = (r: EasItemRow, draftFolder: string | null): EasItem => ({
+  folderId: r.folderId,
+  serverId: r.serverId,
   date: r.date,
   subject: r.subject,
-  from: JSON.parse(r.from_json),
-  to: JSON.parse(r.to_json),
+  from: JSON.parse(r.fromJson),
+  to: JSON.parse(r.toJson),
   preview: r.preview,
-  seen: !!r.seen,
-  flagged: !!r.flagged,
-  answered: !!r.answered,
-  draft: r.folder_id === draftFolder,
-  hasAttachments: !!r.has_attachments,
+  seen: r.seen,
+  flagged: r.flagged,
+  answered: r.answered,
+  draft: r.folderId === draftFolder,
+  hasAttachments: r.hasAttachments,
   size: r.size,
 });
 
-/** Synchronisationszustand und Nachrichten-Cache eines EAS-Postfachs */
-export class EasStore {
+const itemData = (i: EasItemInput) => ({
+  folderId: i.folderId,
+  date: i.date,
+  subject: i.subject,
+  fromJson: JSON.stringify(i.from),
+  toJson: JSON.stringify(i.to),
+  preview: i.preview,
+  seen: i.seen,
+  flagged: i.flagged,
+  answered: i.answered,
+  hasAttachments: i.hasAttachments,
+  size: i.size,
+});
+
+export class PrismaEasStore implements EasStore {
   constructor(
-    private db: SqlLike,
+    private db: Db,
     readonly accountId: string,
   ) {}
 
+  private key(serverId: string) {
+    return { accountId_serverId: { accountId: this.accountId, serverId } };
+  }
+
   /* ---------- Zustand ---------- */
 
-  state(): EasState {
-    const r = this.db.get<{ policy_key: string | null; folder_sync_key: string; protocol_version: string | null }>(
-      'SELECT policy_key, folder_sync_key, protocol_version FROM eas_state WHERE account_id = ?',
-      this.accountId,
-    );
-    return { policyKey: r?.policy_key ?? null, folderSyncKey: r?.folder_sync_key ?? '0', protocolVersion: r?.protocol_version ?? null };
+  async state(): Promise<EasState> {
+    const r = await this.db.easState.findUnique({ where: { accountId: this.accountId } });
+    return r ? { policyKey: r.policyKey, folderSyncKey: r.folderSyncKey, protocolVersion: r.protocolVersion } : { ...DEFAULT_STATE };
   }
 
-  setState(patch: Partial<EasState>) {
-    const s = { ...this.state(), ...patch };
-    this.db.run(
-      `INSERT INTO eas_state (account_id, policy_key, folder_sync_key, protocol_version) VALUES (?, ?, ?, ?)
-       ON CONFLICT(account_id) DO UPDATE SET policy_key = excluded.policy_key,
-         folder_sync_key = excluded.folder_sync_key, protocol_version = excluded.protocol_version`,
-      this.accountId,
-      s.policyKey,
-      s.folderSyncKey,
-      s.protocolVersion,
-    );
+  async setState(patch: Partial<EasState>) {
+    const s = { ...(await this.state()), ...patch };
+    await this.db.easState.upsert({
+      where: { accountId: this.accountId },
+      create: { accountId: this.accountId, ...s },
+      update: s,
+    });
   }
 
-  /** Ordnerhierarchie verwerfen (z.B. ungültiger FolderSync-SyncKey) */
-  resetHierarchy() {
-    this.db.run('DELETE FROM eas_items WHERE account_id = ?', this.accountId);
-    this.db.run('DELETE FROM eas_folders WHERE account_id = ?', this.accountId);
-    this.setState({ folderSyncKey: '0' });
+  async resetHierarchy() {
+    await this.db.easItem.deleteMany({ where: { accountId: this.accountId } });
+    await this.db.easFolder.deleteMany({ where: { accountId: this.accountId } });
+    await this.setState({ folderSyncKey: '0' });
   }
 
   /* ---------- Ordner ---------- */
 
-  folders(): EasFolder[] {
-    return this.db
-      .all<{ server_id: string; parent_id: string | null; name: string; type: number; sync_key: string; complete: number }>(
-        'SELECT server_id, parent_id, name, type, sync_key, complete FROM eas_folders WHERE account_id = ?',
-        this.accountId,
-      )
-      .map((r) => ({ serverId: r.server_id, parentId: r.parent_id, name: r.name, type: r.type, syncKey: r.sync_key, complete: !!r.complete }));
+  async folders(): Promise<EasFolder[]> {
+    const rows = await this.db.easFolder.findMany({ where: { accountId: this.accountId } });
+    return rows.map((r) => ({ serverId: r.serverId, parentId: r.parentId, name: r.name, type: r.type, syncKey: r.syncKey, complete: r.complete }));
   }
 
-  folder(serverId: string): EasFolder | undefined {
-    return this.folders().find((f) => f.serverId === serverId);
+  async folder(serverId: string) {
+    return (await this.folders()).find((f) => f.serverId === serverId);
   }
 
-  folderByType(type: number): EasFolder | undefined {
-    return this.folders().find((f) => f.type === type);
+  async folderByType(type: number) {
+    return (await this.folders()).find((f) => f.type === type);
   }
 
-  upsertFolder(f: Pick<EasFolder, 'serverId' | 'parentId' | 'name' | 'type'>) {
-    this.db.run(
-      `INSERT INTO eas_folders (account_id, server_id, parent_id, name, type) VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(account_id, server_id) DO UPDATE SET parent_id = excluded.parent_id, name = excluded.name, type = excluded.type`,
-      this.accountId,
-      f.serverId,
-      f.parentId,
-      f.name,
-      f.type,
-    );
+  async upsertFolder(f: Pick<EasFolder, 'serverId' | 'parentId' | 'name' | 'type'>) {
+    const data = { parentId: f.parentId, name: f.name, type: f.type };
+    await this.db.easFolder.upsert({
+      where: this.key(f.serverId),
+      create: { accountId: this.accountId, serverId: f.serverId, ...data },
+      update: data,
+    });
   }
 
-  deleteFolder(serverId: string) {
-    this.db.run('DELETE FROM eas_items WHERE account_id = ? AND folder_id = ?', this.accountId, serverId);
-    this.db.run('DELETE FROM eas_folders WHERE account_id = ? AND server_id = ?', this.accountId, serverId);
+  async deleteFolder(serverId: string) {
+    await this.db.easItem.deleteMany({ where: { accountId: this.accountId, folderId: serverId } });
+    await this.db.easFolder.deleteMany({ where: { accountId: this.accountId, serverId } });
   }
 
-  setFolderSync(serverId: string, syncKey: string, complete?: boolean) {
-    if (complete === undefined) {
-      this.db.run('UPDATE eas_folders SET sync_key = ? WHERE account_id = ? AND server_id = ?', syncKey, this.accountId, serverId);
-    } else {
-      this.db.run(
-        'UPDATE eas_folders SET sync_key = ?, complete = ? WHERE account_id = ? AND server_id = ?',
-        syncKey,
-        complete ? 1 : 0,
-        this.accountId,
-        serverId,
-      );
-    }
+  async setFolderSync(serverId: string, syncKey: string, complete?: boolean) {
+    await this.db.easFolder.updateMany({ where: { accountId: this.accountId, serverId }, data: { syncKey, complete } });
   }
 
-  /** Ordner-Cache leeren und neu synchronisieren lassen */
-  resetFolder(serverId: string) {
-    this.db.run('DELETE FROM eas_items WHERE account_id = ? AND folder_id = ?', this.accountId, serverId);
-    this.setFolderSync(serverId, '0', false);
+  async resetFolder(serverId: string) {
+    await this.db.easItem.deleteMany({ where: { accountId: this.accountId, folderId: serverId } });
+    await this.setFolderSync(serverId, '0', false);
   }
 
-  counts(): Map<string, { total: number; unread: number }> {
-    const rows = this.db.all<{ folder_id: string; total: number; unread: number }>(
-      `SELECT folder_id, COUNT(*) AS total, SUM(CASE WHEN seen = 0 THEN 1 ELSE 0 END) AS unread
-       FROM eas_items WHERE account_id = ? GROUP BY folder_id`,
-      this.accountId,
-    );
-    return new Map(rows.map((r) => [r.folder_id, { total: r.total, unread: r.unread ?? 0 }]));
+  async counts() {
+    const [total, unread] = await Promise.all([
+      this.db.easItem.groupBy({ by: ['folderId'], where: { accountId: this.accountId }, _count: { _all: true } }),
+      this.db.easItem.groupBy({ by: ['folderId'], where: { accountId: this.accountId, seen: false }, _count: { _all: true } }),
+    ]);
+    const unreadBy = new Map(unread.map((r) => [r.folderId, r._count._all]));
+    return new Map(total.map((r) => [r.folderId, { total: r._count._all, unread: unreadBy.get(r.folderId) ?? 0 }]));
   }
 
   /* ---------- Nachrichten ---------- */
 
-  private draftFolder() {
-    return this.folderByType(3)?.serverId ?? null;
+  private async draftFolder() {
+    return (await this.folderByType(DRAFTS_TYPE))?.serverId ?? null;
   }
 
-  item(serverId: string): EasItem | undefined {
-    const r = this.db.get<ItemRow>('SELECT * FROM eas_items WHERE account_id = ? AND server_id = ?', this.accountId, serverId);
-    return r ? toItem(r, this.draftFolder()) : undefined;
+  async item(serverId: string) {
+    const r = await this.db.easItem.findUnique({ where: this.key(serverId) });
+    return r ? toItem(r, await this.draftFolder()) : undefined;
   }
 
-  upsertItem(i: Omit<EasItem, 'draft'>) {
-    this.db.run(
-      `INSERT INTO eas_items (account_id, folder_id, server_id, date, subject, from_json, to_json, preview, seen, flagged, answered, has_attachments, size)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(account_id, server_id) DO UPDATE SET folder_id = excluded.folder_id, date = excluded.date,
-         subject = excluded.subject, from_json = excluded.from_json, to_json = excluded.to_json, preview = excluded.preview,
-         seen = excluded.seen, flagged = excluded.flagged, answered = excluded.answered,
-         has_attachments = excluded.has_attachments, size = excluded.size`,
-      this.accountId,
-      i.folderId,
-      i.serverId,
-      i.date,
-      i.subject,
-      JSON.stringify(i.from),
-      JSON.stringify(i.to),
-      i.preview,
-      i.seen ? 1 : 0,
-      i.flagged ? 1 : 0,
-      i.answered ? 1 : 0,
-      i.hasAttachments ? 1 : 0,
-      i.size,
-    );
+  async upsertItem(i: EasItemInput) {
+    const data = itemData(i);
+    await this.db.easItem.upsert({
+      where: this.key(i.serverId),
+      create: { accountId: this.accountId, serverId: i.serverId, ...data },
+      update: data,
+    });
   }
 
-  updateFlags(serverId: string, f: { seen?: boolean; flagged?: boolean; answered?: boolean }) {
-    const sets: string[] = [];
-    const params: SQLInputValue[] = [];
-    for (const k of ['seen', 'flagged', 'answered'] as const) {
-      if (f[k] === undefined) continue;
-      sets.push(`${k} = ?`);
-      params.push(f[k] ? 1 : 0);
-    }
-    if (!sets.length) return;
-    this.db.run(`UPDATE eas_items SET ${sets.join(', ')} WHERE account_id = ? AND server_id = ?`, ...params, this.accountId, serverId);
+  async updateFlags(serverId: string, f: EasFlags) {
+    if (f.seen === undefined && f.flagged === undefined && f.answered === undefined) return;
+    await this.db.easItem.updateMany({
+      where: { accountId: this.accountId, serverId },
+      data: { seen: f.seen, flagged: f.flagged, answered: f.answered },
+    });
   }
 
-  deleteItem(serverId: string) {
-    this.db.run('DELETE FROM eas_items WHERE account_id = ? AND server_id = ?', this.accountId, serverId);
+  async deleteItem(serverId: string) {
+    await this.db.easItem.deleteMany({ where: { accountId: this.accountId, serverId } });
   }
 
-  /** Nachricht nach dem Verschieben unter neuer ID im Zielordner ablegen */
-  moveItem(serverId: string, folderId: string, newServerId: string) {
-    const it = this.item(serverId);
-    this.deleteItem(serverId);
-    if (it) this.upsertItem({ ...it, folderId, serverId: newServerId });
+  async moveItem(serverId: string, folderId: string, newServerId: string) {
+    const it = await this.item(serverId);
+    await this.deleteItem(serverId);
+    if (it) await this.upsertItem({ ...it, folderId, serverId: newServerId });
   }
 
-  listItems(folderId: string, q: ItemQuery): { items: EasItem[]; total: number } {
-    const where = ['account_id = ?', 'folder_id = ?'];
-    const params: SQLInputValue[] = [this.accountId, folderId];
-    if (q.unreadOnly) where.push('seen = 0');
-    if (q.flaggedOnly) where.push('flagged = 1');
-    if (q.search?.trim()) {
-      const like = `%${q.search.trim().replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-      where.push(`(subject LIKE ? ESCAPE '\\' OR from_json LIKE ? ESCAPE '\\' OR to_json LIKE ? ESCAPE '\\' OR preview LIKE ? ESCAPE '\\')`);
-      params.push(like, like, like, like);
-    }
-    const w = where.join(' AND ');
-    const total = this.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM eas_items WHERE ${w}`, ...params)?.n ?? 0;
-    const draft = this.draftFolder();
-    const items = this.db
-      .all<ItemRow>(`SELECT * FROM eas_items WHERE ${w} ORDER BY date DESC, server_id DESC LIMIT ? OFFSET ?`, ...params, q.limit, q.offset)
-      .map((r) => toItem(r, draft));
-    return { items, total };
+  async listItems(folderId: string, q: ItemQuery) {
+    const s = q.search?.trim();
+    const where = {
+      accountId: this.accountId,
+      folderId,
+      ...(q.unreadOnly ? { seen: false } : {}),
+      ...(q.flaggedOnly ? { flagged: true } : {}),
+      ...(s
+        ? {
+            OR: [
+              { subject: { contains: s } },
+              { fromJson: { contains: s } },
+              { toJson: { contains: s } },
+              { preview: { contains: s } },
+            ],
+          }
+        : {}),
+    };
+    const [total, rows, draft] = await Promise.all([
+      this.db.easItem.count({ where }),
+      this.db.easItem.findMany({
+        where,
+        orderBy: [{ date: 'desc' }, { serverId: 'desc' }],
+        skip: q.offset,
+        take: q.limit,
+      }),
+      this.draftFolder(),
+    ]);
+    return { items: rows.map((r) => toItem(r, draft)), total };
   }
 }
 
-const SCHEMA = `
-  CREATE TABLE eas_state (account_id TEXT PRIMARY KEY, policy_key TEXT, folder_sync_key TEXT NOT NULL DEFAULT '0', protocol_version TEXT);
-  CREATE TABLE eas_folders (account_id TEXT NOT NULL, server_id TEXT NOT NULL, parent_id TEXT, name TEXT NOT NULL, type INTEGER NOT NULL,
-    sync_key TEXT NOT NULL DEFAULT '0', complete INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account_id, server_id));
-  CREATE TABLE eas_items (account_id TEXT NOT NULL, folder_id TEXT NOT NULL, server_id TEXT NOT NULL, date TEXT NOT NULL,
-    subject TEXT NOT NULL DEFAULT '', from_json TEXT NOT NULL DEFAULT '[]', to_json TEXT NOT NULL DEFAULT '[]', preview TEXT NOT NULL DEFAULT '',
-    seen INTEGER NOT NULL DEFAULT 0, flagged INTEGER NOT NULL DEFAULT 0, answered INTEGER NOT NULL DEFAULT 0,
-    has_attachments INTEGER NOT NULL DEFAULT 0, size INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account_id, server_id));
-`;
+/* ------------------------------------------------------------------ */
+/*            Flüchtig: Verbindungstest und Tests (nur im RAM)           */
+/* ------------------------------------------------------------------ */
+
+class MemoryEasStore implements EasStore {
+  private st: EasState = { ...DEFAULT_STATE };
+  private fld = new Map<string, EasFolder>();
+  private items = new Map<string, EasItemInput>();
+
+  constructor(readonly accountId: string) {}
+
+  async state() {
+    return { ...this.st };
+  }
+  async setState(patch: Partial<EasState>) {
+    this.st = { ...this.st, ...patch };
+  }
+  async resetHierarchy() {
+    this.items.clear();
+    this.fld.clear();
+    this.st.folderSyncKey = '0';
+  }
+
+  async folders() {
+    return [...this.fld.values()].map((f) => ({ ...f }));
+  }
+  async folder(serverId: string) {
+    const f = this.fld.get(serverId);
+    return f && { ...f };
+  }
+  async folderByType(type: number) {
+    return (await this.folders()).find((f) => f.type === type);
+  }
+  async upsertFolder(f: Pick<EasFolder, 'serverId' | 'parentId' | 'name' | 'type'>) {
+    const cur = this.fld.get(f.serverId);
+    this.fld.set(f.serverId, { syncKey: '0', complete: false, ...cur, ...f });
+  }
+  async deleteFolder(serverId: string) {
+    for (const [k, i] of this.items) if (i.folderId === serverId) this.items.delete(k);
+    this.fld.delete(serverId);
+  }
+  async setFolderSync(serverId: string, syncKey: string, complete?: boolean) {
+    const f = this.fld.get(serverId);
+    if (!f) return;
+    f.syncKey = syncKey;
+    if (complete !== undefined) f.complete = complete;
+  }
+  async resetFolder(serverId: string) {
+    for (const [k, i] of this.items) if (i.folderId === serverId) this.items.delete(k);
+    await this.setFolderSync(serverId, '0', false);
+  }
+  async counts() {
+    const out = new Map<string, { total: number; unread: number }>();
+    for (const i of this.items.values()) {
+      const c = out.get(i.folderId) ?? { total: 0, unread: 0 };
+      c.total++;
+      if (!i.seen) c.unread++;
+      out.set(i.folderId, c);
+    }
+    return out;
+  }
+
+  private draftFolder() {
+    return [...this.fld.values()].find((f) => f.type === DRAFTS_TYPE)?.serverId ?? null;
+  }
+  private out(i: EasItemInput): EasItem {
+    return { ...i, from: [...i.from], to: [...i.to], draft: i.folderId === this.draftFolder() };
+  }
+
+  async item(serverId: string) {
+    const i = this.items.get(serverId);
+    return i && this.out(i);
+  }
+  async upsertItem(i: EasItemInput) {
+    const { draft: _ignored, ...rest } = i as EasItem;
+    this.items.set(i.serverId, { ...rest });
+  }
+  async updateFlags(serverId: string, f: EasFlags) {
+    const i = this.items.get(serverId);
+    if (!i) return;
+    for (const k of ['seen', 'flagged', 'answered'] as const) if (f[k] !== undefined) i[k] = f[k]!;
+  }
+  async deleteItem(serverId: string) {
+    this.items.delete(serverId);
+  }
+  async moveItem(serverId: string, folderId: string, newServerId: string) {
+    const i = this.items.get(serverId);
+    this.items.delete(serverId);
+    if (i) this.items.set(newServerId, { ...i, folderId, serverId: newServerId });
+  }
+  async listItems(folderId: string, q: ItemQuery) {
+    const s = q.search?.trim().toLowerCase();
+    const hit = (i: EasItemInput) =>
+      !s ||
+      [i.subject, JSON.stringify(i.from), JSON.stringify(i.to), i.preview].some((v) => v.toLowerCase().includes(s));
+    const all = [...this.items.values()]
+      .filter((i) => i.folderId === folderId && (!q.unreadOnly || !i.seen) && (!q.flaggedOnly || i.flagged) && hit(i))
+      .sort((a, b) => {
+        const [x, y] = a.date === b.date ? [a.serverId, b.serverId] : [a.date, b.date];
+        return x < y ? 1 : x > y ? -1 : 0;
+      });
+    return { items: all.slice(q.offset, q.offset + q.limit).map((i) => this.out(i)), total: all.length };
+  }
+}
 
 /** Flüchtiger Speicher (Verbindungstest, Tests) – nichts landet in der Postwerk-Datenbank */
 export function memoryStore(accountId = 'ephemeral'): EasStore {
-  const raw = new DatabaseSync(':memory:');
-  raw.exec(SCHEMA);
-  const db: SqlLike = {
-    get: (sql, ...p) => raw.prepare(sql).get(...p) as never,
-    all: (sql, ...p) => raw.prepare(sql).all(...p) as never,
-    run: (sql, ...p) => raw.prepare(sql).run(...p),
-  };
-  return new EasStore(db, accountId);
+  return new MemoryEasStore(accountId);
 }

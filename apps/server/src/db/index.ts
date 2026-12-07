@@ -1,70 +1,51 @@
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import Database from 'better-sqlite3';
+import { randomUUID } from 'node:crypto';
+import { rmSync } from 'node:fs';
 import path from 'node:path';
+import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
+import { PrismaClient, Prisma } from '../generated/prisma/client';
 import { config } from '../config.js';
-import { migrations } from './migrations.js';
+import { migrate } from './migrate.js';
 
-export type Row = Record<string, unknown>;
+export { Prisma };
 
-export class Db {
-  readonly raw: DatabaseSync;
+/** Datenbankzugriff: Prisma Client auf SQLite (better-sqlite3) */
+export type Db = PrismaClient;
+/** Client innerhalb einer interaktiven Transaktion */
+export type Tx = Prisma.TransactionClient;
 
-  constructor(file: string) {
-    this.raw = new DatabaseSync(file);
-    this.raw.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
-  }
+/** BigInt-Spalten (Millisekunden-Zeitstempel, Dateigrößen) als Zahl */
+export const num = (v: bigint | number): number => Number(v);
 
-  get<T = Row>(sql: string, ...params: SQLInputValue[]): T | undefined {
-    return this.raw.prepare(sql).get(...params) as T | undefined;
-  }
+const BUSY_TIMEOUT_MS = 5000;
 
-  all<T = Row>(sql: string, ...params: SQLInputValue[]): T[] {
-    return this.raw.prepare(sql).all(...params) as T[];
-  }
-
-  run(sql: string, ...params: SQLInputValue[]) {
-    return this.raw.prepare(sql).run(...params);
-  }
-
-  tx<T>(fn: () => T): T {
-    this.raw.exec('BEGIN');
-    try {
-      const r = fn();
-      this.raw.exec('COMMIT');
-      return r;
-    } catch (e) {
-      this.raw.exec('ROLLBACK');
-      throw e;
-    }
-  }
-
-  migrate() {
-    const { user_version } = this.get<{ user_version: number }>('PRAGMA user_version')!;
-    if (user_version >= migrations.length) return;
-    // Fremdschlüssel während der Migration aus: Tabellen-Neuaufbauten (DROP TABLE)
-    // würden sonst abhängige Zeilen per ON DELETE CASCADE mitlöschen.
-    // (Das PRAGMA wirkt nur außerhalb einer Transaktion.)
-    this.raw.exec('PRAGMA foreign_keys = OFF');
-    try {
-      for (let v = user_version; v < migrations.length; v++) {
-        this.tx(() => {
-          this.raw.exec(migrations[v]);
-          const broken = this.all('PRAGMA foreign_key_check');
-          if (broken.length) throw new Error(`Migration ${v + 1}: Fremdschlüssel verletzt (${JSON.stringify(broken[0])})`);
-          this.raw.exec(`PRAGMA user_version = ${v + 1}`);
-        });
-      }
-    } finally {
-      this.raw.exec('PRAGMA foreign_keys = ON');
-    }
-  }
-
-  close() {
-    this.raw.close();
-  }
-}
-
+/**
+ * Datenbank öffnen: ausstehende Migrationen anwenden (synchron, vor dem ersten Zugriff),
+ * danach Prisma Client erzeugen.
+ *
+ * `:memory:` (Tests) wird auf eine temporäre Datei abgebildet, die beim Beenden gelöscht wird –
+ * der Prisma-Adapter öffnet seine eigene Verbindung, eine echte In-Memory-Datenbank wäre für
+ * ihn leer.
+ */
 export function openDb(file = path.join(config.dataDir, 'postwerk.db')): Db {
-  const db = new Db(file);
-  db.migrate();
-  return db;
+  let target = file;
+  if (file === ':memory:') {
+    target = path.join(config.dataDir, `test-${randomUUID()}.db`);
+    process.once('exit', () => {
+      for (const suffix of ['', '-wal', '-shm']) rmSync(target + suffix, { force: true });
+    });
+  }
+
+  const sqlite = new Database(target, { timeout: BUSY_TIMEOUT_MS });
+  try {
+    sqlite.pragma('journal_mode = WAL');
+    const { applied, baselined } = migrate(sqlite);
+    if (baselined) console.info('[postwerk] Datenbank in Prisma-Migrationen übernommen.');
+    if (applied.length && file !== ':memory:') console.info(`[postwerk] Migrationen angewendet: ${applied.join(', ')}`);
+  } finally {
+    sqlite.close();
+  }
+
+  // better-sqlite3 erzwingt Fremdschlüssel standardmäßig (ON DELETE CASCADE wird genutzt)
+  return new PrismaClient({ adapter: new PrismaBetterSqlite3({ url: target, timeout: BUSY_TIMEOUT_MS }) });
 }

@@ -14,7 +14,7 @@ try {
 }
 
 // Für Benutzer mit Push-Abo im Hintergrund auf neue Mails lauschen
-for (const userId of ctx.push.usersWithSubscriptions()) ctx.manager.ensureWatchers(userId);
+for (const userId of await ctx.push.usersWithSubscriptions()) void ctx.manager.ensureWatchers(userId);
 
 let closing = false;
 async function shutdown(signal: string) {
@@ -25,7 +25,7 @@ async function shutdown(signal: string) {
   force.unref();
   try {
     await app.close();
-    db.close();
+    await db.$disconnect();
   } finally {
     process.exit(0);
   }

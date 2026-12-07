@@ -25,7 +25,7 @@ export default async function miscRoutes(
   });
 
   app.delete<{ Params: { id: string } }>('/api/uploads/:id', async (req) => {
-    uploads.remove(requireUser(req).id, req.params.id);
+    await uploads.remove(requireUser(req).id, req.params.id);
     return { ok: true };
   });
 
@@ -35,15 +35,15 @@ export default async function miscRoutes(
 
   app.post('/api/push/subscribe', async (req) => {
     const user = requireUser(req);
-    ctx.push.subscribe(user.id, parse(pushSubscriptionSchema, req.body));
-    ctx.manager.ensureWatchers(user.id);
+    await ctx.push.subscribe(user.id, parse(pushSubscriptionSchema, req.body));
+    await ctx.manager.ensureWatchers(user.id);
     return { ok: true };
   });
 
   app.post('/api/push/unsubscribe', async (req) => {
     const user = requireUser(req);
     const { endpoint } = parse(z.object({ endpoint: z.string() }), req.body);
-    ctx.push.unsubscribe(user.id, endpoint);
+    await ctx.push.unsubscribe(user.id, endpoint);
     return { ok: true };
   });
 

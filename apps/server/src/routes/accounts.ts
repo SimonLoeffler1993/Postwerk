@@ -37,11 +37,11 @@ export default async function accountRoutes(app: FastifyInstance, { ctx }: { ctx
   };
 
   /** ActiveSync braucht eine feste Geräte-ID je Postfach – einmal erzeugen und behalten */
-  const withDeviceId = (userId: string, input: AccountInput, existingId: string | null): AccountInput => {
+  const withDeviceId = async (userId: string, input: AccountInput, existingId: string | null): Promise<AccountInput> => {
     if (input.protocol !== 'eas') return input;
     let deviceId = input.config.deviceId;
     if (!deviceId && existingId) {
-      const before = ctx.accounts.getRecord(userId, existingId, 'owner');
+      const before = await ctx.accounts.getRecord(userId, existingId, 'owner');
       if (before.protocol === 'eas') deviceId = (before.config as EasConfig).deviceId;
     }
     return { ...input, config: { ...input.config, deviceId: deviceId || `PW${randomBytes(10).toString('hex').toUpperCase()}` } };
@@ -50,7 +50,9 @@ export default async function accountRoutes(app: FastifyInstance, { ctx }: { ctx
   app.get('/api/accounts', async (req) => ctx.accounts.list(requireUser(req).id));
 
   /** Gruppen zur Auswahl beim Freigeben (ohne Mitgliederlisten) */
-  app.get('/api/groups', async () => ctx.groups.list().map((g) => ({ id: g.id, name: g.name, memberCount: g.memberIds.length })));
+  app.get('/api/groups', async () =>
+    (await ctx.groups.list()).map((g) => ({ id: g.id, name: g.name, memberCount: g.memberIds.length })),
+  );
 
   app.post('/api/accounts/autoconfig', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => {
     const { email } = parse(z.object({ email: z.string().email() }), req.body);
@@ -60,42 +62,42 @@ export default async function accountRoutes(app: FastifyInstance, { ctx }: { ctx
   /** Verbindung testen, ohne zu speichern. Mit accountId werden gespeicherte Passwörter verwendet. */
   app.post<{ Querystring: { accountId?: string } }>('/api/accounts/test', async (req) => {
     const user = requireUser(req);
-    if (req.query.accountId) ctx.accounts.getRecord(user.id, req.query.accountId, 'owner');
-    const input = withDeviceId(user.id, parse(accountInputSchema, req.body), req.query.accountId ?? null);
-    await verify(user.id, input, ctx.accounts.mergeSecrets(req.query.accountId ?? null, input));
+    if (req.query.accountId) await ctx.accounts.getRecord(user.id, req.query.accountId, 'owner');
+    const input = await withDeviceId(user.id, parse(accountInputSchema, req.body), req.query.accountId ?? null);
+    await verify(user.id, input, await ctx.accounts.mergeSecrets(req.query.accountId ?? null, input));
     return { ok: true };
   });
 
   app.post<{ Querystring: { skipVerify?: string } }>('/api/accounts', async (req) => {
     const user = requireUser(req);
-    const input = withDeviceId(user.id, parse(accountInputSchema, req.body), null);
-    const secrets = ctx.accounts.mergeSecrets(null, input);
+    const input = await withDeviceId(user.id, parse(accountInputSchema, req.body), null);
+    const secrets = await ctx.accounts.mergeSecrets(null, input);
     if (req.query.skipVerify !== '1') await verify(user.id, input, secrets);
-    const account = ctx.accounts.create(user.id, input, secrets);
-    if (ctx.hub.count(user.id) || ctx.push.hasSubscriptions(user.id)) ctx.manager.ensureWatchers(user.id);
+    const account = await ctx.accounts.create(user.id, input, secrets);
+    if (ctx.hub.count(user.id) || (await ctx.push.hasSubscriptions(user.id))) await ctx.manager.ensureWatchers(user.id);
     ctx.hub.send(user.id, { type: 'accounts.changed' });
     return account;
   });
 
   app.put<{ Params: { id: string }; Querystring: { skipVerify?: string } }>('/api/accounts/:id', async (req) => {
     const user = requireUser(req);
-    ctx.accounts.getRecord(user.id, req.params.id, 'owner');
-    const input = withDeviceId(user.id, parse(accountInputSchema, req.body), req.params.id);
-    const secrets = ctx.accounts.mergeSecrets(req.params.id, input);
+    await ctx.accounts.getRecord(user.id, req.params.id, 'owner');
+    const input = await withDeviceId(user.id, parse(accountInputSchema, req.body), req.params.id);
+    const secrets = await ctx.accounts.mergeSecrets(req.params.id, input);
     if (req.query.skipVerify !== '1') await verify(user.id, input, secrets);
-    const account = ctx.accounts.update(user.id, req.params.id, input, secrets);
+    const account = await ctx.accounts.update(user.id, req.params.id, input, secrets);
     await ctx.manager.invalidate(req.params.id);
-    for (const uid of ctx.accounts.usersWithAccess(req.params.id)) ctx.hub.send(uid, { type: 'accounts.changed' });
+    for (const uid of await ctx.accounts.usersWithAccess(req.params.id)) ctx.hub.send(uid, { type: 'accounts.changed' });
     return account;
   });
 
   app.delete<{ Params: { id: string } }>('/api/accounts/:id', async (req) => {
     const user = requireUser(req);
-    ctx.accounts.getRecord(user.id, req.params.id, 'owner');
-    const affected = ctx.accounts.usersWithAccess(req.params.id);
+    await ctx.accounts.getRecord(user.id, req.params.id, 'owner');
+    const affected = await ctx.accounts.usersWithAccess(req.params.id);
     ctx.manager.stopWatcher(req.params.id);
     await ctx.manager.invalidate(req.params.id);
-    ctx.accounts.delete(user.id, req.params.id);
+    await ctx.accounts.delete(user.id, req.params.id);
     for (const uid of affected) ctx.hub.send(uid, { type: 'accounts.changed' });
     return { ok: true };
   });
@@ -103,15 +105,15 @@ export default async function accountRoutes(app: FastifyInstance, { ctx }: { ctx
   app.put('/api/accounts/order', async (req) => {
     const user = requireUser(req);
     const { ids } = parse(z.object({ ids: z.array(z.string()) }), req.body);
-    ctx.accounts.reorder(user.id, ids);
+    await ctx.accounts.reorder(user.id, ids);
     return ctx.accounts.list(user.id);
   });
 
   app.patch<{ Params: { id: string } }>('/api/accounts/:id/color', async (req) => {
     const user = requireUser(req);
     const { color } = parse(z.object({ color: z.string().regex(/^#[0-9a-fA-F]{6}$/) }), req.body);
-    ctx.accounts.getRecord(user.id, req.params.id, 'owner');
-    ctx.db.run('UPDATE accounts SET color = ? WHERE id = ?', color, req.params.id);
+    await ctx.accounts.getRecord(user.id, req.params.id, 'owner');
+    await ctx.db.account.update({ where: { id: req.params.id }, data: { color } });
     return ctx.accounts.getDTO(user.id, req.params.id);
   });
 
@@ -124,8 +126,8 @@ export default async function accountRoutes(app: FastifyInstance, { ctx }: { ctx
   app.put<{ Params: { id: string } }>('/api/accounts/:id/shares', async (req) => {
     const user = requireUser(req);
     const { shares } = parse(accountSharesSchema, req.body);
-    const affected = ctx.accounts.setShares(user.id, req.params.id, shares);
-    ctx.accessChanged(affected);
+    const affected = await ctx.accounts.setShares(user.id, req.params.id, shares);
+    await ctx.accessChanged(affected);
     return ctx.accounts.getShares(user.id, req.params.id);
   });
 
@@ -143,7 +145,7 @@ export default async function accountRoutes(app: FastifyInstance, { ctx }: { ctx
 
   app.delete<{ Params: { id: string; iid: string } }>('/api/accounts/:id/identities/:iid', async (req) => {
     const user = requireUser(req);
-    ctx.accounts.deleteIdentity(user.id, req.params.id, req.params.iid);
+    await ctx.accounts.deleteIdentity(user.id, req.params.id, req.params.iid);
     return { ok: true };
   });
 }
