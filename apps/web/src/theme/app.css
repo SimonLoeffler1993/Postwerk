@@ -1170,6 +1170,45 @@ a {
   width: 22px;
   height: 22px;
 }
+.attachment .a-toggle {
+  width: 22px;
+  height: 22px;
+}
+.attachment .a-toggle:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.attachment.cloud {
+  border-style: dashed;
+  border-color: var(--accent);
+  background: var(--accent-softer);
+}
+.share-options-btn {
+  align-self: center;
+}
+.share-options-btn.active {
+  color: var(--accent);
+}
+.share-options-panel {
+  margin: 8px 20px 0;
+  padding: 10px 14px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-size: 13px;
+}
+.share-options-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.share-options-head .muted {
+  font-size: 12px;
+}
+.grow {
+  flex: 1;
+}
 .reader-body {
   padding: 12px 20px 24px;
   flex: 1;
@@ -1563,6 +1602,10 @@ a {
 }
 .settings-content h3:first-child {
   margin-top: 8px;
+}
+.settings-content h4 {
+  font-size: 14px;
+  margin: 16px 0 8px;
 }
 .settings-section {
   padding: 4px 0 16px;

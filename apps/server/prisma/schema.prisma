@@ -34,6 +34,7 @@ model User {
   pushSubscriptions PushSubscription[]
   uploads           Upload[]
   groupMemberships  GroupMember[]
+  nextcloud         NextcloudLink?
 
   @@map("users")
 }
@@ -220,4 +221,24 @@ model EasItem {
   @@id([accountId, serverId])
   @@index([accountId, folderId, date(sort: Desc)], map: "idx_eas_items_folder")
   @@map("eas_items")
+}
+
+/// Verbundene Nextcloud eines Benutzers (große Anhänge als Freigabelink)
+model NextcloudLink {
+  userId    String   @id @map("user_id")
+  /// Basis-URL der Nextcloud, ohne abschließenden Schrägstrich
+  serverUrl String   @map("server_url")
+  /// Anmeldename (Basic-Auth mit App-Passwort)
+  loginName String   @map("login_name")
+  /// Benutzer-ID für WebDAV-Pfade (kann vom Anmeldenamen abweichen)
+  ncUserId  String   @map("nc_user_id")
+  /// SecretBox-verschlüsseltes App-Passwort ({ appPassword })
+  secret    String
+  /// JSON (NextcloudSettings)
+  settings  String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@map("nextcloud_links")
 }

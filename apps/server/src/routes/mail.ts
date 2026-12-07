@@ -16,6 +16,9 @@ import { badRequest, HttpError, mailServerError } from '../lib/errors.js';
 import { sanitizeEmailHtml, textToHtml } from '../lib/sanitize.js';
 import type { MailProvider, OutgoingAttachment, OutgoingMessage } from '../mail/provider.js';
 import type { UploadStore } from '../services/uploads.js';
+import type { NextcloudService } from '../services/nextcloud/index.js';
+import { cloudLinksHtml, cloudPlaceholderHtml, insertBeforeSignature } from '../services/nextcloud/linkBlock.js';
+import { config } from '../config.js';
 
 const SAFE_INLINE = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', 'application/pdf', 'text/plain']);
 
@@ -36,7 +39,7 @@ async function run<T>(fn: () => Promise<T>): Promise<T> {
 
 export default async function mailRoutes(
   app: FastifyInstance,
-  { ctx, uploads }: { ctx: AppContext; uploads: UploadStore },
+  { ctx, uploads, nextcloud }: { ctx: AppContext; uploads: UploadStore; nextcloud: NextcloudService },
 ) {
   app.addHook('preHandler', authGuard);
 
@@ -198,7 +201,16 @@ export default async function mailRoutes(
 
   /* ------------------------------ Verfassen ------------------------------ */
 
-  const buildOutgoing = async (req: FastifyRequest<P>, d: DraftInput): Promise<OutgoingMessage> => {
+  /**
+   * Ausgehende Nachricht zusammenbauen. `cloudUploads` werden nur beim Senden in die Nextcloud
+   * geladen und als Link eingefügt – ein Entwurf bekommt nur einen Platzhalter. `rollback`
+   * entfernt die hochgeladenen Dateien wieder, falls der Versand danach scheitert.
+   */
+  const buildOutgoing = async (
+    req: FastifyRequest<P>,
+    d: DraftInput,
+    mode: 'send' | 'draft',
+  ): Promise<{ msg: OutgoingMessage; rollback: () => Promise<void> }> => {
     const user = requireUser(req);
     const account = await ctx.accounts.getRecord(user.id, req.params.accountId, 'full');
     const identity = d.identityId
@@ -209,6 +221,10 @@ export default async function mailRoutes(
 
     const attachments: OutgoingAttachment[] = [];
     for (const id of d.uploads) {
+      const info = await uploads.info(user.id, id);
+      if (info.size > config.maxUploadMb * 1024 * 1024) {
+        throw new HttpError(413, `„${info.filename}“ ist zu groß für einen Anhang (max. ${config.maxUploadMb} MB) – bitte als Nextcloud-Link senden`, 'too_large');
+      }
       const u = await uploads.read(user.id, id);
       attachments.push({ filename: u.filename, contentType: u.contentType, content: u.content });
     }
@@ -234,7 +250,20 @@ export default async function mailRoutes(
       return `src="cid:${cid}"`;
     });
 
-    return {
+    let rollback = async () => {};
+    if (d.cloudUploads.length) {
+      const lang = (await ctx.users.getPrefs(user.id)).language;
+      if (mode === 'send') {
+        const shared = await nextcloud.shareUploads(user.id, d.cloudUploads, d.cloudShare);
+        rollback = shared.rollback;
+        html = insertBeforeSignature(html, cloudLinksHtml(shared.links, lang));
+      } else {
+        const files = await Promise.all(d.cloudUploads.map((id) => uploads.info(user.id, id)));
+        html = insertBeforeSignature(html, cloudPlaceholderHtml(files, lang));
+      }
+    }
+
+    const msg: OutgoingMessage = {
       from,
       to: d.to,
       cc: d.cc,
@@ -246,22 +275,28 @@ export default async function mailRoutes(
       references: d.references,
       attachments,
     };
+    return { msg, rollback };
   };
 
   app.post<P>('/api/accounts/:accountId/send', { bodyLimit: 60 * 1024 * 1024 }, async (req) => {
     const user = requireUser(req);
     const d = parse(draftSchema, req.body);
     if (!d.to.length && !d.cc.length && !d.bcc.length) throw badRequest('Mindestens ein Empfänger ist erforderlich');
-    const msg = await buildOutgoing(req, d);
-    await run(async () => (await provider(req, 'full')).send(msg, { replyToMessageId: d.replyToMessageId, draftId: d.draftId }));
-    for (const id of d.uploads) await uploads.remove(user.id, id);
+    const { msg, rollback } = await buildOutgoing(req, d, 'send');
+    try {
+      await run(async () => (await provider(req, 'full')).send(msg, { replyToMessageId: d.replyToMessageId, draftId: d.draftId }));
+    } catch (err) {
+      await rollback();
+      throw err;
+    }
+    for (const id of [...d.uploads, ...d.cloudUploads]) await uploads.remove(user.id, id);
     await notifyChanged(req);
     return { ok: true };
   });
 
   app.post<P>('/api/accounts/:accountId/drafts', { bodyLimit: 60 * 1024 * 1024 }, async (req) => {
     const d = parse(draftSchema, req.body);
-    const msg = await buildOutgoing(req, d);
+    const { msg } = await buildOutgoing(req, d, 'draft');
     const id = await run(async () => (await provider(req, 'full')).saveDraft(msg, d.draftId));
     await notifyChanged(req);
     return { id };

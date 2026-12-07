@@ -13,6 +13,9 @@ import type {
   MessageDTO,
   MessageListDTO,
   MessageSummaryDTO,
+  NextcloudLoginDTO,
+  NextcloudSettings,
+  NextcloudStatusDTO,
   SetupStatusDTO,
   UserPrefs,
 } from '@postwerk/shared';
@@ -30,6 +33,7 @@ export const keys = {
   messages: (accountId: string, mailboxId?: string, filter?: ListFilter, q?: string) =>
     ['messages', accountId, mailboxId, filter, q].filter((x) => x !== undefined),
   message: (accountId: string, messageId: string) => ['message', accountId, messageId] as const,
+  nextcloud: ['nextcloud'] as const,
 };
 
 const acc = (id: string) => `/api/accounts/${encodeURIComponent(id)}`;
@@ -197,3 +201,43 @@ export function usePrefsMutation() {
 }
 
 export const accountUrl = acc;
+
+/* ------------------------------ Nextcloud ------------------------------ */
+
+/** Verbindungsstatus, Einstellungen und Größenlimits für Anhänge */
+export function useNextcloud(enabled = true) {
+  return useQuery({
+    queryKey: keys.nextcloud,
+    queryFn: () => api.get<NextcloudStatusDTO>('/api/nextcloud'),
+    enabled,
+    staleTime: 60_000,
+  });
+}
+
+/** Login Flow v2 starten: liefert die Anmeldeseite der Nextcloud und eine Flow-ID zum Nachfragen */
+export function useNextcloudConnect() {
+  return useMutation({
+    mutationFn: (input: { serverUrl: string; allowSelfSigned?: boolean }) => api.post<NextcloudLoginDTO>('/api/nextcloud/login', input),
+  });
+}
+
+export function pollNextcloudLogin(flowId: string) {
+  return api.post<{ done: boolean }>(`/api/nextcloud/login/${encodeURIComponent(flowId)}/poll`);
+}
+
+export function useNextcloudSettings() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (settings: NextcloudSettings) => api.put<NextcloudSettings>('/api/nextcloud/settings', settings),
+    onSuccess: (settings) =>
+      qc.setQueryData<NextcloudStatusDTO>(keys.nextcloud, (st) => (st ? { ...st, settings } : st)),
+  });
+}
+
+export function useNextcloudDisconnect() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.del('/api/nextcloud'),
+    onSuccess: () => qc.invalidateQueries({ queryKey: keys.nextcloud }),
+  });
+}

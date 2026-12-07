@@ -25,6 +25,7 @@ Die Oberfläche orientiert sich an bekannten Office-Programmen (Menüband, Ordne
   - Suche, Filter (Ungelesen/Gekennzeichnet)
   - Mehrfachauswahl, Drag & Drop zum Verschieben, Kontextmenüs
   - Verfassen mit Rich-Text, Anhängen (Drag & Drop, eingefügte Bilder) und Entwürfen (Auto-Speichern)
+  - Große Anhänge als Nextcloud-Freigabelink, mit Ablaufdatum, Passwort und Leserechten ([mehr](#nextcloud-freigaben))
   - Identitäten und Signaturen
   - Antworten, Allen antworten, Weiterleiten (inkl. Anhänge)
 - **Datenschutz:**
@@ -105,6 +106,7 @@ sucht die Server über JMAP-Discovery, Autoconfig, die Thunderbird-Datenbank und
 | `TZ`                 | `Europe/Berlin`         | Zeitzone |
 | `ALLOW_REGISTRATION` | `false`                 | Startwert für die Selbstregistrierung (später in den Einstellungen umschaltbar) |
 | `MAX_UPLOAD_MB`      | `25`                    | Maximale Größe pro Anhang |
+| `MAX_CLOUD_UPLOAD_MB`| `2048`                  | Maximale Dateigröße für Nextcloud-Links (nur für Benutzer mit verbundener Nextcloud) |
 | `AUTOCONFIG_ISPDB`   | `true`                  | Thunderbird-ISPDB für die Server-Erkennung abfragen (sendet nur die Domain) |
 | `PROXY_ALLOW_PRIVATE`| `false`                 | Bild-Proxy darf private IP-Bereiche abrufen |
 | `TRUST_PROXY`        | `true`                  | `X-Forwarded-*`-Header des Reverse Proxys vertrauen (ohne Proxy auf `false` setzen) |
@@ -116,7 +118,7 @@ sucht die Server über JMAP-Discovery, Autoconfig, die Thunderbird-Datenbank und
 Alles liegt in `./data`:
 - `postwerk.db`: SQLite mit Benutzern, Gruppen, Postfach-Einstellungen, Push-Abos und dem ActiveSync-Cache
 - `secret.key`: nur wenn kein `APP_SECRET` gesetzt ist
-- `uploads/`: temporäre Anhänge
+- `uploads/`: temporäre Anhänge (auch Dateien, die beim Senden in die Nextcloud geladen werden)
 
 Die E-Mails selbst bleiben auf dem Mailserver.
 
@@ -165,6 +167,9 @@ location / {
 }
 ```
 
+`client_max_body_size` (bzw. das Upload-Limit anderer Proxys) muss mindestens `MAX_UPLOAD_MB` betragen. Wird
+die Nextcloud-Anbindung genutzt, muss es bis `MAX_CLOUD_UPLOAD_MB` reichen, z.B. `client_max_body_size 2g;`.
+
 ## Team-Postfächer & Freigaben
 
 **Team-Postfächer (in Postwerk):**
@@ -188,6 +193,26 @@ Neue Mails und Push-Benachrichtigungen erreichen alle Mitglieder. Postwerk hält
   Unterstützt der Server ACL (RFC 4314), werden Ordner ohne Schreibrecht als schreibgeschützt markiert.
 - **JMAP:** Weitere Mail-Konten der Session (`isPersonal: false`) erscheinen als eigener Ordnerbaum.
   Verschieben zwischen eigenem und freigegebenem Konto ist möglich.
+
+## Nextcloud-Freigaben
+
+Jeder Benutzer kann unter **Einstellungen → Nextcloud** seine Nextcloud verbinden. Die Anmeldung läuft über den
+Nextcloud-Login (Login Flow v2) in einem neuen Fenster. Postwerk erhält dabei ein eigenes App-Passwort, das verschlüsselt
+gespeichert und beim Trennen wieder widerrufen wird. Das eigene Nextcloud-Passwort sieht Postwerk nie.
+
+- **Automatisch als Link:** Anhänge über dem Schwellenwert (Standard 10 MB) werden im Verfassen-Fenster als
+  *Nextcloud-Link* markiert. Pro Datei lässt sich das umschalten. Dateien über `MAX_UPLOAD_MB` können nur als Link
+  versendet werden.
+- **Beim Senden** lädt Postwerk die Dateien nach `{Ordner}/{Datum}/` (Standard `/Postwerk-Anhänge`), erstellt je
+  Datei einen öffentlichen Freigabelink und fügt die Links vor der Signatur in die Mail ein. Schlägt das fehl, wird
+  die Mail nicht gesendet, und bereits angelegte Freigaben werden wieder entfernt.
+- **Freigabe-Voreinstellungen:** Berechtigung (*Nur lesen* oder *Lesen & ändern*), Download verbergen, Ablauf nach
+  X Tagen oder nie, kein oder automatisch generiertes Passwort (steht dann in der Mail) und eine Notiz für die
+  Freigabeseite. Im Verfassen-Fenster lassen sich die Optionen über „Freigabe-Optionen“ für eine einzelne Mail ändern.
+- Erzwingt der Nextcloud-Administrator Passwörter oder eine maximale Ablaufzeit, übernimmt Postwerk diese Vorgaben
+  und sperrt die betroffenen Felder.
+- In Entwürfen steht nur ein Platzhalter; hochgeladen wird erst beim Senden.
+- Nextcloud-Instanzen im LAN und selbstsignierte Zertifikate (Option in den Einstellungen) werden unterstützt.
 
 ## Exchange ActiveSync
 

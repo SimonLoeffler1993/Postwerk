@@ -11,6 +11,7 @@ import {
   AlignLeft,
   AlignRight,
   Bold,
+  Cloud,
   File as FileIcon,
   ImagePlus,
   Italic,
@@ -24,6 +25,7 @@ import {
   Redo2,
   RemoveFormatting,
   Save,
+  SlidersHorizontal,
   Send,
   Strikethrough,
   Trash2,
@@ -31,13 +33,14 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import type { AddressDTO, AttachmentDTO, DraftInput, IdentityDTO, MessageDTO, UploadDTO } from '@postwerk/shared';
+import type { AddressDTO, AttachmentDTO, CloudShareSettings, DraftInput, IdentityDTO, MessageDTO, UploadDTO } from '@postwerk/shared';
 import { api, uploadFile } from '../api/client';
-import { accountUrl, keys, useAccounts } from '../api/hooks';
+import { accountUrl, keys, useAccounts, useNextcloud } from '../api/hooks';
 import { confirmDialog, toast, useUi, type ComposeState } from '../store/ui';
 import { escapeHtml, formatFullDate, formatSize, isValidEmail } from '../lib/format';
 import { RecipientInput, rememberRecipients } from './RecipientInput';
 import { Spinner } from './primitives';
+import { ShareOptionsFields } from './NextcloudSettings';
 
 interface PendingUpload {
   key: string;
@@ -46,7 +49,11 @@ interface PendingUpload {
   progress: number;
   upload?: UploadDTO;
   error?: string;
+  /** wird beim Senden in die Nextcloud geladen und als Link eingefügt */
+  cloud: boolean;
 }
+
+const MB = 1024 * 1024;
 
 function addrLine(list: AddressDTO[]) {
   return escapeHtml(list.map((a) => (a.name ? `${a.name} <${a.address}>` : a.address)).join(', '));
@@ -291,6 +298,10 @@ export function Compose({ state }: { state: ComposeState }) {
   const [subject, setSubject] = useState(init.subject);
   const [forward, setForward] = useState<AttachmentDTO[]>(init.forward);
   const [uploads, setUploads] = useState<PendingUpload[]>([]);
+  const { data: nc } = useNextcloud();
+  /** Abweichende Freigabe-Optionen nur für diese Nachricht (null = Voreinstellungen) */
+  const [shareOverride, setShareOverride] = useState<CloudShareSettings | null>(null);
+  const [shareOpen, setShareOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -332,18 +343,39 @@ export function Compose({ state }: { state: ComposeState }) {
   };
 
   /* ----------------------------- Anhänge ----------------------------- */
+  /** Größer als ein normaler Anhang sein darf → nur als Nextcloud-Link möglich */
+  const forcedCloud = (size: number) => !!nc && size > nc.maxUploadMb * MB;
+
   const addFiles = useCallback((files: File[]) => {
     dirty.current = true;
     for (const file of files) {
+      let cloud = false;
+      if (nc) {
+        if (!nc.connected && file.size > nc.maxUploadMb * MB) {
+          toast(t('compose.tooLargeConnect', { name: file.name, max: nc.maxUploadMb }), { kind: 'error' });
+          continue;
+        }
+        const max = Math.max(nc.maxUploadMb, nc.maxCloudUploadMb);
+        if (nc.connected && file.size > max * MB) {
+          toast(t('compose.tooLarge', { name: file.name, max }), { kind: 'error' });
+          continue;
+        }
+        cloud = nc.connected && (file.size > nc.settings.thresholdMb * MB || file.size > nc.maxUploadMb * MB);
+      }
       const key = `${file.name}-${file.size}-${Math.random()}`;
-      setUploads((u) => [...u, { key, name: file.name, size: file.size, progress: 0 }]);
+      setUploads((u) => [...u, { key, name: file.name, size: file.size, progress: 0, cloud }]);
       uploadFile<UploadDTO>('/api/uploads', file, (p) =>
         setUploads((u) => u.map((x) => (x.key === key ? { ...x, progress: p } : x))),
       )
         .then((upload) => setUploads((u) => u.map((x) => (x.key === key ? { ...x, upload, progress: 1 } : x))))
         .catch((e: Error) => setUploads((u) => u.map((x) => (x.key === key ? { ...x, error: e.message } : x))));
     }
-  }, []);
+  }, [nc, t]);
+
+  const toggleCloud = (key: string) => {
+    dirty.current = true;
+    setUploads((list) => list.map((x) => (x.key === key && !forcedCloud(x.size) ? { ...x, cloud: !x.cloud } : x)));
+  };
 
   const removeUpload = (key: string) => {
     const u = uploads.find((x) => x.key === key);
@@ -361,7 +393,9 @@ export function Compose({ state }: { state: ComposeState }) {
       bcc,
       subject,
       html,
-      uploads: uploads.filter((u) => u.upload).map((u) => u.upload!.id),
+      uploads: uploads.filter((u) => u.upload && !u.cloud).map((u) => u.upload!.id),
+      cloudUploads: uploads.filter((u) => u.upload && u.cloud).map((u) => u.upload!.id),
+      cloudShare: shareOverride ?? undefined,
       forwardAttachments: src && forward.length ? { messageId: src.id, attachmentIds: forward.map((a) => a.id) } : null,
       inReplyTo: state.mode === 'reply' || state.mode === 'replyAll' ? src?.messageIdHeader ?? null : state.mode === 'draft' ? src?.inReplyTo ?? null : null,
       references:
@@ -376,6 +410,7 @@ export function Compose({ state }: { state: ComposeState }) {
   };
 
   const pendingUploads = uploads.some((u) => !u.upload && !u.error);
+  const hasCloud = uploads.some((u) => u.cloud && u.upload);
 
   const saveDraft = async (silent = false) => {
     if (!accountId || savingDraft) return;
@@ -487,7 +522,7 @@ export function Compose({ state }: { state: ComposeState }) {
     >
       <div className="compose-toolbar">
         <button className="btn primary" onClick={() => void send()} disabled={sending}>
-          {sending ? <Spinner /> : <Send size={16} />} {sending ? t('compose.sending') : t('compose.send')}
+          {sending ? <Spinner /> : <Send size={16} />} {sending ? t(hasCloud ? 'compose.uploadingCloud' : 'compose.sending') : t('compose.send')}
         </button>
         <button className="btn ghost" onClick={() => fileInput.current?.click()} title={t('compose.attach')}>
           <Paperclip size={16} /> <span className="hide-mobile">{t('compose.attach')}</span>
@@ -593,20 +628,68 @@ export function Compose({ state }: { state: ComposeState }) {
               </button>
             </div>
           ))}
-          {uploads.map((u) => (
-            <div key={u.key} className="attachment" title={u.error}>
-              {u.upload || u.error ? <FileIcon size={18} className="a-icon" /> : <Spinner />}
-              <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-                <span className="a-name" style={u.error ? { color: 'var(--danger)' } : undefined}>
-                  {u.name}
+          {uploads.map((u) => {
+            const forced = forcedCloud(u.size);
+            return (
+              <div key={u.key} className={`attachment${u.cloud ? ' cloud' : ''}`} title={u.error ?? (forced ? t('compose.tooLargeForAttachment', { max: nc?.maxUploadMb }) : undefined)}>
+                {u.upload || u.error ? u.cloud ? <Cloud size={18} className="a-icon" /> : <FileIcon size={18} className="a-icon" /> : <Spinner />}
+                <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                  <span className="a-name" style={u.error ? { color: 'var(--danger)' } : undefined}>
+                    {u.name}
+                  </span>
+                  <span className="a-size">
+                    {u.error ? u.error : u.upload ? formatSize(u.size) : `${Math.round(u.progress * 100)} %`}
+                    {!u.error && u.cloud && ` · ${t('compose.cloudLink')}`}
+                  </span>
                 </span>
-                <span className="a-size">{u.error ? u.error : u.upload ? formatSize(u.size) : `${Math.round(u.progress * 100)} %`}</span>
-              </span>
-              <button className="icon-btn a-remove" onClick={() => removeUpload(u.key)} aria-label={t('common.delete')}>
-                <X size={14} />
+                {nc?.connected && !u.error && (
+                  <button
+                    className={`icon-btn a-toggle${u.cloud ? ' active' : ''}`}
+                    onClick={() => toggleCloud(u.key)}
+                    disabled={forced}
+                    title={forced ? t('compose.tooLargeForAttachment', { max: nc.maxUploadMb }) : u.cloud ? t('compose.asAttachment') : t('compose.asLink')}
+                    aria-label={u.cloud ? t('compose.asAttachment') : t('compose.asLink')}
+                    aria-pressed={u.cloud}
+                  >
+                    {u.cloud ? <Paperclip size={14} /> : <Cloud size={14} />}
+                  </button>
+                )}
+                <button className="icon-btn a-remove" onClick={() => removeUpload(u.key)} aria-label={t('common.delete')}>
+                  <X size={14} />
+                </button>
+              </div>
+            );
+          })}
+          {nc?.connected && uploads.some((u) => u.cloud && !u.error) && (
+            <button className={`btn ghost small share-options-btn${shareOverride ? ' active' : ''}`} onClick={() => setShareOpen((o) => !o)} aria-expanded={shareOpen}>
+              <SlidersHorizontal size={14} /> {t('compose.shareOptions')}
+            </button>
+          )}
+        </div>
+      )}
+      {shareOpen && nc?.connected && uploads.some((u) => u.cloud && !u.error) && (
+        <div className="share-options-panel">
+          <div className="share-options-head">
+            <strong>{t('compose.shareOptions')}</strong>
+            <span className="muted">{t('compose.shareOptionsHint')}</span>
+            <span className="grow" />
+            {shareOverride && (
+              <button className="btn ghost small" onClick={() => setShareOverride(null)}>
+                {t('compose.shareDefaults')}
               </button>
-            </div>
-          ))}
+            )}
+            <button className="icon-btn" onClick={() => setShareOpen(false)} aria-label={t('common.close')}>
+              <X size={14} />
+            </button>
+          </div>
+          <ShareOptionsFields
+            value={shareOverride ?? nc.settings.share}
+            onChange={(patch) => {
+              dirty.current = true;
+              setShareOverride((cur) => ({ ...(cur ?? nc.settings.share), ...patch }));
+            }}
+            policy={nc.policy}
+          />
         </div>
       )}
 

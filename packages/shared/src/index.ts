@@ -211,6 +211,68 @@ export interface UploadDTO {
   size: number;
 }
 
+/* ------------------------------------------------------------------ */
+/* Nextcloud: große Anhänge als Freigabelink                            */
+/* ------------------------------------------------------------------ */
+
+/** Voreinstellungen für Freigabelinks (pro Mail überschreibbar) */
+export interface CloudShareSettings {
+  /** 'edit': Empfänger dürfen die Datei überschreiben */
+  permission: 'read' | 'edit';
+  /** nur ansehen, kein Download */
+  hideDownload: boolean;
+  /** Link läuft nach X Tagen ab, null = nie */
+  expireDays: number | null;
+  /** 'generate': zufälliges Passwort pro Freigabe, steht in der Mail */
+  password: 'none' | 'generate';
+  /** Hinweis auf der Freigabeseite der Nextcloud */
+  note: string;
+}
+
+export interface NextcloudSettings {
+  /** Anhänge ab dieser Größe automatisch als Link versenden */
+  thresholdMb: number;
+  /** Zielordner in der Nextcloud */
+  folder: string;
+  /** selbstsigniertes TLS-Zertifikat akzeptieren */
+  allowSelfSigned: boolean;
+  share: CloudShareSettings;
+}
+
+export const DEFAULT_NEXTCLOUD_SETTINGS: NextcloudSettings = {
+  thresholdMb: 10,
+  folder: '/Postwerk-Anhänge',
+  allowSelfSigned: false,
+  share: { permission: 'read', hideDownload: false, expireDays: 14, password: 'none', note: '' },
+};
+
+/** Vorgaben des Nextcloud-Servers für Freigabelinks */
+export interface NextcloudPolicyDTO {
+  passwordEnforced: boolean;
+  expireEnforced: boolean;
+  /** höchstens zulässige bzw. voreingestellte Ablaufzeit in Tagen */
+  expireMaxDays: number | null;
+}
+
+export interface NextcloudStatusDTO {
+  connected: boolean;
+  serverUrl?: string;
+  loginName?: string;
+  settings: NextcloudSettings;
+  /** null = nicht verbunden oder Server nicht erreichbar */
+  policy: NextcloudPolicyDTO | null;
+  /** Größenlimit für normale Anhänge (MB) */
+  maxUploadMb: number;
+  /** Größenlimit für Anhänge, die als Link versendet werden (MB) */
+  maxCloudUploadMb: number;
+}
+
+export interface NextcloudLoginDTO {
+  flowId: string;
+  /** im Browser öffnen: dort meldet sich der Benutzer bei der Nextcloud an */
+  loginUrl: string;
+}
+
 export interface AutoconfigResultDTO {
   jmap?: { sessionUrl: string } | null;
   imap?: Omit<ImapConfig, 'username'> | null;
@@ -355,6 +417,31 @@ const addressSchema = z.object({
   address: z.string().trim().email(),
 });
 
+export const cloudShareSchema = z.object({
+  permission: z.enum(['read', 'edit']),
+  hideDownload: z.boolean(),
+  expireDays: z.number().int().min(1).max(365).nullable(),
+  password: z.enum(['none', 'generate']),
+  note: z.string().max(1000),
+});
+
+export const nextcloudSettingsSchema = z.object({
+  thresholdMb: z.number().min(0.1).max(100_000),
+  folder: z
+    .string()
+    .trim()
+    .min(1)
+    .max(500)
+    .refine((v) => !v.split('/').some((seg) => seg === '..'), 'Ungültiger Ordner'),
+  allowSelfSigned: z.boolean(),
+  share: cloudShareSchema,
+});
+
+export const nextcloudLoginSchema = z.object({
+  serverUrl: z.string().trim().url().max(500),
+  allowSelfSigned: z.boolean().optional(),
+});
+
 export const draftSchema = z.object({
   identityId: z.string().optional(),
   to: z.array(addressSchema).default([]),
@@ -365,8 +452,12 @@ export const draftSchema = z.object({
   text: z.string().max(10_000_000).optional(),
   inReplyTo: z.string().nullable().optional(),
   references: z.array(z.string()).optional(),
-  /** IDs aus /api/uploads */
+  /** IDs aus /api/uploads – als normaler Anhang */
   uploads: z.array(z.string()).default([]),
+  /** IDs aus /api/uploads – beim Senden in die Nextcloud laden und als Link einfügen */
+  cloudUploads: z.array(z.string()).default([]),
+  /** Abweichende Freigabe-Optionen nur für diese Mail */
+  cloudShare: cloudShareSchema.partial().optional(),
   /** Anhänge einer bestehenden Nachricht übernehmen (Weiterleiten) */
   forwardAttachments: z
     .object({ messageId: z.string(), attachmentIds: z.array(z.string()) })
