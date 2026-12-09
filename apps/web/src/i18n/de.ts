@@ -1,4 +1,16 @@
 const de = {
+  snippets: {
+    title: 'Textbausteine',
+    desc: 'Vorgefertigte Texte, die du beim Verfassen über die Werkzeugleiste an der Cursorposition einfügst.',
+    new: 'Neuer Textbaustein',
+    name: 'Name',
+    text: 'Text',
+    placeholder: 'Text des Bausteins …',
+    empty: 'Noch keine Textbausteine',
+    insert: 'Textbaustein einfügen',
+    manage: 'Textbausteine verwalten …',
+    deleteConfirm: 'Textbaustein „{{name}}“ löschen?',
+  },
   common: {
     save: 'Speichern',
     cancel: 'Abbrechen',

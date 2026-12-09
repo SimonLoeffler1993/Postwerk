@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { EditorContent, useEditor } from '@tiptap/react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, Code2, Plus, Sparkles, Star, Trash2, UsersRound, Wand2 } from 'lucide-react';
+import { CheckCircle2, Plus, Sparkles, Star, Trash2, UsersRound, Wand2 } from 'lucide-react';
 import { ACCOUNT_COLORS } from '@postwerk/shared';
 import type {
   AccountDTO,
@@ -20,7 +19,7 @@ import { api } from '../api/client';
 import { accountUrl, invalidateMessages, keys } from '../api/hooks';
 import { confirmDialog, toast } from '../store/ui';
 import { Spinner } from './primitives';
-import { baseExtensions, EditorToolbar, readAsDataUrl, signatureToHtml, ToolbarBtn } from './RichEditor';
+import { HtmlEditor } from './RichEditor';
 
 type Sec = ImapConfig['imapSecurity'];
 
@@ -501,79 +500,6 @@ function ShareEditor({ account }: { account: AccountDTO }) {
   );
 }
 
-/** Signaturbilder werden eingebettet und sollen klein bleiben */
-const MAX_SIGNATURE_IMAGE = 200 * 1024;
-
-/** WYSIWYG-Editor für Signaturen, mit demselben Schema wie beim Verfassen */
-function SignatureEditor({ value, onChange }: { value: string; onChange: (html: string) => void }) {
-  const { t } = useTranslation();
-  const [source, setSource] = useState(false);
-  const imageInput = useRef<HTMLInputElement>(null);
-  const editor = useEditor({
-    extensions: baseExtensions(t('settings.signaturePlaceholder')),
-    content: signatureToHtml(value),
-    onUpdate: ({ editor }) => onChange(editor.isEmpty ? '' : editor.getHTML()),
-  });
-
-  const insertImage = async (file: File) => {
-    if (!file.type.startsWith('image/')) return;
-    if (file.size > MAX_SIGNATURE_IMAGE) {
-      toast(t('settings.signatureImageTooLarge', { max: MAX_SIGNATURE_IMAGE / 1024 }), { kind: 'error' });
-      return;
-    }
-    const src = await readAsDataUrl(file);
-    editor?.chain().focus().setImage({ src, alt: file.name }).run();
-  };
-
-  const toggleSource = () => {
-    // Beim Zurückschalten den Quelltext übernehmen; onUpdate normalisiert ihn aufs Editor-Schema
-    if (source) editor?.commands.setContent(signatureToHtml(value));
-    setSource(!source);
-  };
-
-  const sourceBtn = (
-    <>
-      <span className="sep" />
-      <ToolbarBtn on={source} title={source ? t('settings.signatureVisual') : t('settings.signatureSource')} onClick={toggleSource}>
-        <Code2 size={16} />
-      </ToolbarBtn>
-    </>
-  );
-
-  return (
-    <div className="signature-editor">
-      {source ? (
-        <>
-          <div className="editor-toolbar" role="toolbar">
-            {sourceBtn}
-          </div>
-          <textarea className="signature-source" rows={8} value={value} onChange={(e) => onChange(e.target.value)} spellCheck={false} />
-        </>
-      ) : (
-        <>
-          <EditorToolbar editor={editor} quote={false} onImage={() => imageInput.current?.click()}>
-            {sourceBtn}
-          </EditorToolbar>
-          <div className="signature-editor-body" onClick={() => editor?.commands.focus()}>
-            <EditorContent editor={editor} />
-          </div>
-        </>
-      )}
-      <input
-        ref={imageInput}
-        type="file"
-        accept="image/*"
-        hidden
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) void insertImage(f);
-          e.target.value = '';
-        }}
-      />
-    </div>
-  );
-}
-
 function IdentityEditor({ account }: { account: AccountDTO }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
@@ -651,7 +577,7 @@ function IdentityEditor({ account }: { account: AccountDTO }) {
           </div>
           <div className="field">
             <label>{t('settings.signature')}</label>
-            <SignatureEditor
+            <HtmlEditor placeholder={t('settings.signaturePlaceholder')}
               key={editing.id ?? 'new'}
               value={editing.signatureHtml ?? ''}
               onChange={(signatureHtml) => setEditing((cur) => (cur ? { ...cur, signatureHtml } : cur))}

@@ -1,6 +1,18 @@
 import type { Dict } from './de';
 
 const en: Dict = {
+  snippets: {
+    title: 'Text snippets',
+    desc: 'Predefined texts you can insert at the cursor position from the toolbar while writing.',
+    new: 'New snippet',
+    name: 'Name',
+    text: 'Text',
+    placeholder: 'Snippet text …',
+    empty: 'No snippets yet',
+    insert: 'Insert snippet',
+    manage: 'Manage snippets …',
+    deleteConfirm: 'Delete snippet “{{name}}”?',
+  },
   common: {
     save: 'Save',
     cancel: 'Cancel',

@@ -826,6 +826,18 @@ export const pushSubscriptionSchema = z.object({
   keys: z.object({ p256dh: z.string(), auth: z.string() }),
 });
 
+/** Textbaustein zum Einfügen beim Verfassen (HTML im Schema des Mail-Editors) */
+export interface SnippetDTO {
+  id: string;
+  name: string;
+  html: string;
+}
+
+export const snippetSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  html: z.string().max(500_000),
+});
+
 export const prefsSchema = z
   .object({
     theme: z.enum(['light', 'dark', 'system']),

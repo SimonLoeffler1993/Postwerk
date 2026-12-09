@@ -28,6 +28,7 @@ import type {
   NextcloudSettings,
   NextcloudStatusDTO,
   SetupStatusDTO,
+  SnippetDTO,
   UnifiedMessageListDTO,
   UserPrefs,
 } from '@postwerk/shared';
@@ -55,6 +56,7 @@ export const keys = {
   contacts: (book?: string) => ['contacts', book ?? ''] as const,
   contact: (book: string, id: string) => ['contact', book, id] as const,
   invitation: (accountId: string, messageId: string) => ['invitation', accountId, messageId] as const,
+  snippets: ['snippets'] as const,
 };
 
 const acc = (id: string) => `/api/accounts/${encodeURIComponent(id)}`;
@@ -472,5 +474,28 @@ export function useApplyInvitation(accountId: string, messageId: string) {
       void qc.invalidateQueries({ queryKey: keys.invitation(accountId, messageId) });
       void qc.invalidateQueries({ queryKey: ['events'] });
     },
+  });
+}
+
+/* ----------------------------- Textbausteine ----------------------------- */
+
+export function useSnippets() {
+  return useQuery({ queryKey: keys.snippets, queryFn: () => api.get<SnippetDTO[]>('/api/snippets'), staleTime: 5 * 60_000 });
+}
+
+export function useSaveSnippet() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, name, html }: { id?: string; name: string; html: string }) =>
+      id ? api.put<SnippetDTO>(`/api/snippets/${encodeURIComponent(id)}`, { name, html }) : api.post<SnippetDTO>('/api/snippets', { name, html }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: keys.snippets }),
+  });
+}
+
+export function useDeleteSnippet() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.del(`/api/snippets/${encodeURIComponent(id)}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: keys.snippets }),
   });
 }

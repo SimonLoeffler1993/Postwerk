@@ -2,16 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEditor, EditorContent, type Editor } from '@tiptap/react';
-import { ChevronDown, Cloud, CloudDownload, File as FileIcon, Maximize2, Minimize2, Paperclip, Save, SlidersHorizontal, Send, Trash2, X } from 'lucide-react';
+import { ChevronDown, Cloud, CloudDownload, File as FileIcon, Maximize2, Minimize2, Paperclip, Save, Settings, SlidersHorizontal, Send, TextQuote, Trash2, X } from 'lucide-react';
 import { applyPolicy, parseAddressList, previewCloudLinks, type AddressDTO, type AttachmentDTO, type CloudShareSettings, type DraftInput, type IdentityDTO, type MessageDTO, type NextcloudFileDTO, type UploadDTO } from '@postwerk/shared';
 import { api, uploadFile } from '../api/client';
-import { accountUrl, invalidateMessages, keys, useAccounts, useNextcloud } from '../api/hooks';
+import { accountUrl, invalidateMessages, keys, useAccounts, useNextcloud, useSnippets } from '../api/hooks';
 import { confirmDialog, toast, useUi, type ComposeState } from '../store/ui';
 import { escapeHtml, formatFullDate, formatSize, isValidEmail } from '../lib/format';
 import { RecipientInput, rememberRecipients } from './RecipientInput';
 import { Spinner, useMenu } from './primitives';
 import { ShareOptionsFields } from './NextcloudSettings';
-import { baseExtensions, CLOUD_SYNC_META, EditorToolbar, readAsDataUrl, signatureToHtml, syncCloudLinks } from './RichEditor';
+import { baseExtensions, CLOUD_SYNC_META, EditorToolbar, readAsDataUrl, signatureToHtml, syncCloudLinks, ToolbarBtn } from './RichEditor';
 import { NextcloudFilePicker } from './NextcloudFilePicker';
 
 interface PendingUpload {
@@ -290,6 +290,8 @@ export function Compose({ state }: { state: ComposeState }) {
   /* ------------------------ Dateien aus der Nextcloud ------------------------ */
   const [pickerOpen, setPickerOpen] = useState(false);
   const attachMenu = useMenu();
+  const snippetMenu = useMenu();
+  const snippets = useSnippets();
 
   const patchUpload = (key: string, patch: Partial<PendingUpload>) =>
     setUploads((list) => list.map((x) => (x.key === key ? { ...x, ...patch } : x)));
@@ -711,7 +713,26 @@ export function Compose({ state }: { state: ComposeState }) {
         </div>
       )}
 
-      <EditorToolbar editor={editor} onImage={() => imageInput.current?.click()} />
+      <EditorToolbar editor={editor} onImage={() => imageInput.current?.click()}>
+        <span className="sep" />
+        <ToolbarBtn
+          title={t('snippets.insert')}
+          onClick={(e) => {
+            // Der Editor behält Fokus und Auswahl (ToolbarBtn verhindert mousedown), focus() setzt sie wieder
+            const list = snippets.data ?? [];
+            snippetMenu.open(e.currentTarget, [
+              ...(list.length
+                ? list.map((s) => ({ label: s.name, icon: <TextQuote size={16} />, onClick: () => editor?.chain().focus().insertContent(s.html).run() }))
+                : [{ label: t('snippets.empty'), onClick: () => {}, disabled: true }]),
+              'sep' as const,
+              { label: t('snippets.manage'), icon: <Settings size={16} />, onClick: () => useUi.getState().openSettings('snippets') },
+            ]);
+          }}
+        >
+          <TextQuote size={16} />
+        </ToolbarBtn>
+      </EditorToolbar>
+      {snippetMenu.element}
       <div className="editor-wrap" onClick={() => editor?.commands.focus()}>
         <EditorContent editor={editor} />
       </div>
