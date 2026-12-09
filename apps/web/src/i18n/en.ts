@@ -101,6 +101,7 @@ const en: Dict = {
     paneBottom: 'Bottom',
     paneOff: 'Off',
     folderPane: 'Folder pane',
+    agendaPane: 'Appointments pane',
     light: 'Light',
     dark: 'Dark',
     system: 'System',
@@ -471,6 +472,12 @@ const en: Dict = {
     copyAddress: 'Copy address',
     copied: 'Address copied',
     noAccount: 'Set up an email account first',
+  },
+  agenda: {
+    title: 'Appointments',
+    collapse: 'Collapse appointments pane',
+    expand: 'Expand appointments pane',
+    openCalendar: 'Open in calendar',
   },
   calendar: {
     title: 'Calendar',

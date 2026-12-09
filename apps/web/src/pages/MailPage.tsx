@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import { ArrowLeft, FolderTree, Inbox, SquarePen } from 'lucide-react';
-import { useAccounts, useMailboxes, useMe, usePrefsMutation } from '../api/hooks';
+import { useAccounts, useMailboxes, useMe, useNextcloud, usePrefsMutation } from '../api/hooks';
 import { useMailActions, useMailRoute } from '../lib/mail';
 import { useUi } from '../store/ui';
 import { TitleBar } from '../components/TitleBar';
@@ -15,6 +15,7 @@ import { Compose } from '../components/Compose';
 import { Splitter } from '../components/primitives';
 import { SettingsDialog } from '../components/SettingsDialog';
 import { ShortcutsDialog } from '../components/ShortcutsDialog';
+import { AgendaPane } from '../components/AgendaPane';
 import { useIsMobile } from '../lib/useIsMobile';
 
 /** Ohne Auswahl: erstes Postfach / Posteingang öffnen */
@@ -116,6 +117,7 @@ export function MailPage() {
   const setMobileView = useUi((s) => s.setMobileView);
   const { messageId, accountId, mailboxId, go, goList } = useMailRoute();
   const isMobile = useIsMobile();
+  const ncConnected = !!useNextcloud().data?.connected;
   const [params, setParams] = useSearchParams();
   const actions = useMailActions();
   useDefaultSelection();
@@ -220,6 +222,7 @@ export function MailPage() {
             </>
           )}
         </div>
+        {!isMobile && ncConnected && <AgendaPane />}
       </div>
 
       {isMobile && (

@@ -99,6 +99,7 @@ const de = {
     paneBottom: 'Unten',
     paneOff: 'Aus',
     folderPane: 'Ordnerbereich',
+    agendaPane: 'Terminübersicht',
     light: 'Hell',
     dark: 'Dunkel',
     system: 'System',
@@ -469,6 +470,12 @@ const de = {
     copyAddress: 'Adresse kopieren',
     copied: 'Adresse kopiert',
     noAccount: 'Richte zuerst ein E-Mail-Konto ein',
+  },
+  agenda: {
+    title: 'Termine',
+    collapse: 'Terminübersicht einklappen',
+    expand: 'Terminübersicht ausklappen',
+    openCalendar: 'Im Kalender öffnen',
   },
   calendar: {
     title: 'Kalender',

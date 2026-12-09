@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Archive,
+  CalendarDays,
   ChevronDown,
   ChevronUp,
   Columns2,
@@ -160,6 +161,7 @@ export function Ribbon() {
               <RBtn large={big} icon={<PanelBottom size={L} />} label={t('ribbon.paneBottom')} active={p.readingPane === 'bottom'} onClick={() => prefs.mutate({ readingPane: 'bottom' })} />
               <RBtn large={big} icon={<PanelRightClose size={L} />} label={t('ribbon.paneOff')} active={p.readingPane === 'off'} onClick={() => prefs.mutate({ readingPane: 'off' })} />
               <RBtn large={big} icon={<PanelLeft size={L} />} label={t('ribbon.folderPane')} active={p.showNavPane} onClick={() => prefs.mutate({ showNavPane: !p.showNavPane })} />
+              <RBtn large={big} icon={<CalendarDays size={L} />} label={t('ribbon.agendaPane')} active={!p.agendaCollapsed} onClick={() => prefs.mutate({ agendaCollapsed: !p.agendaCollapsed })} />
             </Group>
             <Group label={t('ribbon.groupTheme')}>
               <div className="r-stack">

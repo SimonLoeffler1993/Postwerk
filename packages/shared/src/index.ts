@@ -48,6 +48,8 @@ export interface UserPrefs {
   loadRemoteImages: boolean;
   navWidth: number;
   listWidth: number;
+  /** Terminübersicht rechts in der Mail-Ansicht eingeklappt */
+  agendaCollapsed: boolean;
 }
 
 export const DEFAULT_PREFS: UserPrefs = {
@@ -61,6 +63,7 @@ export const DEFAULT_PREFS: UserPrefs = {
   loadRemoteImages: false,
   navWidth: 260,
   listWidth: 380,
+  agendaCollapsed: false,
 };
 
 export interface ImapConfig {
@@ -835,6 +838,7 @@ export const prefsSchema = z
     loadRemoteImages: z.boolean(),
     navWidth: z.number().int().min(160).max(600),
     listWidth: z.number().int().min(240).max(900),
+    agendaCollapsed: z.boolean(),
   })
   .partial();
 

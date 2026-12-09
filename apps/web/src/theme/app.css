@@ -3228,3 +3228,45 @@ table.simple th {
   font-size: 11px;
   color: var(--text-3);
 }
+
+/* Terminübersicht rechts in der Mail-Ansicht */
+.agenda-panel {
+  flex: none;
+  width: 280px;
+  margin-left: var(--gap);
+}
+.agenda-panel.collapsed {
+  width: 40px;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 0;
+}
+.agenda-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 8px 0 14px;
+}
+.agenda-title {
+  flex: 1;
+  font-weight: 600;
+}
+.agenda-panel .mini-month {
+  flex: none;
+}
+.agenda-panel .cal-agenda {
+  padding: 0 8px 16px;
+  border-top: 1px solid var(--border);
+}
+.agenda-panel .cal-agenda h3 {
+  margin-top: 12px;
+}
+.agenda-panel .ag-time {
+  width: 84px;
+  font-size: 12px;
+}
+@media (max-width: 760px) {
+  .agenda-panel {
+    display: none;
+  }
+}
