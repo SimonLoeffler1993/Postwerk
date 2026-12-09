@@ -24,6 +24,7 @@ import {
 import type { ContactDTO, ContactInput } from '@postwerk/shared';
 import { useAddressbooks, useContact, useContacts, useDeleteContact, useNextcloud, useSaveContact } from '../api/hooks';
 import { TitleBar } from '../components/TitleBar';
+import { AppSwitcher } from '../components/AppSwitcher';
 import { SettingsDialog } from '../components/SettingsDialog';
 import { PimNotConnected } from '../components/PimNotConnected';
 import { Avatar, Spinner } from '../components/primitives';
@@ -99,7 +100,7 @@ export function ContactsPage() {
 
   return (
     <div className="app">
-      <TitleBar section="contacts" />
+      <TitleBar section="contacts" sideSwitch={connected} />
       {!nc.data ? (
         <div className="center-fill">
           <Spinner large />
@@ -156,6 +157,7 @@ export function ContactsPage() {
                 </div>
               ))}
             </nav>
+          <AppSwitcher section="contacts" variant="rail" />
           </aside>
           <div className="right-area">
             <section className="panel list-panel" style={{ width: isMobile ? undefined : 340, flex: isMobile ? 1 : 'none' }}>

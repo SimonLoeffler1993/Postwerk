@@ -719,6 +719,8 @@ a {
 /* ------------------------------ Navigation ------------------------------ */
 
 .nav {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 8px 6px 16px;
 }
@@ -2038,6 +2040,41 @@ table.simple th {
 .titlebar .app-switch a.active {
   background: rgba(255, 255, 255, 0.26);
   opacity: 1;
+}
+/* Wechsler unten in der linken Leiste (Desktop); die Liste darüber scrollt */
+.app-rail {
+  flex: none;
+  display: flex;
+  gap: 2px;
+  padding: 6px;
+  border-top: 1px solid var(--border);
+}
+.app-rail a {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  border-radius: var(--radius);
+  color: var(--text-2);
+}
+.app-rail a:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.app-rail a.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+@media (min-width: 761px) {
+  .titlebar .app-switch.side-hidden {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .app-rail {
+    display: none;
+  }
 }
 .titlebar .tb-title {
   flex: 1;

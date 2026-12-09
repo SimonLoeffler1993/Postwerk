@@ -6,6 +6,7 @@ import { useAccounts, useMailboxes, useMe, usePrefsMutation } from '../api/hooks
 import { useMailActions, useMailRoute } from '../lib/mail';
 import { useUi } from '../store/ui';
 import { TitleBar } from '../components/TitleBar';
+import { AppSwitcher } from '../components/AppSwitcher';
 import { Ribbon } from '../components/Ribbon';
 import { NavPane } from '../components/NavPane';
 import { MessageList } from '../components/MessageList';
@@ -176,13 +177,14 @@ export function MailPage() {
 
   return (
     <div className="app">
-      <TitleBar section="mail" />
+      <TitleBar section="mail" sideSwitch={p.showNavPane} />
       <Ribbon />
       <div className="workspace" data-view={view}>
         {(p.showNavPane || isMobile) && (
           <>
             <aside className="panel nav-panel" style={{ width: navW, flex: 'none' }}>
               <NavPane />
+              <AppSwitcher section="mail" variant="rail" />
             </aside>
             <Splitter
               onResize={(d, done) => {
