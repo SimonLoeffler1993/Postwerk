@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import { ArrowLeft, FolderTree, Inbox, SquarePen } from 'lucide-react';
-import { useAccounts, useMailboxes, useMe, usePrefsMutation } from '../api/hooks';
+import { useAccounts, useMailboxes, useMe, useNextcloud, usePrefsMutation } from '../api/hooks';
 import { useMailActions, useMailRoute } from '../lib/mail';
 import { useUi } from '../store/ui';
 import { TitleBar } from '../components/TitleBar';
+import { AppSwitcher } from '../components/AppSwitcher';
 import { Ribbon } from '../components/Ribbon';
 import { NavPane } from '../components/NavPane';
 import { MessageList } from '../components/MessageList';
@@ -14,16 +15,22 @@ import { Compose } from '../components/Compose';
 import { Splitter } from '../components/primitives';
 import { SettingsDialog } from '../components/SettingsDialog';
 import { ShortcutsDialog } from '../components/ShortcutsDialog';
+import { AgendaPane } from '../components/AgendaPane';
 import { useIsMobile } from '../lib/useIsMobile';
 
 /** Ohne Auswahl: erstes Postfach / Posteingang öffnen */
 function useDefaultSelection() {
-  const { accountId, mailboxId, go } = useMailRoute();
+  const { accountId, mailboxId, unified, go } = useMailRoute();
   const { data: accounts } = useAccounts();
-  const target = accountId ?? accounts?.[0]?.id;
+  const target = unified ? undefined : (accountId ?? accounts?.[0]?.id);
   const { data: mailboxes } = useMailboxes(target);
   useEffect(() => {
     if (!accounts?.length) return;
+    // „Alle Posteingänge“ gibt es nur bei mehreren Postfächern
+    if (unified) {
+      if (accounts.length < 2) go(accounts[0].id, undefined, undefined, { replace: true });
+      return;
+    }
     if (accountId && !accounts.some((a) => a.id === accountId)) {
       go(accounts[0].id, undefined, undefined, { replace: true });
       return;
@@ -32,7 +39,7 @@ function useDefaultSelection() {
       const inbox = mailboxes.find((m) => m.role === 'inbox') ?? mailboxes[0];
       go(target, inbox.id, undefined, { replace: true });
     }
-  }, [accounts, accountId, mailboxId, mailboxes, target, go]);
+  }, [accounts, accountId, mailboxId, mailboxes, target, unified, go]);
 }
 
 function useShortcuts() {
@@ -108,8 +115,9 @@ export function MailPage() {
   const compose = useUi((s) => s.compose);
   const mobileView = useUi((s) => s.mobileView);
   const setMobileView = useUi((s) => s.setMobileView);
-  const { messageId, accountId, mailboxId, go } = useMailRoute();
+  const { messageId, accountId, mailboxId, go, goList } = useMailRoute();
   const isMobile = useIsMobile();
+  const ncConnected = !!useNextcloud().data?.connected;
   const [params, setParams] = useSearchParams();
   const actions = useMailActions();
   useDefaultSelection();
@@ -160,7 +168,7 @@ export function MailPage() {
     <section className="panel reader-panel" style={{ flex: 1 }} aria-label="Lesebereich">
       {pane === 'off' && !isMobile && messageId && !compose && (
         <div style={{ padding: '6px 8px 0' }}>
-          <button className="btn ghost small" onClick={() => accountId && mailboxId && go(accountId, mailboxId)}>
+          <button className="btn ghost small" onClick={goList}>
             <ArrowLeft size={16} /> {t('common.back')}
           </button>
         </div>
@@ -171,13 +179,14 @@ export function MailPage() {
 
   return (
     <div className="app">
-      <TitleBar section="mail" />
+      <TitleBar section="mail" sideSwitch={p.showNavPane} />
       <Ribbon />
       <div className="workspace" data-view={view}>
         {(p.showNavPane || isMobile) && (
           <>
             <aside className="panel nav-panel" style={{ width: navW, flex: 'none' }}>
               <NavPane />
+              <AppSwitcher section="mail" variant="rail" />
             </aside>
             <Splitter
               onResize={(d, done) => {
@@ -213,6 +222,7 @@ export function MailPage() {
             </>
           )}
         </div>
+        {!isMobile && ncConnected && <AgendaPane />}
       </div>
 
       {isMobile && (

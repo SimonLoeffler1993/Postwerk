@@ -2,45 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEditor, EditorContent, type Editor } from '@tiptap/react';
-import StarterKit from '@tiptap/starter-kit';
-import TextAlign from '@tiptap/extension-text-align';
-import Image from '@tiptap/extension-image';
-import { Placeholder } from '@tiptap/extensions';
-import {
-  AlignCenter,
-  AlignLeft,
-  AlignRight,
-  Bold,
-  Cloud,
-  File as FileIcon,
-  ImagePlus,
-  Italic,
-  Link as LinkIcon,
-  List,
-  ListOrdered,
-  Maximize2,
-  Minimize2,
-  Paperclip,
-  Quote,
-  Redo2,
-  RemoveFormatting,
-  Save,
-  SlidersHorizontal,
-  Send,
-  Strikethrough,
-  Trash2,
-  Underline as UnderlineIcon,
-  Undo2,
-  X,
-} from 'lucide-react';
-import { parseAddressList, type AddressDTO, type AttachmentDTO, type CloudShareSettings, type DraftInput, type IdentityDTO, type MessageDTO, type UploadDTO } from '@postwerk/shared';
+import { ChevronDown, Cloud, CloudDownload, File as FileIcon, Maximize2, Minimize2, Paperclip, Save, Settings, SlidersHorizontal, Send, TextQuote, Trash2, X } from 'lucide-react';
+import { applyPolicy, parseAddressList, previewCloudLinks, type AddressDTO, type AttachmentDTO, type CloudShareSettings, type DraftInput, type IdentityDTO, type MessageDTO, type NextcloudFileDTO, type UploadDTO } from '@postwerk/shared';
 import { api, uploadFile } from '../api/client';
-import { accountUrl, keys, useAccounts, useNextcloud } from '../api/hooks';
+import { accountUrl, invalidateMessages, keys, useAccounts, useNextcloud, useSnippets } from '../api/hooks';
 import { confirmDialog, toast, useUi, type ComposeState } from '../store/ui';
 import { escapeHtml, formatFullDate, formatSize, isValidEmail } from '../lib/format';
 import { RecipientInput, rememberRecipients } from './RecipientInput';
-import { Spinner } from './primitives';
+import { Spinner, useMenu } from './primitives';
 import { ShareOptionsFields } from './NextcloudSettings';
+import { baseExtensions, CLOUD_SYNC_META, EditorToolbar, readAsDataUrl, signatureToHtml, syncCloudLinks, ToolbarBtn } from './RichEditor';
+import { NextcloudFilePicker } from './NextcloudFilePicker';
 
 interface PendingUpload {
   key: string;
@@ -51,7 +23,14 @@ interface PendingUpload {
   error?: string;
   /** wird beim Senden in die Nextcloud geladen und als Link eingefügt */
   cloud: boolean;
+  /** Datei liegt bereits in der Nextcloud (Pfad) – als Link wird das Original freigegeben */
+  ncPath?: string;
+  /** Nextcloud-Datei wird gerade als Anhang geholt */
+  importing?: boolean;
 }
+
+/** Anhang ist versandbereit (hochgeladen bzw. Nextcloud-Datei als Link) */
+const isReady = (u: PendingUpload) => !u.importing && (!!u.upload || (!!u.ncPath && u.cloud));
 
 const MB = 1024 * 1024;
 
@@ -64,8 +43,44 @@ function cleanQuotedHtml(html: string): string {
   return html.replace(/<img[^>]+(src="\/api\/[^"]*"|data-blocked-src="[^"]*")[^>]*>/gi, '');
 }
 
+/** Signatur-Block; der Trenner "-- " steht außerhalb (siehe insertBeforeSignature im Server) */
 function sigHtml(identity?: IdentityDTO) {
-  return identity?.signatureHtml ? `<p></p><p>-- </p>${identity.signatureHtml}` : '';
+  const sig = signatureToHtml(identity?.signatureHtml ?? '');
+  return sig ? `<p></p><p>-- </p><div data-signature="">${sig}</div>` : '';
+}
+
+/**
+ * Ersetzt die Signatur im Editor durch die der Identität. Ohne vorhandenen
+ * Signatur-Block wird sie nur mit `insertIfMissing` (nach dem ersten Absatz) eingefügt.
+ */
+function applySignature(editor: Editor, identity: IdentityDTO | undefined, insertIfMissing = false) {
+  const sig = signatureToHtml(identity?.signatureHtml ?? '');
+  const { doc } = editor.state;
+  let pos = -1;
+  let size = 0;
+  doc.descendants((node, p) => {
+    if (pos >= 0) return false;
+    if (node.type.name === 'signature') {
+      pos = p;
+      size = node.nodeSize;
+      return false;
+    }
+    return true;
+  });
+  const parseOptions = { preserveWhitespace: false as const };
+  if (pos < 0) {
+    if (!insertIfMissing || !sig || !doc.firstChild) return;
+    editor.commands.insertContentAt(doc.firstChild.nodeSize, sigHtml(identity), { parseOptions });
+    return;
+  }
+  if (sig) {
+    editor.commands.insertContentAt({ from: pos, to: pos + size }, `<div data-signature="">${sig}</div>`, { parseOptions });
+    return;
+  }
+  // Keine Signatur: Block samt Trenner "-- " entfernen
+  const before = doc.resolve(pos).nodeBefore;
+  const from = before?.type.name === 'paragraph' && before.textContent.trim() === '--' ? pos - before.nodeSize : pos;
+  editor.commands.deleteRange({ from, to: pos + size });
 }
 
 function prefixed(subject: string, prefix: string) {
@@ -77,113 +92,8 @@ function prefixed(subject: string, prefix: string) {
   return re.test(base) && /^(fwd?|wg)\s*:/i.test(base) ? base : prefix + base;
 }
 
-function ToolbarBtn({
-  on,
-  title,
-  onClick,
-  children,
-}: {
-  on?: boolean;
-  title: string;
-  onClick: () => void;
-  children: React.ReactNode;
-}) {
-  return (
-    <button type="button" className={`icon-btn${on ? ' on' : ''}`} title={title} aria-label={title} aria-pressed={on} onMouseDown={(e) => e.preventDefault()} onClick={onClick}>
-      {children}
-    </button>
-  );
-}
-
-function EditorToolbar({ editor, onImage }: { editor: Editor | null; onImage: () => void }) {
-  const { t } = useTranslation();
-  const [, force] = useState(0);
-  useEffect(() => {
-    if (!editor) return;
-    const update = () => force((x) => x + 1);
-    editor.on('transaction', update);
-    return () => {
-      editor.off('transaction', update);
-    };
-  }, [editor]);
-  if (!editor) return null;
-  const c = () => editor.chain().focus();
-  return (
-    <div className="editor-toolbar" role="toolbar">
-      <ToolbarBtn title={t('compose.undo')} onClick={() => c().undo().run()}>
-        <Undo2 size={16} />
-      </ToolbarBtn>
-      <ToolbarBtn title={t('compose.redo')} onClick={() => c().redo().run()}>
-        <Redo2 size={16} />
-      </ToolbarBtn>
-      <span className="sep" />
-      <ToolbarBtn on={editor.isActive('bold')} title={t('compose.bold')} onClick={() => c().toggleBold().run()}>
-        <Bold size={16} />
-      </ToolbarBtn>
-      <ToolbarBtn on={editor.isActive('italic')} title={t('compose.italic')} onClick={() => c().toggleItalic().run()}>
-        <Italic size={16} />
-      </ToolbarBtn>
-      <ToolbarBtn on={editor.isActive('underline')} title={t('compose.underline')} onClick={() => c().toggleUnderline().run()}>
-        <UnderlineIcon size={16} />
-      </ToolbarBtn>
-      <ToolbarBtn on={editor.isActive('strike')} title={t('compose.strike')} onClick={() => c().toggleStrike().run()}>
-        <Strikethrough size={16} />
-      </ToolbarBtn>
-      <span className="sep" />
-      <ToolbarBtn on={editor.isActive('bulletList')} title={t('compose.bulletList')} onClick={() => c().toggleBulletList().run()}>
-        <List size={16} />
-      </ToolbarBtn>
-      <ToolbarBtn on={editor.isActive('orderedList')} title={t('compose.orderedList')} onClick={() => c().toggleOrderedList().run()}>
-        <ListOrdered size={16} />
-      </ToolbarBtn>
-      <ToolbarBtn on={editor.isActive('blockquote')} title={t('compose.quote')} onClick={() => c().toggleBlockquote().run()}>
-        <Quote size={16} />
-      </ToolbarBtn>
-      <span className="sep" />
-      <ToolbarBtn on={editor.isActive({ textAlign: 'left' })} title={t('compose.alignLeft')} onClick={() => c().setTextAlign('left').run()}>
-        <AlignLeft size={16} />
-      </ToolbarBtn>
-      <ToolbarBtn on={editor.isActive({ textAlign: 'center' })} title={t('compose.alignCenter')} onClick={() => c().setTextAlign('center').run()}>
-        <AlignCenter size={16} />
-      </ToolbarBtn>
-      <ToolbarBtn on={editor.isActive({ textAlign: 'right' })} title={t('compose.alignRight')} onClick={() => c().setTextAlign('right').run()}>
-        <AlignRight size={16} />
-      </ToolbarBtn>
-      <span className="sep" />
-      <ToolbarBtn
-        on={editor.isActive('link')}
-        title={t('compose.link')}
-        onClick={() => {
-          const prev = editor.getAttributes('link').href as string | undefined;
-          const url = window.prompt(t('compose.linkPrompt'), prev ?? 'https://');
-          if (url === null) return;
-          if (!url) c().extendMarkRange('link').unsetLink().run();
-          else c().extendMarkRange('link').setLink({ href: url }).run();
-        }}
-      >
-        <LinkIcon size={16} />
-      </ToolbarBtn>
-      <ToolbarBtn title={t('compose.image')} onClick={onImage}>
-        <ImagePlus size={16} />
-      </ToolbarBtn>
-      <ToolbarBtn title={t('compose.clearFormat')} onClick={() => c().unsetAllMarks().clearNodes().run()}>
-        <RemoveFormatting size={16} />
-      </ToolbarBtn>
-    </div>
-  );
-}
-
-function readAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(r.result as string);
-    r.onerror = reject;
-    r.readAsDataURL(file);
-  });
-}
-
 export function Compose({ state }: { state: ComposeState }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const qc = useQueryClient();
   const { data: accounts } = useAccounts();
   const closeCompose = useUi((s) => s.closeCompose);
@@ -311,16 +221,11 @@ export function Compose({ state }: { state: ComposeState }) {
   const imageInput = useRef<HTMLInputElement>(null);
 
   const editor = useEditor({
-    extensions: [
-      StarterKit.configure({ link: { openOnClick: false, autolink: true, defaultProtocol: 'https' } }),
-      TextAlign.configure({ types: ['heading', 'paragraph'] }),
-      Image.configure({ allowBase64: true, inline: false }),
-      Placeholder.configure({ placeholder: t('compose.bodyPlaceholder') }),
-    ],
+    extensions: baseExtensions(t('compose.bodyPlaceholder'), { cloudLinks: true }),
     content: init.html,
     autofocus: state.mode === 'new' && !state.to ? false : 'start',
-    onUpdate: () => {
-      dirty.current = true;
+    onUpdate: ({ transaction }) => {
+      if (!transaction.getMeta(CLOUD_SYNC_META)) dirty.current = true;
     },
     editorProps: {
       handlePaste: (_view, event) => {
@@ -332,6 +237,16 @@ export function Compose({ state }: { state: ComposeState }) {
       },
     },
   });
+
+  // Waren die Konten beim Öffnen noch nicht geladen, fehlt die Signatur → nachreichen
+  const sigApplied = useRef(!!initialIdentity);
+  useEffect(() => {
+    if (sigApplied.current || !editor || !initialIdentity) return;
+    sigApplied.current = true;
+    if (state.mode === 'draft' || dirty.current) return;
+    applySignature(editor, initialIdentity, true);
+    dirty.current = false;
+  }, [editor, initialIdentity, state.mode]);
 
   const insertImage = async (file: File) => {
     if (file.size > 5 * 1024 * 1024) {
@@ -372,9 +287,46 @@ export function Compose({ state }: { state: ComposeState }) {
     }
   }, [nc, t]);
 
-  const toggleCloud = (key: string) => {
+  /* ------------------------ Dateien aus der Nextcloud ------------------------ */
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const attachMenu = useMenu();
+  const snippetMenu = useMenu();
+  const snippets = useSnippets();
+
+  const patchUpload = (key: string, patch: Partial<PendingUpload>) =>
+    setUploads((list) => list.map((x) => (x.key === key ? { ...x, ...patch } : x)));
+
+  /** Nextcloud-Datei serverseitig in den Upload-Speicher holen (für einen normalen Anhang) */
+  const importFromCloud = (key: string, path: string) => {
+    patchUpload(key, { importing: true, error: undefined });
+    api
+      .post<UploadDTO>('/api/nextcloud/files/import', { path })
+      .then((upload) => patchUpload(key, { upload, importing: false, progress: 1 }))
+      .catch((e: Error) => patchUpload(key, { importing: false, error: e.message }));
+  };
+
+  const addCloudFiles = (files: NextcloudFileDTO[]) => {
+    setPickerOpen(false);
+    if (!nc?.connected) return;
     dirty.current = true;
-    setUploads((list) => list.map((x) => (x.key === key && !forcedCloud(x.size) ? { ...x, cloud: !x.cloud } : x)));
+    for (const f of files) {
+      const cloud = f.size > nc.settings.thresholdMb * MB || f.size > nc.maxUploadMb * MB;
+      const key = `nc-${f.path}-${Math.random()}`;
+      setUploads((u) => [...u, { key, name: f.name, size: f.size, progress: 0, cloud, ncPath: f.path }]);
+      if (!cloud) importFromCloud(key, f.path);
+    }
+  };
+
+  const toggleCloud = (key: string) => {
+    const x = uploads.find((u) => u.key === key);
+    if (!x || forcedCloud(x.size)) return;
+    dirty.current = true;
+    const cloud = !x.cloud;
+    if (!x.ncPath) return patchUpload(key, { cloud });
+    // Nextcloud-Datei: als Link braucht es keine Kopie, als Anhang wird sie geholt
+    if (cloud && x.upload) void api.del(`/api/uploads/${x.upload.id}`).catch(() => undefined);
+    patchUpload(key, { cloud, error: undefined, upload: cloud ? undefined : x.upload });
+    if (!cloud && !x.upload && !x.importing) importFromCloud(key, x.ncPath);
   };
 
   const removeUpload = (key: string) => {
@@ -394,7 +346,8 @@ export function Compose({ state }: { state: ComposeState }) {
       subject,
       html,
       uploads: uploads.filter((u) => u.upload && !u.cloud).map((u) => u.upload!.id),
-      cloudUploads: uploads.filter((u) => u.upload && u.cloud).map((u) => u.upload!.id),
+      cloudUploads: uploads.filter((u) => u.upload && u.cloud && !u.ncPath).map((u) => u.upload!.id),
+      cloudFiles: uploads.filter((u) => u.ncPath && u.cloud && !u.error).map((u) => u.ncPath!),
       cloudShare: shareOverride ?? undefined,
       forwardAttachments: src && forward.length ? { messageId: src.id, attachmentIds: forward.map((a) => a.id) } : null,
       inReplyTo: state.mode === 'reply' || state.mode === 'replyAll' ? src?.messageIdHeader ?? null : state.mode === 'draft' ? src?.inReplyTo ?? null : null,
@@ -409,8 +362,18 @@ export function Compose({ state }: { state: ComposeState }) {
     };
   };
 
-  const pendingUploads = uploads.some((u) => !u.upload && !u.error);
-  const hasCloud = uploads.some((u) => u.cloud && u.upload);
+  /* ------------------- Vorschau der Nextcloud-Links ------------------- */
+  // Der Block steht schon beim Verfassen im Text – so, wie er beim Empfänger ankommt
+  // (syncCloudLinks ändert das Dokument nur, wenn sich die Vorschau tatsächlich unterscheidet)
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const share = nc?.connected ? applyPolicy(shareOverride ?? nc.settings.share, nc.policy) : null;
+    const files = uploads.filter((u) => u.cloud && !u.error).map((u) => ({ filename: u.name, size: u.size }));
+    syncCloudLinks(editor, share ? previewCloudLinks(files, share) : [], i18n.language === 'en' ? 'en' : 'de', t('compose.cloudPreview'));
+  }, [editor, uploads, shareOverride, nc, i18n.language, t]);
+
+  const pendingUploads = uploads.some((u) => !isReady(u) && !u.error);
+  const hasCloud = uploads.some((u) => u.cloud && isReady(u));
 
   const saveDraft = async (silent = false) => {
     if (!accountId || savingDraft) return;
@@ -456,7 +419,7 @@ export function Compose({ state }: { state: ComposeState }) {
       toast(t('compose.sent'));
       dirty.current = false;
       closeCompose();
-      void qc.invalidateQueries({ queryKey: ['messages', accountId] });
+      invalidateMessages(qc, accountId);
       void qc.invalidateQueries({ queryKey: keys.mailboxes(accountId) });
     } catch (e) {
       toast((e as Error).message, { kind: 'error' });
@@ -524,8 +487,21 @@ export function Compose({ state }: { state: ComposeState }) {
         <button className="btn primary" onClick={() => void send()} disabled={sending}>
           {sending ? <Spinner /> : <Send size={16} />} {sending ? t(hasCloud ? 'compose.uploadingCloud' : 'compose.sending') : t('compose.send')}
         </button>
-        <button className="btn ghost" onClick={() => fileInput.current?.click()} title={t('compose.attach')}>
+        <button
+          className="btn ghost"
+          title={t('compose.attach')}
+          aria-haspopup={nc?.connected ? 'menu' : undefined}
+          onClick={(e) => {
+            // Mit Nextcloud: Quelle im Menü wählen, sonst direkt der Dateidialog
+            if (!nc?.connected) return fileInput.current?.click();
+            attachMenu.open(e.currentTarget, [
+              { label: t('compose.attachLocal'), icon: <Paperclip size={16} />, onClick: () => fileInput.current?.click() },
+              { label: t('compose.fromNextcloud'), icon: <CloudDownload size={16} />, onClick: () => setPickerOpen(true) },
+            ]);
+          }}
+        >
           <Paperclip size={16} /> <span className="hide-mobile">{t('compose.attach')}</span>
+          {nc?.connected && <ChevronDown size={14} />}
         </button>
         <button
           className="btn ghost"
@@ -542,6 +518,8 @@ export function Compose({ state }: { state: ComposeState }) {
         <button className="icon-btn" title={t('compose.discard')} onClick={() => void discard()}>
           <Trash2 size={16} />
         </button>
+        {attachMenu.element}
+        {pickerOpen && <NextcloudFilePicker onPick={addCloudFiles} onClose={() => setPickerOpen(false)} />}
         <input ref={fileInput} type="file" multiple hidden onChange={(e) => (addFiles([...(e.target.files ?? [])]), (e.target.value = ''))} />
         <input
           ref={imageInput}
@@ -563,6 +541,7 @@ export function Compose({ state }: { state: ComposeState }) {
             value={identityId ?? ''}
             onChange={(e) => {
               setIdentityId(e.target.value);
+              if (editor) applySignature(editor, identities.find((i) => i.id === e.target.value));
               dirty.current = true;
             }}
           >
@@ -632,68 +611,128 @@ export function Compose({ state }: { state: ComposeState }) {
             const forced = forcedCloud(u.size);
             return (
               <div key={u.key} className={`attachment${u.cloud ? ' cloud' : ''}`} title={u.error ?? (forced ? t('compose.tooLargeForAttachment', { max: nc?.maxUploadMb }) : undefined)}>
-                {u.upload || u.error ? u.cloud ? <Cloud size={18} className="a-icon" /> : <FileIcon size={18} className="a-icon" /> : <Spinner />}
-                <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                {isReady(u) || u.error ? u.cloud ? <Cloud size={18} className="a-icon" /> : <FileIcon size={18} className="a-icon" /> : <Spinner />}
+                <span className="a-body">
                   <span className="a-name" style={u.error ? { color: 'var(--danger)' } : undefined}>
                     {u.name}
                   </span>
                   <span className="a-size">
-                    {u.error ? u.error : u.upload ? formatSize(u.size) : `${Math.round(u.progress * 100)} %`}
-                    {!u.error && u.cloud && ` · ${t('compose.cloudLink')}`}
+                    {u.error ? u.error : isReady(u) || u.ncPath ? formatSize(u.size) : `${Math.round(u.progress * 100)} %`}
+                    {nc?.connected && !u.error && ` · ${u.cloud ? t('compose.cloudLink') : t('compose.attachmentLabel')}`}
                   </span>
+                  {nc?.connected && forced && (
+                    <span className="a-mode">
+                      <Cloud size={12} /> {t('compose.linkOnly')}
+                    </span>
+                  )}
                 </span>
-                {nc?.connected && !u.error && (
-                  <button
-                    className={`icon-btn a-toggle${u.cloud ? ' active' : ''}`}
-                    onClick={() => toggleCloud(u.key)}
-                    disabled={forced}
-                    title={forced ? t('compose.tooLargeForAttachment', { max: nc.maxUploadMb }) : u.cloud ? t('compose.asAttachment') : t('compose.asLink')}
-                    aria-label={u.cloud ? t('compose.asAttachment') : t('compose.asLink')}
-                    aria-pressed={u.cloud}
-                  >
-                    {u.cloud ? <Paperclip size={14} /> : <Cloud size={14} />}
-                  </button>
-                )}
                 <button className="icon-btn a-remove" onClick={() => removeUpload(u.key)} aria-label={t('common.delete')}>
                   <X size={14} />
                 </button>
               </div>
             );
           })}
-          {nc?.connected && uploads.some((u) => u.cloud && !u.error) && (
+          {nc?.connected && uploads.length > 0 && (
             <button className={`btn ghost small share-options-btn${shareOverride ? ' active' : ''}`} onClick={() => setShareOpen((o) => !o)} aria-expanded={shareOpen}>
-              <SlidersHorizontal size={14} /> {t('compose.shareOptions')}
+              <SlidersHorizontal size={14} /> {t('compose.sendOptions')}
             </button>
           )}
         </div>
       )}
-      {shareOpen && nc?.connected && uploads.some((u) => u.cloud && !u.error) && (
+      {shareOpen && nc?.connected && uploads.length > 0 && (
         <div className="share-options-panel">
           <div className="share-options-head">
-            <strong>{t('compose.shareOptions')}</strong>
+            <strong>{t('compose.sendOptions')}</strong>
             <span className="muted">{t('compose.shareOptionsHint')}</span>
             <span className="grow" />
-            {shareOverride && (
-              <button className="btn ghost small" onClick={() => setShareOverride(null)}>
-                {t('compose.shareDefaults')}
-              </button>
-            )}
             <button className="icon-btn" onClick={() => setShareOpen(false)} aria-label={t('common.close')}>
               <X size={14} />
             </button>
           </div>
-          <ShareOptionsFields
-            value={shareOverride ?? nc.settings.share}
-            onChange={(patch) => {
-              dirty.current = true;
-              setShareOverride((cur) => ({ ...(cur ?? nc.settings.share), ...patch }));
-            }}
-            policy={nc.policy}
-          />
+          {/* Versandart pro Datei */}
+          <div className="send-modes">
+            {uploads.map((u) => (
+              <div key={u.key} className="send-mode-row">
+                <span className="send-mode-name" title={u.name}>
+                  {u.name}
+                </span>
+                {forcedCloud(u.size) ? (
+                  <span className="muted">
+                    <Cloud size={12} /> {t('compose.linkOnly')}
+                  </span>
+                ) : u.error && !u.ncPath ? (
+                  <span className="muted">{u.error}</span>
+                ) : (
+                  <div className="segmented small" role="radiogroup" aria-label={u.name}>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={!u.cloud}
+                      className={u.cloud ? '' : 'active'}
+                      disabled={u.importing}
+                      onClick={() => u.cloud && toggleCloud(u.key)}
+                    >
+                      <Paperclip size={13} /> {t('compose.attachmentLabel')}
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={u.cloud}
+                      className={u.cloud ? 'active' : ''}
+                      disabled={u.importing}
+                      onClick={() => !u.cloud && toggleCloud(u.key)}
+                    >
+                      <Cloud size={13} /> {t('compose.cloudLink')}
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+          {uploads.some((u) => u.cloud && !u.error) && (
+            <>
+              <div className="share-options-head share-links-head">
+                <strong>{t('compose.shareOptions')}</strong>
+                <span className="grow" />
+                {shareOverride && (
+                  <button className="btn ghost small" onClick={() => setShareOverride(null)}>
+                    {t('compose.shareDefaults')}
+                  </button>
+                )}
+              </div>
+              <ShareOptionsFields
+                value={shareOverride ?? nc.settings.share}
+                onChange={(patch) => {
+                  dirty.current = true;
+                  setShareOverride((cur) => ({ ...(cur ?? nc.settings.share), ...patch }));
+                }}
+                policy={nc.policy}
+              />
+            </>
+          )}
         </div>
       )}
 
-      <EditorToolbar editor={editor} onImage={() => imageInput.current?.click()} />
+      <EditorToolbar editor={editor} onImage={() => imageInput.current?.click()}>
+        <span className="sep" />
+        <ToolbarBtn
+          title={t('snippets.insert')}
+          onClick={(e) => {
+            // Der Editor behält Fokus und Auswahl (ToolbarBtn verhindert mousedown), focus() setzt sie wieder
+            const list = snippets.data ?? [];
+            snippetMenu.open(e.currentTarget, [
+              ...(list.length
+                ? list.map((s) => ({ label: s.name, icon: <TextQuote size={16} />, onClick: () => editor?.chain().focus().insertContent(s.html).run() }))
+                : [{ label: t('snippets.empty'), onClick: () => {}, disabled: true }]),
+              'sep' as const,
+              { label: t('snippets.manage'), icon: <Settings size={16} />, onClick: () => useUi.getState().openSettings('snippets') },
+            ]);
+          }}
+        >
+          <TextQuote size={16} />
+        </ToolbarBtn>
+      </EditorToolbar>
+      {snippetMenu.element}
       <div className="editor-wrap" onClick={() => editor?.commands.focus()}>
         <EditorContent editor={editor} />
       </div>

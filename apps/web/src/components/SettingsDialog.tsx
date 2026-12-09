@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, Cloud, Info, Mail, Palette, Plus, Shield, Users, Download, ChevronRight, Trash2, UsersRound, Pencil } from 'lucide-react';
+import { Bell, Cloud, Info, Mail, Palette, Plus, Shield, Users, Download, ChevronRight, Trash2, UsersRound, Pencil, TextQuote } from 'lucide-react';
 import type { GroupDTO, Protocol, UserDTO } from '@postwerk/shared';
 import { api } from '../api/client';
 import { useAccounts, useMe, usePrefsMutation, useSetupStatus } from '../api/hooks';
@@ -12,9 +12,10 @@ import { setLanguage } from '../i18n';
 import { Dialog, Spinner } from './primitives';
 import { AccountEditor } from './AccountEditor';
 import { NextcloudSection } from './NextcloudSettings';
+import { SnippetsSection } from './SnippetSettings';
 import { getInstallPrompt, isStandalone } from '../lib/install';
 
-type Section = 'accounts' | 'nextcloud' | 'appearance' | 'notifications' | 'security' | 'users' | 'groups' | 'about';
+type Section = 'accounts' | 'snippets' | 'nextcloud' | 'appearance' | 'notifications' | 'security' | 'users' | 'groups' | 'about';
 
 export const PROTOCOL_LABEL: Record<Protocol, string> = { imap: 'IMAP/SMTP', jmap: 'JMAP', eas: 'ActiveSync' };
 
@@ -29,6 +30,7 @@ export function SettingsDialog() {
   const go = (s: string) => setOpen(s);
   const items: { key: Section; icon: React.ReactNode; label: string; admin?: boolean }[] = [
     { key: 'accounts', icon: <Mail size={18} />, label: t('settings.accounts') },
+    { key: 'snippets', icon: <TextQuote size={18} />, label: t('snippets.title') },
     { key: 'nextcloud', icon: <Cloud size={18} />, label: t('nextcloud.title') },
     { key: 'appearance', icon: <Palette size={18} />, label: t('settings.appearance') },
     { key: 'notifications', icon: <Bell size={18} />, label: t('settings.notifications') },
@@ -52,6 +54,7 @@ export function SettingsDialog() {
         </div>
         <div className="settings-content">
           {section === 'accounts' && <AccountsSection sub={sub} go={go} />}
+          {section === 'snippets' && <SnippetsSection />}
           {section === 'nextcloud' && <NextcloudSection />}
           {section === 'appearance' && <AppearanceSection />}
           {section === 'notifications' && <NotificationsSection />}
@@ -138,7 +141,7 @@ function AppearanceSection() {
                 onClick={() => prefs.mutate({ accent: a.value })}
               />
             ))}
-            <label className="swatch" style={{ background: 'conic-gradient(red, yellow, lime, aqua, blue, magenta, red)', position: 'relative' }} title="Eigene Farbe">
+            <label className="swatch" style={{ background: 'conic-gradient(red, yellow, lime, aqua, blue, magenta, red)', position: 'relative' }} title={t('settings.customColor')}>
               <input
                 type="color"
                 value={p.accent}
@@ -222,7 +225,15 @@ function NotificationsSection() {
       }
     } catch (e) {
       const msg = (e as Error).message;
-      toast(msg === 'denied' ? t('settings.pushDenied') : msg === 'unsupported' ? t('settings.pushUnsupported') : msg, { kind: 'error' });
+      const text =
+        msg === 'denied'
+          ? t('settings.pushDenied')
+          : msg === 'unsupported'
+            ? t('settings.pushUnsupported')
+            : msg === 'service'
+              ? t('settings.pushServiceError')
+              : msg;
+      toast(text, { kind: 'error' });
     } finally {
       setBusy(false);
     }

@@ -86,13 +86,18 @@ export class NextcloudClient {
     return new NextcloudClient(c.serverUrl, { loginName: c.loginName, appPassword: c.appPassword, userId: c.userId }, allowSelfSigned);
   }
 
-  request(method: string, target: string, opts: RequestOptions = {}): Promise<RawResponse> {
+  private prepare(target: string, opts: RequestOptions) {
     const url = new URL(target.startsWith('http') ? target : this.baseUrl + target);
     const mod = url.protocol === 'http:' ? http : https;
     const headers: Record<string, string> = { 'User-Agent': USER_AGENT, ...opts.headers };
     if (opts.auth !== false && this.creds) {
       headers.Authorization = `Basic ${Buffer.from(`${this.creds.loginName}:${this.creds.appPassword}`, 'utf8').toString('base64')}`;
     }
+    return { url, mod, headers };
+  }
+
+  request(method: string, target: string, opts: RequestOptions = {}): Promise<RawResponse> {
+    const { url, mod, headers } = this.prepare(target, opts);
     const body = opts.body;
     if (typeof body === 'string' || Buffer.isBuffer(body)) headers['Content-Length'] = String(Buffer.byteLength(body));
     else if (body && opts.length !== undefined) headers['Content-Length'] = String(opts.length);
@@ -205,8 +210,42 @@ export class NextcloudClient {
   }
 
   private dav(path: string) {
+    return this.filesPath(path);
+  }
+
+  /** WebDAV-URL-Pfad einer Datei (relativ zur Server-Adresse) */
+  filesPath(path: string) {
     if (!this.creds) throw new NextcloudError('Nicht verbunden');
     return `/remote.php/dav/files/${encodeURIComponent(this.creds.userId)}/${davPath(path)}`;
+  }
+
+  /** Datei als Stream herunterladen (wird nicht im Speicher gepuffert) */
+  download(path: string): Promise<{ stream: http.IncomingMessage; size: number; contentType: string }> {
+    const { url, mod, headers } = this.prepare(this.filesPath(path), {});
+    return new Promise((resolve, reject) => {
+      const req = mod.request(url, { method: 'GET', headers, rejectUnauthorized: !this.allowSelfSigned }, (res) => {
+        const status = res.statusCode ?? 0;
+        if (status === 200) {
+          resolve({
+            stream: res,
+            size: Number(res.headers['content-length'] ?? 0),
+            contentType: String(res.headers['content-type'] ?? 'application/octet-stream').split(';')[0].trim(),
+          });
+          return;
+        }
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('error', reject);
+        res.on('end', () => {
+          if (status === 404) reject(new HttpError(404, 'Datei nicht gefunden – evtl. wurde sie inzwischen verschoben', 'not_found'));
+          else reject(davError({ status, headers: res.headers, body: Buffer.concat(chunks) }, 'Herunterladen fehlgeschlagen'));
+        });
+      });
+      // Abbruch erst, wenn so lange keine Daten fließen
+      req.setTimeout(UPLOAD_IDLE_MS, () => req.destroy(new NextcloudError('Zeitüberschreitung beim Herunterladen')));
+      req.on('error', (e) => reject(e instanceof HttpError ? e : connectionError(e)));
+      req.end();
+    });
   }
 
   /** Ordner samt übergeordneter Ordner anlegen (vorhandene werden übersprungen) */
@@ -264,6 +303,10 @@ export class NextcloudClient {
       await this.ocs('PUT', `/ocs/v2.php/apps/files_sharing/api/v1/shares/${encodeURIComponent(String(created.id))}`, update);
     }
     return { id: String(created.id), url: created.url, expiration: created.expiration ? created.expiration.slice(0, 10) : null };
+  }
+
+  async deleteShare(id: string): Promise<void> {
+    await this.ocs('DELETE', `/ocs/v2.php/apps/files_sharing/api/v1/shares/${encodeURIComponent(id)}`);
   }
 }
 

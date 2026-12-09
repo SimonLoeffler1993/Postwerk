@@ -17,6 +17,7 @@ import {
 import { applyContact, contactFields, parseVcard } from '../src/services/nextcloud/vcard.js';
 import { buildRaw, parseRaw } from '../src/mail/mime.js';
 import { findCalendarPart } from '../src/services/nextcloud/invitations.js';
+import { parseMultistatus, text } from '../src/services/nextcloud/dav.js';
 
 const ev = (e: Partial<EventInput> & Pick<EventInput, 'start' | 'end'>): EventInput =>
   eventInputSchema.parse({ allDay: false, timezone: 'Europe/Berlin', title: 'Termin', ...e });
@@ -182,6 +183,18 @@ describe('vCard', () => {
     expect(vcard).toContain('ADR;TYPE=HOME:;;Hauptstr. 1;Berlin;;10115;DE');
     expect(vcard).toContain('EMAIL;TYPE=INTERNET,HOME:max@privat.de');
     expect(contactFields(parseVcard(vcard)).birthday).toBe('--05-03');
+  });
+
+  it('liest address-data mit numerischen Entities wie von Nextcloud (&#13;)', () => {
+    const xml =
+      '<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:response><d:href>/remote.php/dav/addressbooks/users/admin/testbuch/k.vcf</d:href>' +
+      '<d:propstat><d:prop><d:getetag>&quot;e1&quot;</d:getetag><card:address-data>BEGIN:VCARD&#13;\nVERSION:3.0&#13;\nUID:k&#13;\nFN:K&#xE4;tze &amp; Co&#13;\nEMAIL;TYPE=HOME:test@mail.de&#13;\nEND:VCARD&#13;\n</card:address-data></d:prop>' +
+      '<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>';
+    const [r] = parseMultistatus(xml);
+    expect(text(r.props.getetag)).toBe('"e1"');
+    const f = contactFields(parseVcard(text(r.props['address-data'])));
+    expect(f.fn).toBe('Kätze & Co');
+    expect(f.emails).toEqual([{ type: 'home', value: 'test@mail.de' }]);
   });
 });
 

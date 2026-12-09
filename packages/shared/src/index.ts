@@ -48,6 +48,8 @@ export interface UserPrefs {
   loadRemoteImages: boolean;
   navWidth: number;
   listWidth: number;
+  /** Terminübersicht rechts in der Mail-Ansicht eingeklappt */
+  agendaCollapsed: boolean;
 }
 
 export const DEFAULT_PREFS: UserPrefs = {
@@ -61,6 +63,7 @@ export const DEFAULT_PREFS: UserPrefs = {
   loadRemoteImages: false,
   navWidth: 260,
   listWidth: 380,
+  agendaCollapsed: false,
 };
 
 export interface ImapConfig {
@@ -172,6 +175,8 @@ export interface MessageSummaryDTO {
   draft: boolean;
   hasAttachments: boolean;
   size: number;
+  /** nur in der gemeinsamen Liste „Alle Posteingänge“ gesetzt */
+  accountId?: string;
 }
 
 export interface AttachmentDTO {
@@ -206,11 +211,34 @@ export interface MessageListDTO {
   hasMore: boolean;
 }
 
+/** Gemeinsame Liste über mehrere Postfächer; failed = Postfächer, die nicht geladen werden konnten */
+export interface UnifiedMessageListDTO extends MessageListDTO {
+  failed: string[];
+}
+
+/** Routen-Segmente der gemeinsamen Ansicht: /mail/all/inbox/:key */
+export const ALL_ACCOUNTS = 'all';
+export const UNIFIED_INBOX = 'inbox';
+/** Höchstens so weit blättert die gemeinsame Ansicht */
+export const UNIFIED_MAX = 1000;
+
 export interface UploadDTO {
   id: string;
   filename: string;
   contentType: string;
   size: number;
+}
+
+/** Datei oder Ordner in der Nextcloud (Dateiauswahl beim Verfassen) */
+export interface NextcloudFileDTO {
+  /** relativ zum Benutzerordner, z.B. "/Dokumente/a.pdf" */
+  path: string;
+  name: string;
+  isDir: boolean;
+  size: number;
+  contentType: string;
+  /** ISO-Zeitpunkt der letzten Änderung (leer, falls unbekannt) */
+  modified: string;
 }
 
 /* ------------------------------------------------------------------ */
@@ -551,12 +579,16 @@ export const easConfigSchema = z.object({
   allowSelfSigned: z.boolean().optional(),
 });
 
+/** Palette für Postfach-Farben (automatische Vergabe und Auswahl im Editor) */
+export const ACCOUNT_COLORS = ['#0F6E78', '#6D4AFF', '#C2410C', '#2F7D32', '#9F1D35', '#1D4ED8', '#A16207', '#475569'];
+export const accountColorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/);
+
 export const accountInputSchema = z.discriminatedUnion('protocol', [
   z.object({
     protocol: z.literal('imap'),
     name: z.string().trim().min(1).max(100),
     email: z.string().trim().email(),
-    color: z.string().max(20).optional(),
+    color: accountColorSchema.optional(),
     config: imapConfigSchema,
     password: z.string().optional(),
     smtpPassword: z.string().optional(),
@@ -565,7 +597,7 @@ export const accountInputSchema = z.discriminatedUnion('protocol', [
     protocol: z.literal('jmap'),
     name: z.string().trim().min(1).max(100),
     email: z.string().trim().email(),
-    color: z.string().max(20).optional(),
+    color: accountColorSchema.optional(),
     config: jmapConfigSchema,
     password: z.string().optional(),
   }),
@@ -573,7 +605,7 @@ export const accountInputSchema = z.discriminatedUnion('protocol', [
     protocol: z.literal('eas'),
     name: z.string().trim().min(1).max(100),
     email: z.string().trim().email(),
-    color: z.string().max(20).optional(),
+    color: accountColorSchema.optional(),
     config: easConfigSchema,
     password: z.string().optional(),
   }),
@@ -598,7 +630,7 @@ export const accountSharesSchema = z.object({
 export const identityInputSchema = z.object({
   name: z.string().trim().max(100),
   email: z.string().trim().email(),
-  signatureHtml: z.string().max(50_000).default(''),
+  signatureHtml: z.string().max(500_000).default(''),
   isDefault: z.boolean().optional(),
 });
 
@@ -736,6 +768,8 @@ export const nextcloudLoginSchema = z.object({
   allowSelfSigned: z.boolean().optional(),
 });
 
+export const nextcloudImportSchema = z.object({ path: z.string().min(1).max(2000) });
+
 export const draftSchema = z.object({
   identityId: z.string().optional(),
   to: z.array(addressSchema).default([]),
@@ -750,6 +784,8 @@ export const draftSchema = z.object({
   uploads: z.array(z.string()).default([]),
   /** IDs aus /api/uploads – beim Senden in die Nextcloud laden und als Link einfügen */
   cloudUploads: z.array(z.string()).default([]),
+  /** Dateien, die schon in der Nextcloud liegen (Pfade) – beim Senden direkt freigeben */
+  cloudFiles: z.array(z.string().min(1).max(2000)).max(50).default([]),
   /** Abweichende Freigabe-Optionen nur für diese Mail */
   cloudShare: cloudShareSchema.partial().optional(),
   /** Anhänge einer bestehenden Nachricht übernehmen (Weiterleiten) */
@@ -790,6 +826,18 @@ export const pushSubscriptionSchema = z.object({
   keys: z.object({ p256dh: z.string(), auth: z.string() }),
 });
 
+/** Textbaustein zum Einfügen beim Verfassen (HTML im Schema des Mail-Editors) */
+export interface SnippetDTO {
+  id: string;
+  name: string;
+  html: string;
+}
+
+export const snippetSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  html: z.string().max(500_000),
+});
+
 export const prefsSchema = z
   .object({
     theme: z.enum(['light', 'dark', 'system']),
@@ -802,6 +850,7 @@ export const prefsSchema = z
     loadRemoteImages: z.boolean(),
     navWidth: z.number().int().min(160).max(600),
     listWidth: z.number().int().min(240).max(900),
+    agendaCollapsed: z.boolean(),
   })
   .partial();
 
@@ -828,3 +877,5 @@ export function parseAddressList(input: string): AddressDTO[] {
 }
 
 export const APP_NAME = 'Postwerk';
+
+export * from './cloudLinks';

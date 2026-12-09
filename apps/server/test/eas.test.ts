@@ -394,7 +394,7 @@ describe('ActiveSync über die HTTP-API', () => {
       const setup = await app.inject({ method: 'POST', url: '/api/setup', payload: { username: 'admin', password: 'geheim123' } });
       const cookie = String(setup.headers['set-cookie']).split(';')[0];
       const csrf = JSON.parse(setup.body).csrfToken;
-      const req = async (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, payload?: unknown) => {
+      const req = async (method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, payload?: unknown) => {
         const res = await app.inject({ method, url, payload: payload as never, headers: { cookie, ...(method !== 'GET' ? { 'x-csrf-token': csrf } : {}) } });
         return { status: res.statusCode, body: res.body ? JSON.parse(res.body) : null };
       };
@@ -413,6 +413,11 @@ describe('ActiveSync über die HTTP-API', () => {
       const id = created.body.id;
       expect(created.body.config.deviceId).toMatch(/^PW[0-9A-F]{20}$/);
       expect(created.body.config.password).toBeUndefined();
+      // Farbe wird beim Anlegen automatisch vergeben und lässt sich ohne Verbindungstest ändern
+      expect(created.body.color).toMatch(/^#[0-9A-F]{6}$/);
+      expect((await req('PATCH', `/api/accounts/${id}/color`, { color: 'red' })).status).toBe(400);
+      expect((await req('PATCH', `/api/accounts/${id}/color`, { color: '#ff8800' })).body.color).toBe('#ff8800');
+      expect((await req('GET', '/api/accounts')).body[0].color).toBe('#ff8800');
 
       const boxes = await req('GET', `/api/accounts/${id}/mailboxes`);
       expect(boxes.body.map((b: { role: string | null }) => b.role)).toContain('inbox');

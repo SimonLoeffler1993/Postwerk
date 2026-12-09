@@ -11,6 +11,7 @@ import {
   type OutgoingMessage,
   type ProviderEvent,
   type SendOptions,
+  statusReporter,
 } from '../provider.js';
 import { CAP_CORE, CAP_MAIL, CAP_SUBMISSION, JmapClient, JmapError } from './client.js';
 import { buildRaw, makePreview, parseRaw, type ParsedMessage } from '../mime.js';
@@ -547,17 +548,24 @@ export class JmapProvider implements MailProvider {
       }
     };
 
+    const report = statusReporter(listener);
+    // aufeinanderfolgende Abbrüche des Streams (zurückgesetzt, wenn ein Stream länger lief)
+    let breaks = 0;
+    let connectedAt = 0;
     const run = async () => {
       if (stopped) return;
-      listener({ type: 'status', status: 'connecting' });
+      report('connecting');
       controller = new AbortController();
+      let connected = false;
       try {
         const accounts = (await this.client.mailAccounts()).slice(0, 16);
         const r = await this.client.call(accounts.map((a, i) => ['Email/get', { accountId: a.id, ids: [], properties: ['id'] }, `g${i}`]));
         accounts.forEach((a, i) => emailStates.set(a.id, (r.get(`g${i}`)?.state as string) ?? null));
         const isPrimary = new Map(accounts.map((a) => [a.id, a.primary]));
-        listener({ type: 'status', status: 'ok' });
+        report('ok');
         retry = 0;
+        connected = true;
+        connectedAt = Date.now();
         await this.client.subscribe(
           ['Email', 'Mailbox'],
           (changed) => {
@@ -578,7 +586,15 @@ export class JmapProvider implements MailProvider {
         );
       } catch (err) {
         if (stopped) return;
-        listener({ type: 'status', status: 'error', error: (err as Error).message });
+        if (connected && Date.now() - connectedAt > 60_000) breaks = 0;
+        // Ein einzelner Abbruch eines laufenden Streams ist noch kein Fehler: sofort still neu verbinden.
+        // Bricht er gleich wieder ab, wird das gemeldet (sonst endlose Neuverbindungen ohne Anzeige).
+        if (connected && breaks++ === 0) {
+          this.log.debug({ err, account: this.account.id }, 'JMAP-EventSource unterbrochen, verbinde neu');
+          timer = setTimeout(run, 1_000);
+          return;
+        }
+        report('error', err);
       }
       if (stopped) return;
       const delay = Math.min(5 * 60_000, 2_000 * 2 ** retry++);

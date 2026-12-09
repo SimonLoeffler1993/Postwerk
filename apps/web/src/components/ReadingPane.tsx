@@ -269,7 +269,7 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
 
 export function ReadingPane() {
   const { t } = useTranslation();
-  const { accountId, messageId, mailboxId, go } = useMailRoute();
+  const { accountId, messageId, goList } = useMailRoute();
   const compose = useUi((s) => s.compose);
   const selected = useUi((s) => s.selected);
   const actions = useMailActions();
@@ -282,7 +282,7 @@ export function ReadingPane() {
         className="btn ghost small"
         onClick={() => {
           useUi.getState().setMobileView('list');
-          if (accountId && mailboxId) go(accountId, mailboxId);
+          goList();
         }}
       >
         <ArrowLeft size={16} /> {t('common.back')}
@@ -328,7 +328,7 @@ export function ReadingPane() {
   return (
     <>
       {back}
-      <MessageView key={messageId} accountId={accountId} messageId={messageId} />
+      <MessageView key={`${accountId}:${messageId}`} accountId={accountId} messageId={messageId} />
     </>
   );
 }

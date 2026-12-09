@@ -5,6 +5,8 @@ import { davError, NextcloudError, type NextcloudClient } from './client.js';
 /** Eine Ressource aus einer Multistatus-Antwort (nur Eigenschaften mit Status 200) */
 export interface DavResource {
   href: string;
+  /** href wie vom Server geliefert (noch URL-kodiert) */
+  rawHref: string;
   props: Record<string, unknown>;
 }
 
@@ -15,6 +17,8 @@ const parser = new XMLParser({
   parseTagValue: false,
   parseAttributeValue: false,
   trimValues: false,
+  // Nextcloud (Sabre) schickt Zeilenenden in calendar-/address-data als &#13; – numerische Entities dekodieren
+  htmlEntities: true,
   isArray: (name) => ['response', 'propstat', 'comp', 'privilege', 'href'].includes(name),
 });
 
@@ -38,7 +42,7 @@ export function parseMultistatus(xml: string): DavResource[] {
       if (!/\s2\d\d\s/.test(` ${text(ps.status)} `)) continue;
       Object.assign(props, ps.prop as object);
     }
-    out.push({ href: safeDecode(href), props });
+    out.push({ href: safeDecode(href), rawHref: href, props });
   }
   return out;
 }

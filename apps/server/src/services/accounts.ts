@@ -11,6 +11,7 @@ import type {
   Protocol,
   SharePermission,
 } from '@postwerk/shared';
+import { ACCOUNT_COLORS } from '@postwerk/shared';
 import type { Db, Tx } from '../db/index.js';
 import type { Account, Identity } from '../generated/prisma/client';
 import type { SecretBox } from '../lib/crypto.js';
@@ -51,7 +52,6 @@ function toIdentity(r: Identity): IdentityDTO {
 
 const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base' });
 
-export const ACCOUNT_COLORS = ['#0F6E78', '#6D4AFF', '#C2410C', '#2F7D32', '#9F1D35', '#1D4ED8', '#A16207', '#475569'];
 
 const RANK: Record<AccountAccess, number> = { read: 1, full: 2, owner: 3 };
 

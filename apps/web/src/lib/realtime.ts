@@ -1,6 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query';
 import type { RealtimeEvent } from '@postwerk/shared';
-import { keys } from '../api/hooks';
+import { invalidateMessages, keys } from '../api/hooks';
 import { useUi, toast } from '../store/ui';
 import { displayName } from './format';
 import i18n from '../i18n';
@@ -105,11 +105,11 @@ export class RealtimeConnection {
     switch (ev.type) {
       case 'mailbox.changed':
         void qc.invalidateQueries({ queryKey: keys.mailboxes(ev.accountId) });
-        void qc.invalidateQueries({ queryKey: ['messages', ev.accountId] });
+        invalidateMessages(qc, ev.accountId);
         break;
       case 'message.new': {
         void qc.invalidateQueries({ queryKey: keys.mailboxes(ev.accountId) });
-        void qc.invalidateQueries({ queryKey: ['messages', ev.accountId] });
+        invalidateMessages(qc, ev.accountId);
         const s = ev.summary;
         if (!s) break;
         const from = displayName(s.from[0]);

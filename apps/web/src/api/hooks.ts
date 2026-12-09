@@ -1,6 +1,7 @@
 import {
   useInfiniteQuery,
   useMutation,
+  useQueries,
   useQuery,
   useQueryClient,
   type InfiniteData,
@@ -22,12 +23,16 @@ import type {
   MessageDTO,
   MessageListDTO,
   MessageSummaryDTO,
+  NextcloudFileDTO,
   NextcloudLoginDTO,
   NextcloudSettings,
   NextcloudStatusDTO,
   SetupStatusDTO,
+  SnippetDTO,
+  UnifiedMessageListDTO,
   UserPrefs,
 } from '@postwerk/shared';
+import { ALL_ACCOUNTS, UNIFIED_INBOX, UNIFIED_MAX } from '@postwerk/shared';
 import { api } from './client';
 
 export const PAGE_SIZE = 50;
@@ -43,6 +48,7 @@ export const keys = {
     ['messages', accountId, mailboxId, filter, q].filter((x) => x !== undefined),
   message: (accountId: string, messageId: string) => ['message', accountId, messageId] as const,
   nextcloud: ['nextcloud'] as const,
+  ncFiles: (path: string) => ['nextcloud', 'files', path] as const,
   calendars: ['calendars'] as const,
   events: (from: string, to: string) => ['events', from, to] as const,
   event: (calId: string, id: string, rid?: string | null) => ['event', calId, id, rid ?? ''] as const,
@@ -50,6 +56,7 @@ export const keys = {
   contacts: (book?: string) => ['contacts', book ?? ''] as const,
   contact: (book: string, id: string) => ['contact', book, id] as const,
   invitation: (accountId: string, messageId: string) => ['invitation', accountId, messageId] as const,
+  snippets: ['snippets'] as const,
 };
 
 const acc = (id: string) => `/api/accounts/${encodeURIComponent(id)}`;
@@ -72,13 +79,51 @@ export function useAccounts(enabled = true) {
   return useQuery({ queryKey: keys.accounts, queryFn: () => api.get<AccountDTO[]>('/api/accounts'), enabled });
 }
 
+const mailboxesQuery = (accountId: string) => ({
+  queryKey: keys.mailboxes(accountId),
+  queryFn: () => api.get<MailboxDTO[]>(`${acc(accountId)}/mailboxes`),
+  staleTime: 30_000,
+  refetchInterval: 5 * 60_000,
+  retry: 1,
+});
+
 export function useMailboxes(accountId: string | undefined) {
-  return useQuery({
-    queryKey: keys.mailboxes(accountId ?? ''),
-    queryFn: () => api.get<MailboxDTO[]>(`${acc(accountId!)}/mailboxes`),
-    enabled: !!accountId,
-    staleTime: 30_000,
-    refetchInterval: 5 * 60_000,
+  return useQuery({ ...mailboxesQuery(accountId ?? ''), enabled: !!accountId });
+}
+
+/** Posteingänge aller Postfächer (eigene und Team-Postfächer) für „Alle Posteingänge“ */
+export function useAllInboxes(enabled = true) {
+  const { data: accounts } = useAccounts(enabled);
+  const list = enabled ? (accounts ?? []) : [];
+  const results = useQueries({ queries: list.map((a) => mailboxesQuery(a.id)) });
+  const inboxes = list.flatMap((account, i) => {
+    const inbox = results[i]?.data?.find((m) => m.role === 'inbox');
+    return inbox ? [{ account, inbox }] : [];
+  });
+  return { inboxes, pending: !accounts || results.some((r) => r.isPending) };
+}
+
+/** Gemeinsame Liste aller Posteingänge; Einträge tragen accountId */
+export function useUnifiedInbox(enabled: boolean, filter: ListFilter = 'all', q = '') {
+  const { inboxes, pending } = useAllInboxes(enabled);
+  const srcs = inboxes.map((x) => `${x.account.id}:${x.inbox.id}`);
+  return useInfiniteQuery({
+    queryKey: [...keys.messages(ALL_ACCOUNTS, UNIFIED_INBOX, filter, q), srcs.join('|')],
+    enabled: enabled && !pending && srcs.length > 0,
+    initialPageParam: 0,
+    queryFn: ({ pageParam, signal }) => {
+      const params = new URLSearchParams({ offset: String(pageParam), limit: String(PAGE_SIZE) });
+      for (const s of srcs) params.append('src', s);
+      if (q) params.set('q', q);
+      if (filter === 'unread') params.set('unread', '1');
+      if (filter === 'flagged') params.set('flagged', '1');
+      return api.get<UnifiedMessageListDTO>(`/api/messages/unified?${params}`, { signal });
+    },
+    getNextPageParam: (last) => {
+      const next = last.offset + last.items.length;
+      return last.hasMore && next + PAGE_SIZE <= UNIFIED_MAX ? next : undefined;
+    },
+    staleTime: 15_000,
     retry: 1,
   });
 }
@@ -116,37 +161,35 @@ export function useMessage(accountId?: string, messageId?: string, remote = fals
 
 type ListData = InfiniteData<MessageListDTO, number>;
 
-export function patchMessagesInCache(qc: QueryClient, accountId: string, ids: string[], patch: Partial<MessageSummaryDTO>) {
-  const set = new Set(ids);
-  qc.setQueriesData<ListData>({ queryKey: ['messages', accountId] }, (data) =>
+/** Listen-Caches eines Postfachs plus die gemeinsame Liste (dort nur Einträge dieses Postfachs) */
+function updateLists(qc: QueryClient, accountId: string, fn: (p: MessageListDTO, hit: (m: MessageSummaryDTO) => boolean) => MessageListDTO, ids: Set<string>) {
+  const apply = (unified: boolean) => (data: ListData | undefined) =>
     data
-      ? {
-          ...data,
-          pages: data.pages.map((p) => ({
-            ...p,
-            items: p.items.map((m) => (set.has(m.id) ? { ...m, ...patch } : m)),
-          })),
-        }
-      : data,
-  );
+      ? { ...data, pages: data.pages.map((p) => fn(p, (m) => ids.has(m.id) && (!unified || m.accountId === accountId))) }
+      : data;
+  qc.setQueriesData<ListData>({ queryKey: ['messages', accountId] }, apply(false));
+  if (accountId !== ALL_ACCOUNTS) qc.setQueriesData<ListData>({ queryKey: ['messages', ALL_ACCOUNTS] }, apply(true));
+}
+
+/** Listen eines Postfachs und die gemeinsame Liste neu laden */
+export function invalidateMessages(qc: QueryClient, accountId: string) {
+  void qc.invalidateQueries({ queryKey: ['messages', accountId] });
+  void qc.invalidateQueries({ queryKey: ['messages', ALL_ACCOUNTS] });
+}
+
+export function patchMessagesInCache(qc: QueryClient, accountId: string, ids: string[], patch: Partial<MessageSummaryDTO>) {
+  updateLists(qc, accountId, (p, hit) => ({ ...p, items: p.items.map((m) => (hit(m) ? { ...m, ...patch } : m)) }), new Set(ids));
   for (const id of ids) {
     qc.setQueriesData<MessageDTO>({ queryKey: ['message', accountId, id] }, (m) => (m ? { ...m, ...patch } : m));
   }
 }
 
 export function removeMessagesFromCache(qc: QueryClient, accountId: string, ids: string[]) {
-  const set = new Set(ids);
-  qc.setQueriesData<ListData>({ queryKey: ['messages', accountId] }, (data) =>
-    data
-      ? {
-          ...data,
-          pages: data.pages.map((p) => ({
-            ...p,
-            total: Math.max(0, p.total - p.items.filter((m) => set.has(m.id)).length),
-            items: p.items.filter((m) => !set.has(m.id)),
-          })),
-        }
-      : data,
+  updateLists(
+    qc,
+    accountId,
+    (p, hit) => ({ ...p, total: Math.max(0, p.total - p.items.filter(hit).length), items: p.items.filter((m) => !hit(m)) }),
+    new Set(ids),
   );
 }
 
@@ -174,7 +217,7 @@ export function useFlagMutation() {
       void qc.invalidateQueries({ queryKey: keys.mailboxes(v.accountId) });
     },
     onError: (_e, v) => {
-      void qc.invalidateQueries({ queryKey: ['messages', v.accountId] });
+      invalidateMessages(qc, v.accountId);
     },
   });
 }
@@ -186,7 +229,7 @@ export function useMoveMutation() {
       api.post(`${acc(v.accountId)}/messages/move`, { ids: v.ids, targetMailboxId: v.targetMailboxId }),
     onMutate: (v) => removeMessagesFromCache(qc, v.accountId, v.ids),
     onSettled: (_d, _e, v) => {
-      void qc.invalidateQueries({ queryKey: ['messages', v.accountId] });
+      invalidateMessages(qc, v.accountId);
       void qc.invalidateQueries({ queryKey: keys.mailboxes(v.accountId) });
     },
   });
@@ -199,7 +242,7 @@ export function useDeleteMutation() {
       api.post(`${acc(v.accountId)}/messages/delete`, { ids: v.ids, permanent: v.permanent }),
     onMutate: (v) => removeMessagesFromCache(qc, v.accountId, v.ids),
     onSettled: (_d, _e, v) => {
-      void qc.invalidateQueries({ queryKey: ['messages', v.accountId] });
+      invalidateMessages(qc, v.accountId);
       void qc.invalidateQueries({ queryKey: keys.mailboxes(v.accountId) });
     },
   });
@@ -221,6 +264,16 @@ export const accountUrl = acc;
 /* ------------------------------ Nextcloud ------------------------------ */
 
 /** Verbindungsstatus, Einstellungen und Größenlimits für Anhänge */
+/** Inhalt eines Nextcloud-Ordners (Dateiauswahl beim Verfassen) */
+export function useNextcloudFiles(path: string, enabled = true) {
+  return useQuery({
+    queryKey: keys.ncFiles(path),
+    queryFn: () => api.get<NextcloudFileDTO[]>(`/api/nextcloud/files?path=${encodeURIComponent(path)}`),
+    enabled,
+    staleTime: 30_000,
+  });
+}
+
 export function useNextcloud(enabled = true) {
   return useQuery({
     queryKey: keys.nextcloud,
@@ -421,5 +474,28 @@ export function useApplyInvitation(accountId: string, messageId: string) {
       void qc.invalidateQueries({ queryKey: keys.invitation(accountId, messageId) });
       void qc.invalidateQueries({ queryKey: ['events'] });
     },
+  });
+}
+
+/* ----------------------------- Textbausteine ----------------------------- */
+
+export function useSnippets() {
+  return useQuery({ queryKey: keys.snippets, queryFn: () => api.get<SnippetDTO[]>('/api/snippets'), staleTime: 5 * 60_000 });
+}
+
+export function useSaveSnippet() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, name, html }: { id?: string; name: string; html: string }) =>
+      id ? api.put<SnippetDTO>(`/api/snippets/${encodeURIComponent(id)}`, { name, html }) : api.post<SnippetDTO>('/api/snippets', { name, html }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: keys.snippets }),
+  });
+}
+
+export function useDeleteSnippet() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.del(`/api/snippets/${encodeURIComponent(id)}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: keys.snippets }),
   });
 }

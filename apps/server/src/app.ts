@@ -22,6 +22,7 @@ import miscRoutes from './routes/misc.js';
 import wsRoutes from './routes/ws.js';
 import nextcloudRoutes from './routes/nextcloud.js';
 import pimRoutes from './routes/pim.js';
+import snippetRoutes from './routes/snippets.js';
 import { CalendarService } from './services/nextcloud/calendar.js';
 import { ContactsService } from './services/nextcloud/contacts.js';
 import { InvitationService } from './services/nextcloud/invitations.js';
@@ -138,6 +139,7 @@ export async function buildApp(db: Db, opts: { logger?: boolean } = {}): Promise
   await app.register(miscRoutes, { ctx, uploads, nextcloud });
   await app.register(nextcloudRoutes, { nextcloud });
   await app.register(pimRoutes, { ctx, nextcloud, calendar, contacts, invitations });
+  await app.register(snippetRoutes, { ctx });
   await app.register(wsRoutes, { ctx });
 
   /* -------------------- Frontend (SPA) ausliefern -------------------- */

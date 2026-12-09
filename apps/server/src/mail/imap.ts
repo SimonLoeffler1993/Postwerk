@@ -13,6 +13,7 @@ import {
   type OutgoingMessage,
   type ProviderEvent,
   type SendOptions,
+  statusReporter,
 } from './provider.js';
 import { buildRaw, decodePart, htmlToText, makePreview, newMessageId, parseRaw, type ParsedMessage } from './mime.js';
 import { LruCache } from '../lib/lru.js';
@@ -601,9 +602,10 @@ export class ImapSmtpProvider implements MailProvider {
     let retry = 0;
     let timer: NodeJS.Timeout | null = null;
 
+    const report = statusReporter(listener);
     const connect = async () => {
       if (stopped) return;
-      listener({ type: 'status', status: 'connecting' });
+      report('connecting');
       const c = this.newClient();
       client = c;
       c.on('error', (err) => this.log.debug({ err, account: this.account.id }, 'IDLE-Fehler'));
@@ -617,7 +619,7 @@ export class ImapSmtpProvider implements MailProvider {
         const mb = await c.mailboxOpen('INBOX', { readOnly: true });
         lastUid = Number(mb.uidNext) - 1;
         retry = 0;
-        listener({ type: 'status', status: 'ok' });
+        report('ok');
         c.on('exists', async () => {
           try {
             const news: MessageSummaryDTO[] = [];
@@ -637,7 +639,7 @@ export class ImapSmtpProvider implements MailProvider {
         c.on('flags', () => listener({ type: 'changed', mailboxId: 'INBOX' }));
         await c.idle();
       } catch (err) {
-        listener({ type: 'status', status: 'error', error: (err as Error).message });
+        report('error', err);
         c.close();
       }
     };

@@ -1,18 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
-import { Bell, CalendarDays, Contact, HelpCircle, LogOut, Mail, Search, Settings, Shield, Users, X, Moon, Sun } from 'lucide-react';
-import { NavLink } from 'react-router-dom';
+import { Bell, HelpCircle, LogOut, Search, Settings, Shield, Users, X, Moon, Sun } from 'lucide-react';
 import { api } from '../api/client';
 import { useMe, usePrefsMutation, useMailboxes } from '../api/hooks';
 import { useUi } from '../store/ui';
 import { Avatar, useMenu } from './primitives';
 import { useMailRoute } from '../lib/mail';
 import { mailboxLabel } from '../lib/format';
+import { AppSwitcher, type AppSection } from './AppSwitcher';
 
-export type AppSection = 'mail' | 'calendar' | 'contacts';
+export type { AppSection };
 
-export function TitleBar({ section }: { section: AppSection }) {
+/** sideSwitch: der Bereichswechsler sitzt (am Desktop) unten in der linken Leiste statt in der Titelleiste */
+export function TitleBar({ section, sideSwitch = false }: { section: AppSection; sideSwitch?: boolean }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
   const { data: me } = useMe();
@@ -23,15 +24,15 @@ export function TitleBar({ section }: { section: AppSection }) {
   const setSearch = useUi((s) => s.setSearch);
   const openSettings = useUi((s) => s.openSettings);
   const setShortcutsOpen = useUi((s) => s.setShortcutsOpen);
-  const { accountId, mailboxId } = useMailRoute();
-  const { data: mailboxes } = useMailboxes(accountId);
-  const folder = mailboxes?.find((m) => m.id === mailboxId);
+  const { accountId, mailboxId, listKey, unified } = useMailRoute();
+  const { data: mailboxes } = useMailboxes(unified ? undefined : accountId);
+  const folder = unified ? undefined : mailboxes?.find((m) => m.id === mailboxId);
   const [value, setValue] = useState(search);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => setValue(search), [search]);
   // Suche beim Ordnerwechsel zurücksetzen
-  useEffect(() => setSearch(''), [accountId, mailboxId, setSearch]);
+  useEffect(() => setSearch(''), [listKey, setSearch]);
 
   // Debounce
   useEffect(() => {
@@ -67,17 +68,7 @@ export function TitleBar({ section }: { section: AppSection }) {
         <img src="/icons/icon.svg" alt="" />
         <span>Postwerk</span>
       </div>
-      <nav className="app-switch" aria-label={t('apps.mail')}>
-        <NavLink to="/mail" className={section === 'mail' ? 'active' : ''} title={t('apps.mail')} aria-label={t('apps.mail')}>
-          <Mail size={18} />
-        </NavLink>
-        <NavLink to="/calendar" className={section === 'calendar' ? 'active' : ''} title={t('apps.calendar')} aria-label={t('apps.calendar')}>
-          <CalendarDays size={18} />
-        </NavLink>
-        <NavLink to="/contacts" className={section === 'contacts' ? 'active' : ''} title={t('apps.contacts')} aria-label={t('apps.contacts')}>
-          <Contact size={18} />
-        </NavLink>
-      </nav>
+      <AppSwitcher section={section} variant="titlebar" className={sideSwitch ? 'side-hidden' : ''} />
       {section !== 'mail' && <span className="tb-title">{t(`apps.${section}`)}</span>}
       <div className="search" role="search" hidden={section !== 'mail'}>
         <input
@@ -92,7 +83,13 @@ export function TitleBar({ section }: { section: AppSection }) {
               inputRef.current?.blur();
             }
           }}
-          placeholder={folder ? `${t('search.placeholder')} ${t('search.in', { folder: mailboxLabel(folder) })}` : t('search.placeholder')}
+          placeholder={
+            unified
+              ? `${t('search.placeholder')} ${t('search.in', { folder: t('nav.allInboxes') })}`
+              : folder
+                ? `${t('search.placeholder')} ${t('search.in', { folder: mailboxLabel(folder) })}`
+                : t('search.placeholder')
+          }
           aria-label={t('search.placeholder')}
         />
         <Search size={16} className="s-icon" />

@@ -5,6 +5,7 @@ import { CalendarDays, ChevronLeft, ChevronRight, List, Lock, Plus } from 'lucid
 import type { EventInstanceDTO } from '@postwerk/shared';
 import { useCalendars, useEvents, useNextcloud, usePimSettings } from '../api/hooks';
 import { TitleBar } from '../components/TitleBar';
+import { AppSwitcher } from '../components/AppSwitcher';
 import { SettingsDialog } from '../components/SettingsDialog';
 import { PimNotConnected } from '../components/PimNotConnected';
 import { Spinner } from '../components/primitives';
@@ -88,7 +89,7 @@ export function CalendarPage() {
 
   return (
     <div className="app">
-      <TitleBar section="calendar" />
+      <TitleBar section="calendar" sideSwitch={connected} />
       {!nc.data ? (
         <div className="center-fill">
           <Spinner large />
@@ -131,6 +132,7 @@ export function CalendarPage() {
                 </label>
               ))}
             </div>
+          <AppSwitcher section="calendar" variant="rail" />
           </aside>
           <div className="right-area">
             <section className="panel cal-main" style={{ flex: 1 }}>

@@ -30,6 +30,11 @@ export class JmapError extends Error {
   ) {
     super(message);
   }
+
+  /** wird von mailServerError() als Anmeldefehler erkannt */
+  get authenticationFailed() {
+    return this.type === 'unauthorized';
+  }
 }
 
 type FetchLike = typeof fetch;

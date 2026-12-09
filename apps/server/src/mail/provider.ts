@@ -1,5 +1,6 @@
 import type { AddressDTO, MailboxDTO, MessageListDTO, MessageSummaryDTO, Protocol, ImapConfig, JmapConfig, EasConfig } from '@postwerk/shared';
 import type { ParsedMessage } from './mime.js';
+import { mailServerError } from '../lib/errors.js';
 
 export interface AccountRecord {
   id: string;
@@ -111,4 +112,28 @@ export function sortMailboxes(list: MailboxDTO[]): MailboxDTO[] {
     if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
     return a.name.localeCompare(b.name, 'de');
   });
+}
+
+export type WatchStatus = Extract<ProviderEvent, { type: 'status' }>['status'];
+
+/**
+ * Status-Meldungen eines Watchers vereinheitlichen:
+ * - Fehlertexte verständlich machen (mailServerError)
+ * - ein Fehler bleibt sichtbar, bis die Verbindung wirklich wieder steht
+ *   („connecting“ während eines Fehlers wird nicht gemeldet)
+ * - unveränderte Meldungen nicht wiederholen
+ */
+export function statusReporter(listener: (ev: ProviderEvent) => void) {
+  let last: { status: WatchStatus; error?: string } | null = null;
+  const report = (status: WatchStatus, err?: unknown) => {
+    const error = status === 'error' ? mailServerError(err).message : undefined;
+    if (status === 'connecting' && last?.status === 'error') return;
+    if (last && last.status === status && last.error === error) return;
+    last = { status, error };
+    listener({ type: 'status', status, ...(error ? { error } : {}) });
+  };
+  // defineProperty statt Object.assign: assign würde den Getter nur einmal auslesen
+  return Object.defineProperty(report, 'state', { get: () => last?.status ?? null }) as typeof report & {
+    readonly state: WatchStatus | null;
+  };
 }

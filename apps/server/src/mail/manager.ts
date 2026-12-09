@@ -20,6 +20,8 @@ interface Watcher {
   provider: MailProvider;
   /** Benutzer, die an Ereignissen dieses Postfachs interessiert sind (online oder Push) */
   users: Set<string>;
+  /** letzter gemeldeter Verbindungsstatus (für neu verbundene Clients) */
+  status?: Extract<ProviderEvent, { type: 'status' }>;
 }
 
 const IDLE_CLOSE_MS = 10 * 60_000;
@@ -139,12 +141,22 @@ export class MailManager {
       }
       try {
         const provider = createProvider(account, await this.accounts.getSecrets(account.id), this.log, { db: this.accounts.db });
-        const stop = provider.watch((ev) => this.onEvent(account, ev));
-        this.watchers.set(account.id, { stop, provider, users: new Set([userId]) });
+        const watcher: Watcher = { stop: () => undefined, provider, users: new Set([userId]) };
+        this.watchers.set(account.id, watcher);
+        watcher.stop = provider.watch((ev) => {
+          if (ev.type === 'status') watcher.status = ev;
+          return this.onEvent(account, ev);
+        });
       } catch (err) {
+        this.watchers.delete(account.id);
         this.log.warn({ err, account: account.id }, 'Watcher konnte nicht gestartet werden');
       }
     }
+  }
+
+  /** Letzter Verbindungsstatus eines laufenden Watchers */
+  watcherStatus(accountId: string): Extract<ProviderEvent, { type: 'status' }> | undefined {
+    return this.watchers.get(accountId)?.status;
   }
 
   stopWatcher(accountId: string) {

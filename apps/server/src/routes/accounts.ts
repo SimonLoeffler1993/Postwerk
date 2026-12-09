@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { randomBytes } from 'node:crypto';
-import { accountInputSchema, accountSharesSchema, identityInputSchema, type AccountInput, type EasConfig } from '@postwerk/shared';
+import { accountColorSchema, accountInputSchema, accountSharesSchema, identityInputSchema, type AccountInput, type EasConfig } from '@postwerk/shared';
 import { authGuard, requireUser, type AppContext } from '../context.js';
 import { parse } from '../lib/validate.js';
 import { badRequest, mailServerError } from '../lib/errors.js';
@@ -111,9 +111,10 @@ export default async function accountRoutes(app: FastifyInstance, { ctx }: { ctx
 
   app.patch<{ Params: { id: string } }>('/api/accounts/:id/color', async (req) => {
     const user = requireUser(req);
-    const { color } = parse(z.object({ color: z.string().regex(/^#[0-9a-fA-F]{6}$/) }), req.body);
+    const { color } = parse(z.object({ color: accountColorSchema }), req.body);
     await ctx.accounts.getRecord(user.id, req.params.id, 'owner');
     await ctx.db.account.update({ where: { id: req.params.id }, data: { color } });
+    for (const uid of await ctx.accounts.usersWithAccess(req.params.id)) ctx.hub.send(uid, { type: 'accounts.changed' });
     return ctx.accounts.getDTO(user.id, req.params.id);
   });
 
