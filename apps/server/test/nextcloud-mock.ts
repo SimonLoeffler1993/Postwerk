@@ -11,7 +11,8 @@ export interface DavCollection {
   objects: Map<string, { data: string; etag: string }>;
 }
 
-const xmlEsc = (s: string) => s.replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' })[c]!);
+/** escapt wie Sabre, also auch CR als &#13; */
+const xmlEsc = (s: string) => s.replace(/[<>&\r]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '\r': '&#13;' })[c]!);
 
 /**
  * Minimaler Nextcloud-Server für Tests: Login Flow v2, OCS (Benutzer, Capabilities, Freigaben,

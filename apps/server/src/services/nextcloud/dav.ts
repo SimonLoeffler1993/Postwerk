@@ -17,6 +17,8 @@ const parser = new XMLParser({
   parseTagValue: false,
   parseAttributeValue: false,
   trimValues: false,
+  // Nextcloud (Sabre) schickt Zeilenenden in calendar-/address-data als &#13; – numerische Entities dekodieren
+  htmlEntities: true,
   isArray: (name) => ['response', 'propstat', 'comp', 'privilege', 'href'].includes(name),
 });
 
