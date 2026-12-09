@@ -25,8 +25,19 @@ export default async function wsRoutes(app: FastifyInstance, { ctx }: { ctx: App
     }
 
     const client = ctx.hub.add(user.id, socket);
-    void ctx.manager.ensureWatchers(user.id);
     socket.send(JSON.stringify({ type: 'hello', userId: user.id }));
+    // Laufende Watcher: aktuellen Status nachreichen, sonst sähe ein neuer Tab einen Fehler erst beim nächsten Versuch
+    void ctx.manager
+      .ensureWatchers(user.id)
+      .then(async () => {
+        for (const account of await ctx.accounts.listRecords(user.id)) {
+          const st = ctx.manager.watcherStatus(account.id);
+          if (st && socket.readyState === socket.OPEN) {
+            socket.send(JSON.stringify({ type: 'account.status', accountId: account.id, status: st.status, error: st.error }));
+          }
+        }
+      })
+      .catch((err) => app.log.debug({ err }, 'Status konnte nicht nachgereicht werden'));
 
     socket.on('message', (raw: Buffer) => {
       try {

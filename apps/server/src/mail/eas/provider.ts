@@ -16,6 +16,7 @@ import {
   type OutgoingMessage,
   type ProviderEvent,
   type SendOptions,
+  statusReporter,
 } from '../provider.js';
 import { EasClient, EasError } from './client.js';
 import type { EasItem, EasStore } from './store.js';
@@ -708,8 +709,9 @@ export class EasProvider implements MailProvider {
     let maxFolders = 50;
     let backoff = 5_000;
 
+    const report = statusReporter(listener);
     const loop = async () => {
-      listener({ type: 'status', status: 'connecting' });
+      report('connecting');
       while (!ctrl.signal.aborted) {
         try {
           await this.ensureFolders();
@@ -721,8 +723,11 @@ export class EasProvider implements MailProvider {
             .sort((a, b) => (a.type === 2 ? -1 : b.type === 2 ? 1 : 0))
             .slice(0, maxFolders);
           if (!watched.length) throw new EasError('Keine Ordner zum Überwachen');
-          listener({ type: 'status', status: 'ok' });
-          backoff = 5_000;
+          // Ordner kommen aus dem lokalen Speicher: „ok“ erst nach einer echten Anfrage an den Server melden
+          if (report.state !== 'ok') {
+            await this.folderSync();
+            report('ok');
+          }
 
           const res = await this.client.command(
             'Ping',
@@ -734,6 +739,7 @@ export class EasProvider implements MailProvider {
             { timeoutMs: (heartbeat + 60) * 1000, signal: ctrl.signal },
           );
           if (ctrl.signal.aborted) return;
+          backoff = 5_000;
           const st = num(res ?? undefined, 'Ping:Status') ?? 1;
           if (st === 1) continue;
           if (st === 2) {
@@ -759,7 +765,7 @@ export class EasProvider implements MailProvider {
           if (ctrl.signal.aborted) return;
           const msg = e instanceof Error ? e.message : String(e);
           this.log.warn({ err: msg, account: this.account.id }, 'ActiveSync: Überwachung unterbrochen');
-          listener({ type: 'status', status: 'error', error: msg });
+          report('error', e);
           await new Promise<void>((r) => {
             const t = setTimeout(r, backoff);
             ctrl.signal.addEventListener('abort', () => {
