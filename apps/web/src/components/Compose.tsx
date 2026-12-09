@@ -2,37 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEditor, EditorContent, type Editor } from '@tiptap/react';
-import StarterKit from '@tiptap/starter-kit';
-import TextAlign from '@tiptap/extension-text-align';
-import Image from '@tiptap/extension-image';
-import { Placeholder } from '@tiptap/extensions';
-import {
-  AlignCenter,
-  AlignLeft,
-  AlignRight,
-  Bold,
-  Cloud,
-  File as FileIcon,
-  ImagePlus,
-  Italic,
-  Link as LinkIcon,
-  List,
-  ListOrdered,
-  Maximize2,
-  Minimize2,
-  Paperclip,
-  Quote,
-  Redo2,
-  RemoveFormatting,
-  Save,
-  SlidersHorizontal,
-  Send,
-  Strikethrough,
-  Trash2,
-  Underline as UnderlineIcon,
-  Undo2,
-  X,
-} from 'lucide-react';
+import { Cloud, File as FileIcon, Maximize2, Minimize2, Paperclip, Save, SlidersHorizontal, Send, Trash2, X } from 'lucide-react';
 import { parseAddressList, type AddressDTO, type AttachmentDTO, type CloudShareSettings, type DraftInput, type IdentityDTO, type MessageDTO, type UploadDTO } from '@postwerk/shared';
 import { api, uploadFile } from '../api/client';
 import { accountUrl, keys, useAccounts, useNextcloud } from '../api/hooks';
@@ -41,6 +11,7 @@ import { escapeHtml, formatFullDate, formatSize, isValidEmail } from '../lib/for
 import { RecipientInput, rememberRecipients } from './RecipientInput';
 import { Spinner } from './primitives';
 import { ShareOptionsFields } from './NextcloudSettings';
+import { baseExtensions, EditorToolbar, readAsDataUrl, signatureToHtml } from './RichEditor';
 
 interface PendingUpload {
   key: string;
@@ -64,8 +35,44 @@ function cleanQuotedHtml(html: string): string {
   return html.replace(/<img[^>]+(src="\/api\/[^"]*"|data-blocked-src="[^"]*")[^>]*>/gi, '');
 }
 
+/** Signatur-Block; der Trenner "-- " steht außerhalb (siehe insertBeforeSignature im Server) */
 function sigHtml(identity?: IdentityDTO) {
-  return identity?.signatureHtml ? `<p></p><p>-- </p>${identity.signatureHtml}` : '';
+  const sig = signatureToHtml(identity?.signatureHtml ?? '');
+  return sig ? `<p></p><p>-- </p><div data-signature="">${sig}</div>` : '';
+}
+
+/**
+ * Ersetzt die Signatur im Editor durch die der Identität. Ohne vorhandenen
+ * Signatur-Block wird sie nur mit `insertIfMissing` (nach dem ersten Absatz) eingefügt.
+ */
+function applySignature(editor: Editor, identity: IdentityDTO | undefined, insertIfMissing = false) {
+  const sig = signatureToHtml(identity?.signatureHtml ?? '');
+  const { doc } = editor.state;
+  let pos = -1;
+  let size = 0;
+  doc.descendants((node, p) => {
+    if (pos >= 0) return false;
+    if (node.type.name === 'signature') {
+      pos = p;
+      size = node.nodeSize;
+      return false;
+    }
+    return true;
+  });
+  const parseOptions = { preserveWhitespace: false as const };
+  if (pos < 0) {
+    if (!insertIfMissing || !sig || !doc.firstChild) return;
+    editor.commands.insertContentAt(doc.firstChild.nodeSize, sigHtml(identity), { parseOptions });
+    return;
+  }
+  if (sig) {
+    editor.commands.insertContentAt({ from: pos, to: pos + size }, `<div data-signature="">${sig}</div>`, { parseOptions });
+    return;
+  }
+  // Keine Signatur: Block samt Trenner "-- " entfernen
+  const before = doc.resolve(pos).nodeBefore;
+  const from = before?.type.name === 'paragraph' && before.textContent.trim() === '--' ? pos - before.nodeSize : pos;
+  editor.commands.deleteRange({ from, to: pos + size });
 }
 
 function prefixed(subject: string, prefix: string) {
@@ -75,111 +82,6 @@ function prefixed(subject: string, prefix: string) {
     return /^(re|aw|antw)\s*:/i.test(base) ? base : prefix + base;
   }
   return re.test(base) && /^(fwd?|wg)\s*:/i.test(base) ? base : prefix + base;
-}
-
-function ToolbarBtn({
-  on,
-  title,
-  onClick,
-  children,
-}: {
-  on?: boolean;
-  title: string;
-  onClick: () => void;
-  children: React.ReactNode;
-}) {
-  return (
-    <button type="button" className={`icon-btn${on ? ' on' : ''}`} title={title} aria-label={title} aria-pressed={on} onMouseDown={(e) => e.preventDefault()} onClick={onClick}>
-      {children}
-    </button>
-  );
-}
-
-function EditorToolbar({ editor, onImage }: { editor: Editor | null; onImage: () => void }) {
-  const { t } = useTranslation();
-  const [, force] = useState(0);
-  useEffect(() => {
-    if (!editor) return;
-    const update = () => force((x) => x + 1);
-    editor.on('transaction', update);
-    return () => {
-      editor.off('transaction', update);
-    };
-  }, [editor]);
-  if (!editor) return null;
-  const c = () => editor.chain().focus();
-  return (
-    <div className="editor-toolbar" role="toolbar">
-      <ToolbarBtn title={t('compose.undo')} onClick={() => c().undo().run()}>
-        <Undo2 size={16} />
-      </ToolbarBtn>
-      <ToolbarBtn title={t('compose.redo')} onClick={() => c().redo().run()}>
-        <Redo2 size={16} />
-      </ToolbarBtn>
-      <span className="sep" />
-      <ToolbarBtn on={editor.isActive('bold')} title={t('compose.bold')} onClick={() => c().toggleBold().run()}>
-        <Bold size={16} />
-      </ToolbarBtn>
-      <ToolbarBtn on={editor.isActive('italic')} title={t('compose.italic')} onClick={() => c().toggleItalic().run()}>
-        <Italic size={16} />
-      </ToolbarBtn>
-      <ToolbarBtn on={editor.isActive('underline')} title={t('compose.underline')} onClick={() => c().toggleUnderline().run()}>
-        <UnderlineIcon size={16} />
-      </ToolbarBtn>
-      <ToolbarBtn on={editor.isActive('strike')} title={t('compose.strike')} onClick={() => c().toggleStrike().run()}>
-        <Strikethrough size={16} />
-      </ToolbarBtn>
-      <span className="sep" />
-      <ToolbarBtn on={editor.isActive('bulletList')} title={t('compose.bulletList')} onClick={() => c().toggleBulletList().run()}>
-        <List size={16} />
-      </ToolbarBtn>
-      <ToolbarBtn on={editor.isActive('orderedList')} title={t('compose.orderedList')} onClick={() => c().toggleOrderedList().run()}>
-        <ListOrdered size={16} />
-      </ToolbarBtn>
-      <ToolbarBtn on={editor.isActive('blockquote')} title={t('compose.quote')} onClick={() => c().toggleBlockquote().run()}>
-        <Quote size={16} />
-      </ToolbarBtn>
-      <span className="sep" />
-      <ToolbarBtn on={editor.isActive({ textAlign: 'left' })} title={t('compose.alignLeft')} onClick={() => c().setTextAlign('left').run()}>
-        <AlignLeft size={16} />
-      </ToolbarBtn>
-      <ToolbarBtn on={editor.isActive({ textAlign: 'center' })} title={t('compose.alignCenter')} onClick={() => c().setTextAlign('center').run()}>
-        <AlignCenter size={16} />
-      </ToolbarBtn>
-      <ToolbarBtn on={editor.isActive({ textAlign: 'right' })} title={t('compose.alignRight')} onClick={() => c().setTextAlign('right').run()}>
-        <AlignRight size={16} />
-      </ToolbarBtn>
-      <span className="sep" />
-      <ToolbarBtn
-        on={editor.isActive('link')}
-        title={t('compose.link')}
-        onClick={() => {
-          const prev = editor.getAttributes('link').href as string | undefined;
-          const url = window.prompt(t('compose.linkPrompt'), prev ?? 'https://');
-          if (url === null) return;
-          if (!url) c().extendMarkRange('link').unsetLink().run();
-          else c().extendMarkRange('link').setLink({ href: url }).run();
-        }}
-      >
-        <LinkIcon size={16} />
-      </ToolbarBtn>
-      <ToolbarBtn title={t('compose.image')} onClick={onImage}>
-        <ImagePlus size={16} />
-      </ToolbarBtn>
-      <ToolbarBtn title={t('compose.clearFormat')} onClick={() => c().unsetAllMarks().clearNodes().run()}>
-        <RemoveFormatting size={16} />
-      </ToolbarBtn>
-    </div>
-  );
-}
-
-function readAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(r.result as string);
-    r.onerror = reject;
-    r.readAsDataURL(file);
-  });
 }
 
 export function Compose({ state }: { state: ComposeState }) {
@@ -311,12 +213,7 @@ export function Compose({ state }: { state: ComposeState }) {
   const imageInput = useRef<HTMLInputElement>(null);
 
   const editor = useEditor({
-    extensions: [
-      StarterKit.configure({ link: { openOnClick: false, autolink: true, defaultProtocol: 'https' } }),
-      TextAlign.configure({ types: ['heading', 'paragraph'] }),
-      Image.configure({ allowBase64: true, inline: false }),
-      Placeholder.configure({ placeholder: t('compose.bodyPlaceholder') }),
-    ],
+    extensions: baseExtensions(t('compose.bodyPlaceholder')),
     content: init.html,
     autofocus: state.mode === 'new' && !state.to ? false : 'start',
     onUpdate: () => {
@@ -332,6 +229,16 @@ export function Compose({ state }: { state: ComposeState }) {
       },
     },
   });
+
+  // Waren die Konten beim Öffnen noch nicht geladen, fehlt die Signatur → nachreichen
+  const sigApplied = useRef(!!initialIdentity);
+  useEffect(() => {
+    if (sigApplied.current || !editor || !initialIdentity) return;
+    sigApplied.current = true;
+    if (state.mode === 'draft' || dirty.current) return;
+    applySignature(editor, initialIdentity, true);
+    dirty.current = false;
+  }, [editor, initialIdentity, state.mode]);
 
   const insertImage = async (file: File) => {
     if (file.size > 5 * 1024 * 1024) {
@@ -563,6 +470,7 @@ export function Compose({ state }: { state: ComposeState }) {
             value={identityId ?? ''}
             onChange={(e) => {
               setIdentityId(e.target.value);
+              if (editor) applySignature(editor, identities.find((i) => i.id === e.target.value));
               dirty.current = true;
             }}
           >

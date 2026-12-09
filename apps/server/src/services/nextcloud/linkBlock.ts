@@ -68,6 +68,8 @@ export function cloudPlaceholderHtml(files: { filename: string; size: number }[]
 
 /** Block vor der Signatur ("-- ") einfügen, sonst ans Ende */
 export function insertBeforeSignature(html: string, block: string): string {
-  const i = html.lastIndexOf('<p>-- </p>');
+  // Der Editor kann das Leerzeichen hinter "--" beim Einlesen abschneiden
+  let i = -1;
+  for (const m of html.matchAll(/<p>--\s?<\/p>/g)) i = m.index;
   return i >= 0 ? html.slice(0, i) + block + html.slice(i) : html + block;
 }

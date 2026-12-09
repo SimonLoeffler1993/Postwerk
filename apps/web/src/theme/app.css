@@ -1396,6 +1396,41 @@ a {
   height: 0;
   pointer-events: none;
 }
+.signature-editor {
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 2px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow: hidden;
+}
+.signature-editor:focus-within {
+  border-bottom-color: var(--accent);
+}
+.signature-editor .editor-toolbar {
+  padding: 4px 6px;
+}
+.signature-editor-body {
+  padding: 8px 10px;
+  cursor: text;
+  max-height: 320px;
+  overflow: auto;
+}
+.signature-editor .tiptap {
+  min-height: 100px;
+}
+.signature-source {
+  display: block;
+  width: 100%;
+  min-height: 140px;
+  padding: 8px 10px;
+  border: none;
+  outline: none;
+  resize: vertical;
+  background: transparent;
+  color: inherit;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
 .tiptap .pw-quoted {
   color: var(--text-2);
 }

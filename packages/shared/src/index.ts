@@ -598,7 +598,7 @@ export const accountSharesSchema = z.object({
 export const identityInputSchema = z.object({
   name: z.string().trim().max(100),
   email: z.string().trim().email(),
-  signatureHtml: z.string().max(50_000).default(''),
+  signatureHtml: z.string().max(500_000).default(''),
   isDefault: z.boolean().optional(),
 });
 

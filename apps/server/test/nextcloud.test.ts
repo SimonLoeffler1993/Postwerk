@@ -47,6 +47,9 @@ describe('Nextcloud: Hilfsfunktionen', () => {
     const html = insertBeforeSignature('<p>Hallo</p><p></p><p>-- </p><p>Anna</p>', block);
     expect(html.indexOf('postwerk-cloud-links')).toBeLessThan(html.indexOf('<p>-- </p>'));
     expect(insertBeforeSignature('<p>Hallo</p>', block).endsWith('</div>')).toBe(true);
+    // So liefert der Editor die Signatur (Leerzeichen hinter "--" abgeschnitten)
+    const editorHtml = insertBeforeSignature('<p>Hallo</p><p>--</p><div data-signature=""><p>Anna</p></div>', block);
+    expect(editorHtml.indexOf('postwerk-cloud-links')).toBeLessThan(editorHtml.indexOf('<p>--</p>'));
     const text = htmlToText(html);
     expect(text).toContain('https://c.example/s/x');
     expect(text).toContain('Pw!1');
