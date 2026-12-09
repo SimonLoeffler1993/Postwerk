@@ -42,6 +42,7 @@ export class MockNextcloud {
   /** Anzahl der REPORT-Anfragen (für Cache-Tests) */
   reports = 0;
   private etagSeq = 1;
+  private shareSeq = 1;
 
   private server = http.createServer((req, res) => void this.handle(req, res));
 
@@ -110,7 +111,7 @@ export class MockNextcloud {
       const f = form();
       if (!this.files.has(f.path)) return ocs(null, 404, 'Wrong path, file/folder does not exist');
       if (this.policy.passwordEnforced && !f.password) return ocs(null, 403, 'Passwords are enforced for link and mail shares');
-      const id = String(this.shares.length + 1);
+      const id = String(this.shareSeq++);
       this.shares.push({ id, path: f.path, form: f, updates: [] });
       return ocs({ id, url: `${this.url}/s/share${id}`, expiration: f.expireDate ? `${f.expireDate} 00:00:00` : null });
     }
@@ -120,6 +121,12 @@ export class MockNextcloud {
       if (!share) return ocs(null, 404, 'Wrong share ID');
       share.updates.push(form());
       return ocs({ id: share.id });
+    }
+    if (upd && req.method === 'DELETE') {
+      const i = this.shares.findIndex((s) => s.id === upd[1]);
+      if (i < 0) return ocs(null, 404, 'Wrong share ID');
+      this.shares.splice(i, 1);
+      return ocs([]);
     }
 
     const pim = /^\/remote\.php\/dav\/(calendars|addressbooks\/users)\/([^/]+)\/(?:([^/]+)\/(?:([^/]+))?)?$/.exec(p);
@@ -137,8 +144,34 @@ export class MockNextcloud {
           if (!parentOk) return json(409, {});
           this.folders.add(path);
           return json(201, {});
-        case 'PROPFIND':
-          return json(this.folders.has(path) || this.files.has(path) ? 207 : 404, {});
+        case 'PROPFIND': {
+          const isFolder = path === '/' || this.folders.has(path);
+          if (!isFolder && !this.files.has(path)) return json(404, {});
+          const entries = [path];
+          if (isFolder && req.headers.depth === '1') {
+            const childOf = (x: string) => x !== path && (x.slice(0, x.lastIndexOf('/')) || '/') === path;
+            entries.push(...[...this.folders].filter(childOf), ...[...this.files.keys()].filter(childOf));
+          }
+          const href = (x: string) =>
+            `/remote.php/dav/files/${encodeURIComponent(this.userId)}/${x.split('/').filter(Boolean).map(encodeURIComponent).join('/')}${x === '/' || this.folders.has(x) ? '/' : ''}`;
+          const xml = entries
+            .map((x) => {
+              const f = this.files.get(x);
+              const prop = f
+                ? `<d:resourcetype/><d:getcontentlength>${f.content.length}</d:getcontentlength><d:getcontenttype>${f.contentType}</d:getcontenttype>`
+                : '<d:resourcetype><d:collection/></d:resourcetype>';
+              return `<d:response><d:href>${href(x)}</d:href><d:propstat><d:prop>${prop}<d:getlastmodified>Mon, 07 Dec 2026 10:00:00 GMT</d:getlastmodified></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`;
+            })
+            .join('');
+          res.writeHead(207, { 'Content-Type': 'application/xml; charset=utf-8' });
+          return res.end(`<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">${xml}</d:multistatus>`);
+        }
+        case 'GET': {
+          const f = this.files.get(path);
+          if (!f) return json(404, {});
+          res.writeHead(200, { 'Content-Type': f.contentType || 'application/octet-stream', 'Content-Length': String(f.content.length) });
+          return res.end(f.content);
+        }
         case 'PUT':
           if (this.failNextUpload) {
             const status = this.failNextUpload;

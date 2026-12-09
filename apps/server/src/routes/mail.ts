@@ -254,14 +254,28 @@ export default async function mailRoutes(
     });
 
     let rollback = async () => {};
-    if (d.cloudUploads.length) {
+    if (d.cloudUploads.length || d.cloudFiles.length) {
       const lang = (await ctx.users.getPrefs(user.id)).language;
       if (mode === 'send') {
-        const shared = await nextcloud.shareUploads(user.id, d.cloudUploads, d.cloudShare);
-        rollback = shared.rollback;
-        html = insertBeforeSignature(html, cloudLinksHtml(shared.links, lang));
+        // Hochgeladene Dateien in die Nextcloud laden, vorhandene Dateien direkt freigeben
+        const fromUploads = d.cloudUploads.length ? await nextcloud.shareUploads(user.id, d.cloudUploads, d.cloudShare) : null;
+        let fromFiles: Awaited<ReturnType<typeof nextcloud.shareFiles>> | null = null;
+        try {
+          if (d.cloudFiles.length) fromFiles = await nextcloud.shareFiles(user.id, d.cloudFiles, d.cloudShare);
+        } catch (err) {
+          await fromUploads?.rollback();
+          throw err;
+        }
+        rollback = async () => {
+          await fromUploads?.rollback();
+          await fromFiles?.rollback();
+        };
+        html = insertBeforeSignature(html, cloudLinksHtml([...(fromUploads?.links ?? []), ...(fromFiles?.links ?? [])], lang));
       } else {
-        const files = await Promise.all(d.cloudUploads.map((id) => uploads.info(user.id, id)));
+        const files = [
+          ...(await Promise.all(d.cloudUploads.map((id) => uploads.info(user.id, id)))),
+          ...(await Promise.all(d.cloudFiles.map((p) => nextcloud.fileInfo(user.id, p)))).map((f) => ({ filename: f.name, size: f.size })),
+        ];
         html = insertBeforeSignature(html, cloudPlaceholderHtml(files, lang));
       }
     }

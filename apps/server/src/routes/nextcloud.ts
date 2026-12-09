@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { nextcloudLoginSchema, nextcloudSettingsSchema } from '@postwerk/shared';
+import { nextcloudImportSchema, nextcloudLoginSchema, nextcloudSettingsSchema } from '@postwerk/shared';
 import { authGuard, requireUser } from '../context.js';
 import { parse } from '../lib/validate.js';
 import type { NextcloudService } from '../services/nextcloud/index.js';
@@ -24,6 +24,16 @@ export default async function nextcloudRoutes(app: FastifyInstance, { nextcloud 
 
   app.put('/api/nextcloud/settings', async (req) => {
     return nextcloud.saveSettings(requireUser(req).id, parse(nextcloudSettingsSchema, req.body));
+  });
+
+  // Dateiauswahl beim Verfassen
+  app.get<{ Querystring: { path?: string } }>('/api/nextcloud/files', async (req) => {
+    return nextcloud.listFiles(requireUser(req).id, req.query.path ?? '/');
+  });
+
+  app.post('/api/nextcloud/files/import', async (req) => {
+    const { path } = parse(nextcloudImportSchema, req.body);
+    return nextcloud.importFile(requireUser(req).id, path);
   });
 
   app.delete('/api/nextcloud', async (req) => {

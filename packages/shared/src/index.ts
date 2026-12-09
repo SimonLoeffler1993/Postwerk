@@ -213,6 +213,18 @@ export interface UploadDTO {
   size: number;
 }
 
+/** Datei oder Ordner in der Nextcloud (Dateiauswahl beim Verfassen) */
+export interface NextcloudFileDTO {
+  /** relativ zum Benutzerordner, z.B. "/Dokumente/a.pdf" */
+  path: string;
+  name: string;
+  isDir: boolean;
+  size: number;
+  contentType: string;
+  /** ISO-Zeitpunkt der letzten Änderung (leer, falls unbekannt) */
+  modified: string;
+}
+
 /* ------------------------------------------------------------------ */
 /* Nextcloud: große Anhänge als Freigabelink                            */
 /* ------------------------------------------------------------------ */
@@ -736,6 +748,8 @@ export const nextcloudLoginSchema = z.object({
   allowSelfSigned: z.boolean().optional(),
 });
 
+export const nextcloudImportSchema = z.object({ path: z.string().min(1).max(2000) });
+
 export const draftSchema = z.object({
   identityId: z.string().optional(),
   to: z.array(addressSchema).default([]),
@@ -750,6 +764,8 @@ export const draftSchema = z.object({
   uploads: z.array(z.string()).default([]),
   /** IDs aus /api/uploads – beim Senden in die Nextcloud laden und als Link einfügen */
   cloudUploads: z.array(z.string()).default([]),
+  /** Dateien, die schon in der Nextcloud liegen (Pfade) – beim Senden direkt freigeben */
+  cloudFiles: z.array(z.string().min(1).max(2000)).max(50).default([]),
   /** Abweichende Freigabe-Optionen nur für diese Mail */
   cloudShare: cloudShareSchema.partial().optional(),
   /** Anhänge einer bestehenden Nachricht übernehmen (Weiterleiten) */

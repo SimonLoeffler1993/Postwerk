@@ -250,6 +250,63 @@ describe('Nextcloud über die HTTP-API', () => {
     expect(nc.files.size).toBe(before);
   });
 
+  it('Dateiauswahl: listet Ordner (Unterordner zuerst) und lehnt ".." ab', async () => {
+    nc.folders.add('/Dokumente');
+    nc.folders.add('/Dokumente/Unter');
+    nc.files.set('/Dokumente/gross.iso', { content: big, contentType: 'application/x-iso9660-image' });
+    nc.files.set('/Dokumente/A&B #1.pdf', { content: Buffer.from('%PDF-klein'), contentType: 'application/pdf' });
+
+    const res = await req('GET', `/api/nextcloud/files?path=${encodeURIComponent('/Dokumente/')}`);
+    expect(res.status).toBe(200);
+    expect(res.body.map((f: { name: string }) => f.name)).toEqual(['Unter', 'A&B #1.pdf', 'gross.iso']);
+    expect(res.body[0]).toMatchObject({ path: '/Dokumente/Unter', isDir: true });
+    expect(res.body[1]).toMatchObject({ path: '/Dokumente/A&B #1.pdf', isDir: false, size: 10, contentType: 'application/pdf' });
+    expect(res.body[1].modified).toBe('2026-12-07T10:00:00.000Z');
+
+    const root = await req('GET', '/api/nextcloud/files');
+    expect(root.body.map((f: { name: string }) => f.name)).toEqual(expect.arrayContaining(['Dokumente', 'Mail']));
+    expect((await req('GET', `/api/nextcloud/files?path=${encodeURIComponent('/Dokumente/../Mail')}`)).status).toBe(400);
+    expect((await req('GET', '/api/nextcloud/files?path=/gibt-es-nicht')).status).toBe(404);
+  });
+
+  it('Dateiauswahl: Import als normaler Anhang, zu große Dateien nur als Link', async () => {
+    const imp = await req('POST', '/api/nextcloud/files/import', { path: '/Dokumente/A&B #1.pdf' });
+    expect(imp.status).toBe(200);
+    expect(imp.body).toMatchObject({ filename: 'A&B #1.pdf', contentType: 'application/pdf', size: 10 });
+    const res = await req('POST', `/api/accounts/${accountId}/send`, mail({ uploads: [imp.body.id] }));
+    expect(res.status).toBe(200);
+    expect(decodeMime(eas.sent.at(-1)!.mime)).toContain('%PDF-klein');
+
+    const tooBig = await req('POST', '/api/nextcloud/files/import', { path: '/Dokumente/gross.iso' });
+    expect(tooBig.status).toBe(413);
+    expect((await req('POST', '/api/nextcloud/files/import', { path: '/Dokumente' })).status).toBe(400);
+  });
+
+  it('Dateiauswahl: Link gibt die Originaldatei frei, ohne Kopie', async () => {
+    const filesBefore = nc.files.size;
+    const res = await req('POST', `/api/accounts/${accountId}/send`, mail({ cloudFiles: ['/Dokumente/gross.iso'] }));
+    expect(res.status).toBe(200);
+    expect(nc.files.size).toBe(filesBefore);
+    const share = nc.shares.at(-1)!;
+    expect(share.path).toBe('/Dokumente/gross.iso');
+    const decoded = decodeMime(eas.sent.at(-1)!.mime);
+    expect(decoded).toContain(`${nc.url}/s/share${share.id}`);
+    expect(decoded).toContain('gross.iso');
+  });
+
+  it('Dateiauswahl: Entwurf mit Platzhalter, Freigaben werden bei Fehlern zurückgenommen', async () => {
+    const draft = await req('POST', `/api/accounts/${accountId}/drafts`, mail({ cloudFiles: ['/Dokumente/gross.iso'] }));
+    expect(draft.status).toBe(200);
+    expect(eas.inFolder('2').at(-1)!.mime).toContain('gross.iso');
+
+    const sharesBefore = nc.shares.length;
+    const sentBefore = eas.sent.length;
+    const res = await req('POST', `/api/accounts/${accountId}/send`, mail({ cloudFiles: ['/Dokumente/gross.iso', '/Dokumente/fehlt.pdf'] }));
+    expect(res.status).toBe(404);
+    expect(nc.shares.length).toBe(sharesBefore);
+    expect(eas.sent.length).toBe(sentBefore);
+  });
+
   it('Trennen widerruft das App-Passwort', async () => {
     expect((await req('DELETE', '/api/nextcloud')).status).toBe(200);
     expect(nc.revoked).toEqual([nc.appPassword]);

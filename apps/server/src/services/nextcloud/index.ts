@@ -7,11 +7,13 @@ import {
   nextcloudSettingsSchema,
   pimSettingsSchema,
   type CloudShareSettings,
+  type NextcloudFileDTO,
   type NextcloudLoginDTO,
   type NextcloudPolicyDTO,
   type NextcloudSettings,
   type NextcloudStatusDTO,
   type PimSettings,
+  type UploadDTO,
 } from '@postwerk/shared';
 import type { z } from 'zod';
 import type { Db } from '../../db/index.js';
@@ -20,7 +22,15 @@ import { newId } from '../../lib/crypto.js';
 import { badRequest, HttpError, notFound } from '../../lib/errors.js';
 import { config } from '../../config.js';
 import type { UploadStore } from '../uploads.js';
-import { NextcloudClient, NextcloudError, normalizeServerUrl, type NextcloudCredentials } from './client.js';
+import { davError, NextcloudClient, NextcloudError, normalizeServerUrl, type NextcloudCredentials } from './client.js';
+import { parseMultistatus, text as davText } from './dav.js';
+
+/** Pfad relativ zum Benutzerordner normalisieren ("/a/b"); ".." und "." sind nicht erlaubt */
+export function normalizePath(p: string): string {
+  const segs = p.split('/').filter(Boolean);
+  if (segs.some((s) => s === '..' || s === '.')) throw badRequest('Ungültiger Pfad');
+  return `/${segs.join('/')}`;
+}
 
 /** Ein in die Nextcloud geladener und freigegebener Anhang */
 export interface CloudLink {
@@ -264,21 +274,136 @@ export class NextcloudService {
           u.stream.destroy();
         }
         uploaded.push(target);
-        const password = share.password === 'generate' ? generateSharePassword() : undefined;
-        const created = await l.client.createShare(target, {
-          permissions: share.permission === 'edit' ? 3 : 1,
-          password,
-          expireDate: share.expireDays ? inDays(share.expireDays) : undefined,
-          note: share.note || undefined,
-          hideDownload: share.hideDownload,
-        });
-        links.push({ filename: path.posix.basename(target), size: u.size, url: created.url, expiration: created.expiration, password: password ?? null });
+        links.push((await this.createLink(l.client, share, target, u.size)).link);
       }
     } catch (err) {
       await rollback();
       throw err instanceof HttpError ? err : new NextcloudError((err as Error).message);
     }
     return { links, rollback };
+  }
+
+  /**
+   * Dateien, die schon in der Nextcloud liegen, direkt freigeben (ohne Kopie).
+   * `rollback` entfernt nur die angelegten Freigaben, nicht die Dateien.
+   */
+  async shareFiles(
+    userId: string,
+    paths: string[],
+    override: Partial<CloudShareSettings> = {},
+  ): Promise<{ links: CloudLink[]; rollback: () => Promise<void> }> {
+    const l = await this.requireLink(userId);
+    const share = applyPolicy(cloudShareSchema.parse({ ...l.settings.share, ...override }), await this.policy(userId, l.client));
+    const created: string[] = [];
+    const rollback = async () => {
+      for (const id of created.splice(0)) await l.client.deleteShare(id).catch(() => undefined);
+    };
+    const links: CloudLink[] = [];
+    try {
+      for (const p of paths) {
+        const file = await this.stat(l.client, l.creds.userId, normalizePath(p));
+        if (file.isDir) throw badRequest(`„${file.name}“ ist ein Ordner`);
+        const r = await this.createLink(l.client, share, file.path, file.size);
+        created.push(r.shareId);
+        links.push(r.link);
+      }
+    } catch (err) {
+      await rollback();
+      throw err instanceof HttpError ? err : new NextcloudError((err as Error).message);
+    }
+    return { links, rollback };
+  }
+
+  private async createLink(client: NextcloudClient, share: CloudShareSettings, target: string, size: number) {
+    const password = share.password === 'generate' ? generateSharePassword() : undefined;
+    const created = await client.createShare(target, {
+      permissions: share.permission === 'edit' ? 3 : 1,
+      password,
+      expireDate: share.expireDays ? inDays(share.expireDays) : undefined,
+      note: share.note || undefined,
+      hideDownload: share.hideDownload,
+    });
+    const link: CloudLink = { filename: path.posix.basename(target), size, url: created.url, expiration: created.expiration, password: password ?? null };
+    return { link, shareId: created.id };
+  }
+
+  /* ------------------------------ Dateiauswahl ------------------------------ */
+
+  private async propfind(client: NextcloudClient, ncUser: string, p: string, depth: '0' | '1'): Promise<NextcloudFileDTO[]> {
+    const res = await client.request('PROPFIND', client.filesPath(p), {
+      headers: { Depth: depth, 'Content-Type': 'application/xml; charset=utf-8' },
+      body: '<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/><d:getcontenttype/><d:getlastmodified/></d:prop></d:propfind>',
+    });
+    if (res.status === 404) throw notFound('Ordner oder Datei nicht gefunden');
+    if (res.status !== 207) throw davError(res, 'Ordner konnte nicht gelesen werden');
+    // Segmentweise dekodieren, damit z.B. "A%26B.pdf" zu "A&B.pdf" wird
+    const segments = (href: string) => {
+      const p = href.startsWith('http') ? new URL(href).pathname : href;
+      return p.split('/').filter(Boolean).map((s) => {
+        try {
+          return decodeURIComponent(s);
+        } catch {
+          return s;
+        }
+      });
+    };
+    const prefix = [...new URL(client.baseUrl).pathname.split('/').filter(Boolean), 'remote.php', 'dav', 'files', ncUser];
+    const out: NextcloudFileDTO[] = [];
+    for (const r of parseMultistatus(res.body.toString('utf8'))) {
+      const segs = segments(r.rawHref);
+      if (prefix.some((s, i) => segs[i] !== s)) continue;
+      const rel = `/${segs.slice(prefix.length).join('/')}`;
+      const rt = r.props.resourcetype;
+      const isDir = typeof rt === 'object' && rt !== null && 'collection' in rt;
+      const modified = Date.parse(davText(r.props.getlastmodified));
+      out.push({
+        path: rel,
+        name: path.posix.basename(rel) || '/',
+        isDir,
+        size: isDir ? 0 : Number(davText(r.props.getcontentlength)) || 0,
+        contentType: isDir ? '' : davText(r.props.getcontenttype) || 'application/octet-stream',
+        modified: Number.isFinite(modified) ? new Date(modified).toISOString() : '',
+      });
+    }
+    return out;
+  }
+
+  private async stat(client: NextcloudClient, ncUser: string, p: string): Promise<NextcloudFileDTO> {
+    const [file] = await this.propfind(client, ncUser, p, '0');
+    if (!file) throw notFound('Datei nicht gefunden');
+    return file;
+  }
+
+  /** Inhalt eines Ordners: Unterordner zuerst, dann Dateien, jeweils nach Name */
+  async listFiles(userId: string, dir: string): Promise<NextcloudFileDTO[]> {
+    const l = await this.requireLink(userId);
+    const p = normalizePath(dir);
+    const items = await this.propfind(l.client, l.creds.userId, p, '1');
+    return items
+      .filter((f) => f.path !== p)
+      .sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
+  }
+
+  /** Größe/Name einer Datei (für Entwurfs-Platzhalter) */
+  async fileInfo(userId: string, file: string): Promise<NextcloudFileDTO> {
+    const l = await this.requireLink(userId);
+    return this.stat(l.client, l.creds.userId, normalizePath(file));
+  }
+
+  /** Datei aus der Nextcloud in den Upload-Speicher laden (für einen normalen Anhang) */
+  async importFile(userId: string, file: string): Promise<UploadDTO> {
+    const l = await this.requireLink(userId);
+    const info = await this.stat(l.client, l.creds.userId, normalizePath(file));
+    if (info.isDir) throw badRequest(`„${info.name}“ ist ein Ordner`);
+    if (info.size > config.maxUploadMb * 1024 * 1024) {
+      throw new HttpError(413, `Die Datei ist zu groß für einen Anhang (max. ${config.maxUploadMb} MB) – bitte als Link senden`);
+    }
+    const dl = await l.client.download(info.path);
+    try {
+      return await this.uploads.save(userId, info.name, info.contentType || dl.contentType, dl.stream);
+    } finally {
+      dl.stream.destroy();
+    }
   }
 
   /** Dateiname, der im Ordner noch nicht existiert: "datei.zip", "datei (2).zip", … */

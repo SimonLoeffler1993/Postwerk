@@ -5,6 +5,8 @@ import { davError, NextcloudError, type NextcloudClient } from './client.js';
 /** Eine Ressource aus einer Multistatus-Antwort (nur Eigenschaften mit Status 200) */
 export interface DavResource {
   href: string;
+  /** href wie vom Server geliefert (noch URL-kodiert) */
+  rawHref: string;
   props: Record<string, unknown>;
 }
 
@@ -38,7 +40,7 @@ export function parseMultistatus(xml: string): DavResource[] {
       if (!/\s2\d\d\s/.test(` ${text(ps.status)} `)) continue;
       Object.assign(props, ps.prop as object);
     }
-    out.push({ href: safeDecode(href), props });
+    out.push({ href: safeDecode(href), rawHref: href, props });
   }
   return out;
 }

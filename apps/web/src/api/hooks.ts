@@ -22,6 +22,7 @@ import type {
   MessageDTO,
   MessageListDTO,
   MessageSummaryDTO,
+  NextcloudFileDTO,
   NextcloudLoginDTO,
   NextcloudSettings,
   NextcloudStatusDTO,
@@ -43,6 +44,7 @@ export const keys = {
     ['messages', accountId, mailboxId, filter, q].filter((x) => x !== undefined),
   message: (accountId: string, messageId: string) => ['message', accountId, messageId] as const,
   nextcloud: ['nextcloud'] as const,
+  ncFiles: (path: string) => ['nextcloud', 'files', path] as const,
   calendars: ['calendars'] as const,
   events: (from: string, to: string) => ['events', from, to] as const,
   event: (calId: string, id: string, rid?: string | null) => ['event', calId, id, rid ?? ''] as const,
@@ -221,6 +223,16 @@ export const accountUrl = acc;
 /* ------------------------------ Nextcloud ------------------------------ */
 
 /** Verbindungsstatus, Einstellungen und Größenlimits für Anhänge */
+/** Inhalt eines Nextcloud-Ordners (Dateiauswahl beim Verfassen) */
+export function useNextcloudFiles(path: string, enabled = true) {
+  return useQuery({
+    queryKey: keys.ncFiles(path),
+    queryFn: () => api.get<NextcloudFileDTO[]>(`/api/nextcloud/files?path=${encodeURIComponent(path)}`),
+    enabled,
+    staleTime: 30_000,
+  });
+}
+
 export function useNextcloud(enabled = true) {
   return useQuery({
     queryKey: keys.nextcloud,
