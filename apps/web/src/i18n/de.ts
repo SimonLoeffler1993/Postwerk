@@ -273,6 +273,8 @@ const de = {
     pushActive: 'Auf diesem Gerät aktiv',
     pushUnsupported: 'Dieser Browser unterstützt keine Push-Benachrichtigungen oder die Seite läuft nicht über HTTPS.',
     pushDenied: 'Benachrichtigungen wurden im Browser blockiert.',
+    pushServiceError:
+      'Der Push-Dienst deines Browsers ist nicht erreichbar. In Chromium ohne Google-Dienste oder in Brave (Einstellung „Google-Dienste für Push-Nachrichten verwenden“) funktioniert Push nicht. Prüfe auch, ob ein DNS-Blocker fcm.googleapis.com bzw. push.services.mozilla.com sperrt.',
     installTitle: 'Als App installieren',
     installDesc: 'Postwerk lässt sich als eigenständige App auf Desktop und Smartphone installieren.',
     install: 'Jetzt installieren',

@@ -222,7 +222,15 @@ function NotificationsSection() {
       }
     } catch (e) {
       const msg = (e as Error).message;
-      toast(msg === 'denied' ? t('settings.pushDenied') : msg === 'unsupported' ? t('settings.pushUnsupported') : msg, { kind: 'error' });
+      const text =
+        msg === 'denied'
+          ? t('settings.pushDenied')
+          : msg === 'unsupported'
+            ? t('settings.pushUnsupported')
+            : msg === 'service'
+              ? t('settings.pushServiceError')
+              : msg;
+      toast(text, { kind: 'error' });
     } finally {
       setBusy(false);
     }

@@ -275,6 +275,8 @@ const en: Dict = {
     pushActive: 'Active on this device',
     pushUnsupported: 'This browser does not support push notifications or the page is not served over HTTPS.',
     pushDenied: 'Notifications are blocked in the browser.',
+    pushServiceError:
+      "Your browser's push service is unreachable. Push does not work in Chromium without Google services or in Brave (setting “Use Google services for push messaging”). Also check whether a DNS blocker blocks fcm.googleapis.com or push.services.mozilla.com.",
     installTitle: 'Install as app',
     installDesc: 'Postwerk can be installed as a standalone app on desktop and mobile.',
     install: 'Install now',
