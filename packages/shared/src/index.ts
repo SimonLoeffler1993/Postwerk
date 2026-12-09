@@ -172,6 +172,8 @@ export interface MessageSummaryDTO {
   draft: boolean;
   hasAttachments: boolean;
   size: number;
+  /** nur in der gemeinsamen Liste „Alle Posteingänge“ gesetzt */
+  accountId?: string;
 }
 
 export interface AttachmentDTO {
@@ -205,6 +207,17 @@ export interface MessageListDTO {
   offset: number;
   hasMore: boolean;
 }
+
+/** Gemeinsame Liste über mehrere Postfächer; failed = Postfächer, die nicht geladen werden konnten */
+export interface UnifiedMessageListDTO extends MessageListDTO {
+  failed: string[];
+}
+
+/** Routen-Segmente der gemeinsamen Ansicht: /mail/all/inbox/:key */
+export const ALL_ACCOUNTS = 'all';
+export const UNIFIED_INBOX = 'inbox';
+/** Höchstens so weit blättert die gemeinsame Ansicht */
+export const UNIFIED_MAX = 1000;
 
 export interface UploadDTO {
   id: string;
@@ -563,12 +576,16 @@ export const easConfigSchema = z.object({
   allowSelfSigned: z.boolean().optional(),
 });
 
+/** Palette für Postfach-Farben (automatische Vergabe und Auswahl im Editor) */
+export const ACCOUNT_COLORS = ['#0F6E78', '#6D4AFF', '#C2410C', '#2F7D32', '#9F1D35', '#1D4ED8', '#A16207', '#475569'];
+export const accountColorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/);
+
 export const accountInputSchema = z.discriminatedUnion('protocol', [
   z.object({
     protocol: z.literal('imap'),
     name: z.string().trim().min(1).max(100),
     email: z.string().trim().email(),
-    color: z.string().max(20).optional(),
+    color: accountColorSchema.optional(),
     config: imapConfigSchema,
     password: z.string().optional(),
     smtpPassword: z.string().optional(),
@@ -577,7 +594,7 @@ export const accountInputSchema = z.discriminatedUnion('protocol', [
     protocol: z.literal('jmap'),
     name: z.string().trim().min(1).max(100),
     email: z.string().trim().email(),
-    color: z.string().max(20).optional(),
+    color: accountColorSchema.optional(),
     config: jmapConfigSchema,
     password: z.string().optional(),
   }),
@@ -585,7 +602,7 @@ export const accountInputSchema = z.discriminatedUnion('protocol', [
     protocol: z.literal('eas'),
     name: z.string().trim().min(1).max(100),
     email: z.string().trim().email(),
-    color: z.string().max(20).optional(),
+    color: accountColorSchema.optional(),
     config: easConfigSchema,
     password: z.string().optional(),
   }),
@@ -844,3 +861,5 @@ export function parseAddressList(input: string): AddressDTO[] {
 }
 
 export const APP_NAME = 'Postwerk';
+
+export * from './cloudLinks';

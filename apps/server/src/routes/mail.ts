@@ -6,6 +6,7 @@ import {
   draftSchema,
   flagsSchema,
   moveSchema,
+  UNIFIED_MAX,
   type AccountAccess,
   type DraftInput,
   type MessageDTO,
@@ -18,9 +19,10 @@ import type { MailProvider, OutgoingAttachment, OutgoingMessage } from '../mail/
 import type { UploadStore } from '../services/uploads.js';
 import type { NextcloudService } from '../services/nextcloud/index.js';
 import { findCalendarPart } from '../services/nextcloud/invitations.js';
-import { cloudLinksHtml, cloudPlaceholderHtml, insertBeforeSignature } from '../services/nextcloud/linkBlock.js';
+import { cloudLinksHtml, cloudPlaceholderHtml, insertCloudBlock } from '../services/nextcloud/linkBlock.js';
 import { config } from '../config.js';
 import { wrapHtml } from '../mail/mime.js';
+import { mergeLists } from '../mail/unified.js';
 
 const SAFE_INLINE = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', 'application/pdf', 'text/plain']);
 
@@ -105,6 +107,44 @@ export default async function mailRoutes(
         unreadOnly: q.unread === '1',
         flaggedOnly: q.flagged === '1',
       }),
+    );
+  });
+
+  /** „Alle Posteingänge“: src = accountId:mailboxId (mehrfach). Account-IDs enthalten kein ':'. */
+  const unifiedQuery = listQuery.omit({ mailbox: true }).extend({
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+    src: z
+      .union([z.string(), z.array(z.string())])
+      .transform((v) => (Array.isArray(v) ? v : [v]))
+      .pipe(z.array(z.string().regex(/^[^:]+:.+$/)).min(1).max(50)),
+  });
+
+  app.get('/api/messages/unified', async (req) => {
+    const user = requireUser(req);
+    const q = parse(unifiedQuery, req.query);
+    if (q.offset + q.limit > UNIFIED_MAX) throw badRequest(`Die gemeinsame Ansicht reicht höchstens ${UNIFIED_MAX} Nachrichten zurück`);
+    const sources = q.src.map((s) => {
+      const i = s.indexOf(':');
+      return { accountId: s.slice(0, i), mailboxId: s.slice(i + 1) };
+    });
+    const results = await Promise.allSettled(
+      sources.map(async ({ accountId, mailboxId }) =>
+        (await ctx.manager.get(user.id, accountId)).listMessages(mailboxId, {
+          offset: 0,
+          limit: q.offset + q.limit,
+          search: q.q || undefined,
+          unreadOnly: q.unread === '1',
+          flaggedOnly: q.flagged === '1',
+        }),
+      ),
+    );
+    results.forEach((r, i) => {
+      if (r.status === 'rejected' && !(r.reason instanceof HttpError)) req.log.warn({ err: r.reason, accountId: sources[i].accountId }, 'gemeinsame Liste: Postfach nicht erreichbar');
+    });
+    return mergeLists(
+      sources.map((s, i) => ({ accountId: s.accountId, result: results[i] })),
+      q.offset,
+      q.limit,
     );
   });
 
@@ -270,14 +310,17 @@ export default async function mailRoutes(
           await fromUploads?.rollback();
           await fromFiles?.rollback();
         };
-        html = insertBeforeSignature(html, cloudLinksHtml([...(fromUploads?.links ?? []), ...(fromFiles?.links ?? [])], lang));
+        html = insertCloudBlock(html, cloudLinksHtml([...(fromUploads?.links ?? []), ...(fromFiles?.links ?? [])], lang));
       } else {
         const files = [
           ...(await Promise.all(d.cloudUploads.map((id) => uploads.info(user.id, id)))),
           ...(await Promise.all(d.cloudFiles.map((p) => nextcloud.fileInfo(user.id, p)))).map((f) => ({ filename: f.name, size: f.size })),
         ];
-        html = insertBeforeSignature(html, cloudPlaceholderHtml(files, lang));
+        html = insertCloudBlock(html, cloudPlaceholderHtml(files, lang));
       }
+    } else {
+      // Vorschau-Markierung ohne Cloud-Dateien (z. B. aus einem alten Entwurf) entfernen
+      html = insertCloudBlock(html, null);
     }
 
     const msg: OutgoingMessage = {

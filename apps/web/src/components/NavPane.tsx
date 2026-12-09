@@ -12,6 +12,7 @@ import {
   Inbox,
   Lock,
   MailCheck,
+  Mails,
   Pencil,
   Plus,
   RefreshCw,
@@ -23,8 +24,9 @@ import {
   UsersRound,
 } from 'lucide-react';
 import type { AccountDTO, MailboxDTO } from '@postwerk/shared';
+import { ALL_ACCOUNTS, UNIFIED_INBOX } from '@postwerk/shared';
 import { api } from '../api/client';
-import { accountUrl, keys, useAccounts, useMailboxes, useMoveMutation } from '../api/hooks';
+import { accountUrl, invalidateMessages, keys, useAccounts, useAllInboxes, useMailboxes, useMoveMutation } from '../api/hooks';
 import { useMailActions, useMailRoute } from '../lib/mail';
 import { buildFolderTree, mailboxLabel, type FolderNode } from '../lib/format';
 import { confirmDialog, promptDialog, toast, useUi } from '../store/ui';
@@ -100,14 +102,14 @@ function FolderItem({
   selectedId?: string;
   onContext: (e: React.MouseEvent, account: AccountDTO, mb: MailboxDTO) => void;
 }) {
-  const { go, accountId } = useMailRoute();
+  const { go, accountId, unified } = useMailRoute();
   const collapsed = useUi((s) => s.collapsedFolders[`${account.id}:${node.mailbox.id}`]);
   const toggle = useUi((s) => s.toggleFolder);
   const move = useMoveMutation();
   const { t } = useTranslation();
   const [over, setOver] = useState(false);
   const mb = node.mailbox;
-  const selected = accountId === account.id && selectedId === mb.id;
+  const selected = !unified && accountId === account.id && selectedId === mb.id;
   const showCount = mb.role === 'drafts' ? mb.total : mb.unread;
 
   return (
@@ -300,7 +302,7 @@ export function NavPane() {
     e.preventDefault();
     const refresh = () => {
       void qc.invalidateQueries({ queryKey: keys.mailboxes(account.id) });
-      void qc.invalidateQueries({ queryKey: ['messages', account.id] });
+      invalidateMessages(qc, account.id);
     };
     const run = async (fn: () => Promise<unknown>) => {
       try {
@@ -411,15 +413,63 @@ export function NavPane() {
 /** Posteingänge aller Postfächer als Favoriten */
 function Favorites({ accounts }: { accounts: AccountDTO[] }) {
   const { t } = useTranslation();
-  const { go, accountId, mailboxId } = useMailRoute();
+  const { go, accountId, mailboxId, unified } = useMailRoute();
   return (
     <>
       <div className="nav-section-title">
         <Star size={12} /> {t('nav.favorites')}
       </div>
+      {accounts.length > 1 && <AllInboxes selected={unified} />}
       {accounts.map((a) => (
-        <FavoriteInbox key={a.id} account={a} selected={accountId === a.id} selectedMailbox={mailboxId} go={go} multi={accounts.length > 1} />
+        <FavoriteInbox key={a.id} account={a} selected={!unified && accountId === a.id} selectedMailbox={mailboxId} go={go} multi={accounts.length > 1} />
       ))}
+    </>
+  );
+}
+
+/** „Alle Posteingänge“: gemeinsame Liste über alle Postfächer (nur bei mehreren Postfächern) */
+function AllInboxes({ selected }: { selected: boolean }) {
+  const { t } = useTranslation();
+  const { go } = useMailRoute();
+  const actions = useMailActions();
+  const menu = useMenu();
+  const { inboxes } = useAllInboxes();
+  const unread = inboxes.reduce((n, x) => n + x.inbox.unread, 0);
+  return (
+    <>
+      <div
+        className={`folder${selected ? ' selected' : ''}`}
+        style={{ paddingLeft: 24 }}
+        onClick={() => {
+          useUi.getState().clearSelection();
+          useUi.getState().setMobileView('list');
+          go(ALL_ACCOUNTS, UNIFIED_INBOX);
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          menu.open(e, [
+            {
+              label: t('nav.markAllRead'),
+              icon: <MailCheck size={16} />,
+              disabled: unread === 0,
+              onClick: () => {
+                for (const x of inboxes) {
+                  if (x.inbox.unread > 0 && !x.inbox.readOnly) {
+                    void actions.markAllRead(x.account.id, x.inbox.id).catch((err) => toast((err as Error).message, { kind: 'error' }));
+                  }
+                }
+              },
+            },
+          ]);
+        }}
+      >
+        <span className="f-icon">
+          <Mails size={18} />
+        </span>
+        <span className="f-name">{t('nav.allInboxes')}</span>
+        {unread > 0 && <span className="f-count">{unread}</span>}
+      </div>
+      {menu.element}
     </>
   );
 }

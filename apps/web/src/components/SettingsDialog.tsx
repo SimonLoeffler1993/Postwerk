@@ -138,7 +138,7 @@ function AppearanceSection() {
                 onClick={() => prefs.mutate({ accent: a.value })}
               />
             ))}
-            <label className="swatch" style={{ background: 'conic-gradient(red, yellow, lime, aqua, blue, magenta, red)', position: 'relative' }} title="Eigene Farbe">
+            <label className="swatch" style={{ background: 'conic-gradient(red, yellow, lime, aqua, blue, magenta, red)', position: 'relative' }} title={t('settings.customColor')}>
               <input
                 type="color"
                 value={p.accent}

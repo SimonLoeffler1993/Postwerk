@@ -22,6 +22,7 @@ import {
   Underline as UnderlineIcon,
   Undo2,
 } from 'lucide-react';
+import { renderCloudLinks, type CloudLinkItem, type CloudLinksLang } from '@postwerk/shared';
 import { escapeHtml } from '../lib/format';
 
 /**
@@ -42,15 +43,99 @@ export const SignatureNode = Node.create({
 });
 
 /**
+ * Vorschau der Nextcloud-Links im Mailtext. Im HTML steht nur die Markierung
+ * `<div data-cloud-links="">`; der Server setzt dort beim Senden den echten Block ein.
+ * Angezeigt wird derselbe Block wie in der gesendeten Mail (`renderCloudLinks`).
+ */
+export const CloudLinksNode = Node.create({
+  name: 'cloudLinks',
+  group: 'block',
+  atom: true,
+  selectable: false,
+  draggable: false,
+  addAttributes() {
+    return {
+      items: { default: [] as CloudLinkItem[], rendered: false },
+      lang: { default: 'de' as CloudLinksLang, rendered: false },
+      label: { default: '', rendered: false },
+    };
+  },
+  parseHTML() {
+    return [{ tag: 'div[data-cloud-links]' }];
+  },
+  renderHTML() {
+    return ['div', { 'data-cloud-links': '' }];
+  },
+  addNodeView() {
+    return ({ node }) => {
+      const dom = document.createElement('div');
+      dom.className = 'cloud-links-preview';
+      dom.contentEditable = 'false';
+      const render = (n: typeof node) => {
+        dom.dataset.label = n.attrs.label as string;
+        dom.innerHTML = renderCloudLinks(n.attrs.items as CloudLinkItem[], n.attrs.lang as CloudLinksLang);
+      };
+      render(node);
+      return {
+        dom,
+        ignoreMutation: () => true,
+        update: (n) => {
+          if (n.type.name !== 'cloudLinks') return false;
+          render(n);
+          return true;
+        },
+      };
+    };
+  },
+});
+
+/** Meta-Kennung für Transaktionen, die nur die Link-Vorschau abgleichen (kein „geändert“) */
+export const CLOUD_SYNC_META = 'cloudLinksSync';
+
+/**
+ * Link-Vorschau im Editor an die Liste der Cloud-Dateien anpassen: einfügen (vor dem
+ * Signatur-Trenner "-- ", sonst am Ende), aktualisieren oder entfernen.
+ */
+export function syncCloudLinks(editor: Editor, items: CloudLinkItem[], lang: CloudLinksLang, label: string) {
+  const { state } = editor;
+  const type = state.schema.nodes.cloudLinks;
+  if (!type) return;
+  let pos = -1;
+  state.doc.descendants((node, p) => {
+    if (pos >= 0) return false;
+    if (node.type === type) pos = p;
+    return node.isBlock && node.type.name !== 'signature';
+  });
+  const tr = state.tr.setMeta('addToHistory', false).setMeta(CLOUD_SYNC_META, true);
+  const attrs = { items, lang, label };
+  if (pos >= 0) {
+    const node = state.doc.nodeAt(pos)!;
+    if (!items.length) tr.delete(pos, pos + node.nodeSize);
+    else if (JSON.stringify(node.attrs) !== JSON.stringify(attrs)) tr.setNodeMarkup(pos, undefined, attrs);
+    else return;
+  } else {
+    if (!items.length) return;
+    // Wie insertBeforeSignature im Server: vor dem letzten Absatz "--" auf oberster Ebene
+    let at = state.doc.content.size;
+    state.doc.forEach((node, offset) => {
+      if (node.type.name === 'paragraph' && /^--\s?$/.test(node.textContent)) at = offset;
+    });
+    tr.insert(at, type.create(attrs));
+  }
+  editor.view.dispatch(tr);
+}
+
+/**
  * Gemeinsame Erweiterungen für Verfassen und Signatur-Editor. Beide nutzen dasselbe
  * Schema, deshalb erscheint eine gespeicherte Signatur beim Verfassen unverändert.
  */
-export function baseExtensions(placeholder?: string): Extensions {
+export function baseExtensions(placeholder?: string, opts: { cloudLinks?: boolean } = {}): Extensions {
   return [
     StarterKit.configure({ link: { openOnClick: false, autolink: true, defaultProtocol: 'https' } }),
     TextAlign.configure({ types: ['heading', 'paragraph'] }),
     Image.configure({ allowBase64: true, inline: false }),
     SignatureNode,
+    ...(opts.cloudLinks ? [CloudLinksNode] : []),
     ...(placeholder ? [Placeholder.configure({ placeholder })] : []),
   ];
 }

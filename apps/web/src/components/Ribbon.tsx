@@ -29,7 +29,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useMe, usePrefsMutation, useMailboxes } from '../api/hooks';
-import { useMailActions, useMailRoute } from '../lib/mail';
+import { useMailActions } from '../lib/mail';
 import { useUi } from '../store/ui';
 import { useMenu } from './primitives';
 import { folderMenuItems } from './NavPane';
@@ -86,8 +86,8 @@ export function Ribbon() {
   const p = me?.prefs;
   const collapsed = !!p?.ribbonCollapsed;
   const a = useMailActions();
-  const { accountId } = useMailRoute();
-  const { data: mailboxes } = useMailboxes(accountId);
+  // Ordner für „Verschieben nach…“: Postfach der ausgewählten Nachrichten
+  const { data: mailboxes } = useMailboxes(a.moveAccountId);
   const menu = useMenu();
   const openSettings = useUi((s) => s.openSettings);
   const setShortcutsOpen = useUi((s) => s.setShortcutsOpen);
@@ -136,8 +136,8 @@ export function Ribbon() {
                 large={big}
                 icon={<FolderInput size={L} />}
                 label={t('ribbon.moveTo')}
-                disabled={!a.hasTarget || !a.canWrite}
-                onClick={(e) => menu.open(e.currentTarget, folderMenuItems(mailboxes ?? [], (id) => a.moveTo(id), a.currentMailbox?.id, a.account))}
+                disabled={!a.hasTarget || !a.canMove}
+                onClick={(e) => menu.open(e.currentTarget, folderMenuItems(mailboxes ?? [], (id) => a.moveTo(id), a.currentMailbox?.id, a.moveAccount))}
               />
             </Group>
             <Group label={t('ribbon.groupTags')}>

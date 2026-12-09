@@ -5,9 +5,9 @@ import { MockNextcloud } from './nextcloud-mock.js';
 import { MockEasServer } from './eas-mock.js';
 import { applyPolicy, generateSharePassword } from '../src/services/nextcloud/index.js';
 import { normalizeServerUrl } from '../src/services/nextcloud/client.js';
-import { cloudLinksHtml, cloudPlaceholderHtml, insertBeforeSignature } from '../src/services/nextcloud/linkBlock.js';
+import { cloudLinksHtml, cloudPlaceholderHtml, insertBeforeSignature, insertCloudBlock } from '../src/services/nextcloud/linkBlock.js';
 import { htmlToText } from '../src/mail/mime.js';
-import { DEFAULT_NEXTCLOUD_SETTINGS } from '@postwerk/shared';
+import { CLOUD_LINKS_MARKER, DEFAULT_NEXTCLOUD_SETTINGS, previewCloudLinks, renderCloudLinks } from '@postwerk/shared';
 
 // Kleine Limits, damit der Test ohne riesige Dateien auskommt (vor allen Imports setzen)
 vi.hoisted(() => {
@@ -54,6 +54,31 @@ describe('Nextcloud: Hilfsfunktionen', () => {
     expect(text).toContain('https://c.example/s/x');
     expect(text).toContain('Pw!1');
     expect(cloudPlaceholderHtml([{ filename: 'gross.iso', size: 10 }], 'en')).toContain('when sending');
+  });
+
+  it('Link-Block: Vorschau-Markierung aus dem Editor wird an ihrer Stelle ersetzt', () => {
+    const block = cloudLinksHtml([{ filename: 'a.zip', size: 10, url: 'https://c.example/s/x', expiration: null, password: null }]);
+    const html = `<p>Hallo</p>${CLOUD_LINKS_MARKER}<p>Gruß</p><p>-- </p><p>Anna</p>`;
+    expect(insertCloudBlock(html, block)).toBe(`<p>Hallo</p>${block}<p>Gruß</p><p>-- </p><p>Anna</p>`);
+    // ohne Markierung weiterhin vor der Signatur
+    expect(insertCloudBlock('<p>Hallo</p><p>-- </p>', block)).toBe(`<p>Hallo</p>${block}<p>-- </p>`);
+    // verwaiste bzw. doppelte Markierungen verschwinden
+    expect(insertCloudBlock(html, null)).toBe('<p>Hallo</p><p>Gruß</p><p>-- </p><p>Anna</p>');
+    expect(insertCloudBlock(CLOUD_LINKS_MARKER + CLOUD_LINKS_MARKER, block)).toBe(block);
+  });
+
+  it('Link-Vorschau entspricht dem gesendeten Block, ohne Link und Passwort', () => {
+    const share = { ...DEFAULT_NEXTCLOUD_SETTINGS.share, password: 'generate' as const, expireDays: 7 };
+    const items = previewCloudLinks([{ filename: 'gross.iso', size: 3 * 1024 * 1024 }], share);
+    expect(items[0]).toMatchObject({ url: null, password: null, passwordPending: true });
+    expect(items[0].expiration).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    const preview = renderCloudLinks(items, 'de');
+    expect(preview).toContain('Link wird beim Senden erstellt');
+    expect(preview).toContain('Passwort: <em');
+    expect(preview).not.toContain('<a ');
+    // Gleicher Aufbau wie der echte Block
+    const real = cloudLinksHtml([{ ...items[0], url: 'https://c.example/s/x', password: 'Pw!1' }]);
+    expect(real.split('<li')[0]).toBe(preview.split('<li')[0]);
   });
 });
 
@@ -292,6 +317,18 @@ describe('Nextcloud über die HTTP-API', () => {
     const decoded = decodeMime(eas.sent.at(-1)!.mime);
     expect(decoded).toContain(`${nc.url}/s/share${share.id}`);
     expect(decoded).toContain('gross.iso');
+  });
+
+  it('Senden: Link-Block erscheint dort, wo die Vorschau im Editor stand', async () => {
+    const html = `<p>Anbei</p>${CLOUD_LINKS_MARKER}<p>Viele Grüße</p><p></p><p>-- </p><p>Anna</p>`;
+    const res = await req('POST', `/api/accounts/${accountId}/send`, mail({ html, cloudFiles: ['/Dokumente/gross.iso'] }));
+    expect(res.status).toBe(200);
+    const decoded = decodeMime(eas.sent.at(-1)!.mime);
+    expect(decoded).not.toContain('data-cloud-links');
+    // im HTML-Teil (der Textteil steht davor)
+    const part = decoded.slice(decoded.indexOf('<p>Anbei</p>'));
+    expect(part.indexOf('postwerk-cloud-links')).toBeGreaterThan(0);
+    expect(part.indexOf('postwerk-cloud-links')).toBeLessThan(part.indexOf('Viele Grüße'));
   });
 
   it('Dateiauswahl: Entwurf mit Platzhalter, Freigaben werden bei Fehlern zurückgenommen', async () => {

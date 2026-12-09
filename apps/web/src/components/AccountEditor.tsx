@@ -1,8 +1,9 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Code2, Plus, Sparkles, Star, Trash2, UsersRound, Wand2 } from 'lucide-react';
+import { ACCOUNT_COLORS } from '@postwerk/shared';
 import type {
   AccountDTO,
   AccountInput,
@@ -16,7 +17,7 @@ import type {
   SharePermission,
 } from '@postwerk/shared';
 import { api } from '../api/client';
-import { accountUrl, keys } from '../api/hooks';
+import { accountUrl, invalidateMessages, keys } from '../api/hooks';
 import { confirmDialog, toast } from '../store/ui';
 import { Spinner } from './primitives';
 import { baseExtensions, EditorToolbar, readAsDataUrl, signatureToHtml, ToolbarBtn } from './RichEditor';
@@ -55,6 +56,8 @@ function OwnAccountEditor({ account, onDone }: { account?: AccountDTO; onDone: (
     account?.protocol === 'jmap' ? (account.config as JmapConfig) : { sessionUrl: '', username: '', authType: 'basic' },
   );
   const [eas, setEas] = useState<EasConfig>(account?.protocol === 'eas' ? { ...defaultEas, ...(account.config as EasConfig) } : defaultEas);
+  // undefined = beim Anlegen automatisch vergeben
+  const [color, setColor] = useState<string | undefined>(account?.color);
   const [password, setPassword] = useState('');
   const [smtpPassword, setSmtpPassword] = useState('');
   const [busy, setBusy] = useState<'detect' | 'test' | 'save' | null>(null);
@@ -62,7 +65,7 @@ function OwnAccountEditor({ account, onDone }: { account?: AccountDTO; onDone: (
   const [info, setInfo] = useState<string | null>(null);
 
   const input = (): AccountInput => {
-    const base = { name: name || email, email, password: password || undefined };
+    const base = { name: name || email, email, color, password: password || undefined };
     if (protocol === 'imap') {
       return {
         ...base,
@@ -124,7 +127,7 @@ function OwnAccountEditor({ account, onDone }: { account?: AccountDTO; onDone: (
       await qc.invalidateQueries({ queryKey: keys.accounts });
       if (account) {
         void qc.invalidateQueries({ queryKey: keys.mailboxes(account.id) });
-        void qc.invalidateQueries({ queryKey: ['messages', account.id] });
+        invalidateMessages(qc, account.id);
       }
       toast(t('common.saved'));
       onDone();
@@ -195,6 +198,10 @@ function OwnAccountEditor({ account, onDone }: { account?: AccountDTO; onDone: (
       <div className="field">
         <label>{t('settings.accountName')}</label>
         <input className="input" value={name} placeholder={email} onChange={(e) => setName(e.target.value)} />
+      </div>
+      <div className="field">
+        <label>{t('settings.color')}</label>
+        <AccountColorPicker accountId={account?.id} value={color} onChange={setColor} />
       </div>
 
       {protocol === 'imap' ? (
@@ -665,6 +672,65 @@ function IdentityEditor({ account }: { account: AccountDTO }) {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * Farbauswahl für ein Postfach. Bei bestehenden Postfächern wird sofort gespeichert
+ * (ohne Verbindungstest), beim Anlegen nur der lokale Wert gesetzt.
+ */
+function AccountColorPicker({ accountId, value, onChange }: { accountId?: string; value?: string; onChange: (c: string) => void }) {
+  const { t } = useTranslation();
+  const qc = useQueryClient();
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  const save = async (c: string) => {
+    if (!accountId) return;
+    try {
+      await api.patch(`${accountUrl(accountId)}/color`, { color: c });
+      await qc.invalidateQueries({ queryKey: keys.accounts });
+    } catch (e) {
+      toast((e as Error).message, { kind: 'error' });
+    }
+  };
+  const pick = (c: string, debounce = false) => {
+    onChange(c);
+    clearTimeout(timer.current);
+    // Der native Farbwähler feuert beim Ziehen laufend – erst nach einer Pause speichern
+    if (debounce) timer.current = setTimeout(() => void save(c), 400);
+    else void save(c);
+  };
+
+  const current = value?.toLowerCase();
+  const custom = !!current && !ACCOUNT_COLORS.some((c) => c.toLowerCase() === current);
+  return (
+    <div className="swatches">
+      {ACCOUNT_COLORS.map((c) => (
+        <button
+          key={c}
+          type="button"
+          className={`swatch${current === c.toLowerCase() ? ' active' : ''}`}
+          style={{ background: c }}
+          aria-label={c}
+          aria-pressed={current === c.toLowerCase()}
+          onClick={() => pick(c)}
+        />
+      ))}
+      <label
+        className={`swatch${custom ? ' active' : ''}`}
+        style={{ background: custom ? value : 'conic-gradient(red, yellow, lime, aqua, blue, magenta, red)', position: 'relative' }}
+        title={t('settings.customColor')}
+      >
+        <input
+          type="color"
+          value={value ?? ACCOUNT_COLORS[0]}
+          aria-label={t('settings.customColor')}
+          onChange={(e) => pick(e.target.value, true)}
+          style={{ opacity: 0, position: 'absolute', inset: 0, cursor: 'pointer' }}
+        />
+      </label>
     </div>
   );
 }

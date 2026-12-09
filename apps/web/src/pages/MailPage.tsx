@@ -18,12 +18,17 @@ import { useIsMobile } from '../lib/useIsMobile';
 
 /** Ohne Auswahl: erstes Postfach / Posteingang öffnen */
 function useDefaultSelection() {
-  const { accountId, mailboxId, go } = useMailRoute();
+  const { accountId, mailboxId, unified, go } = useMailRoute();
   const { data: accounts } = useAccounts();
-  const target = accountId ?? accounts?.[0]?.id;
+  const target = unified ? undefined : (accountId ?? accounts?.[0]?.id);
   const { data: mailboxes } = useMailboxes(target);
   useEffect(() => {
     if (!accounts?.length) return;
+    // „Alle Posteingänge“ gibt es nur bei mehreren Postfächern
+    if (unified) {
+      if (accounts.length < 2) go(accounts[0].id, undefined, undefined, { replace: true });
+      return;
+    }
     if (accountId && !accounts.some((a) => a.id === accountId)) {
       go(accounts[0].id, undefined, undefined, { replace: true });
       return;
@@ -32,7 +37,7 @@ function useDefaultSelection() {
       const inbox = mailboxes.find((m) => m.role === 'inbox') ?? mailboxes[0];
       go(target, inbox.id, undefined, { replace: true });
     }
-  }, [accounts, accountId, mailboxId, mailboxes, target, go]);
+  }, [accounts, accountId, mailboxId, mailboxes, target, unified, go]);
 }
 
 function useShortcuts() {
@@ -108,7 +113,7 @@ export function MailPage() {
   const compose = useUi((s) => s.compose);
   const mobileView = useUi((s) => s.mobileView);
   const setMobileView = useUi((s) => s.setMobileView);
-  const { messageId, accountId, mailboxId, go } = useMailRoute();
+  const { messageId, accountId, mailboxId, go, goList } = useMailRoute();
   const isMobile = useIsMobile();
   const [params, setParams] = useSearchParams();
   const actions = useMailActions();
@@ -160,7 +165,7 @@ export function MailPage() {
     <section className="panel reader-panel" style={{ flex: 1 }} aria-label="Lesebereich">
       {pane === 'off' && !isMobile && messageId && !compose && (
         <div style={{ padding: '6px 8px 0' }}>
-          <button className="btn ghost small" onClick={() => accountId && mailboxId && go(accountId, mailboxId)}>
+          <button className="btn ghost small" onClick={goList}>
             <ArrowLeft size={16} /> {t('common.back')}
           </button>
         </div>

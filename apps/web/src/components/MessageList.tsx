@@ -13,9 +13,9 @@ import {
   CornerUpLeft,
   Inbox,
 } from 'lucide-react';
-import type { MessageSummaryDTO } from '@postwerk/shared';
-import { useMailboxes, useMessages, useFlagMutation } from '../api/hooks';
-import { useMailActions, useMailRoute } from '../lib/mail';
+import type { AccountDTO, MessageSummaryDTO } from '@postwerk/shared';
+import { useAccounts, useMailboxes, useMessages, useUnifiedInbox } from '../api/hooks';
+import { msgKey, useMailActions, useMailRoute } from '../lib/mail';
 import { displayName, formatListDate, groupMessages, mailboxLabel } from '../lib/format';
 import { toast, useUi } from '../store/ui';
 import { Avatar, Spinner, useMenu } from './primitives';
@@ -23,6 +23,10 @@ import { DRAG_TYPE, folderMenuItems } from './NavPane';
 
 interface RowProps {
   m: MessageSummaryDTO;
+  /** Listenschlüssel (in „Alle Posteingänge“ accountId:id) */
+  rowKey: string;
+  /** Postfach der Nachricht – nur in der gemeinsamen Liste */
+  account?: AccountDTO;
   focused: boolean;
   selected: boolean;
   showTo: boolean;
@@ -33,7 +37,7 @@ interface RowProps {
   onQuick: (action: 'delete' | 'seen' | 'flag', m: MessageSummaryDTO) => void;
 }
 
-const Row = memo(function Row({ m, focused, selected, showTo, onClick, onCheck, onContext, onDragStart, onQuick }: RowProps) {
+const Row = memo(function Row({ m, rowKey, account, focused, selected, showTo, onClick, onCheck, onContext, onDragStart, onQuick }: RowProps) {
   const { t } = useTranslation();
   const person = showTo ? m.to[0] : m.from[0];
   const name = showTo ? `${t('reader.to')}: ${m.to.map((a) => displayName(a)).join(', ') || '—'}` : displayName(person);
@@ -46,8 +50,9 @@ const Row = memo(function Row({ m, focused, selected, showTo, onClick, onCheck, 
       onDragStart={(e) => onDragStart(e, m)}
       role="option"
       aria-selected={selected || focused}
-      data-id={m.id}
+      data-id={rowKey}
     >
+      {account && <span className="m-acc" style={{ background: account.color }} aria-hidden />}
       <Avatar name={person?.name} email={person?.address} size={34} />
       <label className="m-check" onClick={(e) => e.stopPropagation()}>
         <input type="checkbox" checked={selected} onChange={() => onCheck(m)} aria-label="Auswählen" />
@@ -64,6 +69,11 @@ const Row = memo(function Row({ m, focused, selected, showTo, onClick, onCheck, 
         </div>
         <div className="m-line">
           <span className="m-subject">{m.subject || t('common.noSubject')}</span>
+          {account && (
+            <span className="m-acc-name" title={account.email}>
+              {account.name}
+            </span>
+          )}
         </div>
         {m.preview && <div className="m-preview">{m.preview}</div>}
       </div>
@@ -84,32 +94,45 @@ const Row = memo(function Row({ m, focused, selected, showTo, onClick, onCheck, 
 
 export function MessageList() {
   const { t } = useTranslation();
-  const { accountId, mailboxId, messageId, go } = useMailRoute();
+  const { unified, accountId, mailboxId, messageKey, listKey, openKey } = useMailRoute();
   const filter = useUi((s) => s.filter);
   const setFilter = useUi((s) => s.setFilter);
   const search = useUi((s) => s.search);
   const selected = useUi((s) => s.selected);
   const anchorId = useUi((s) => s.anchorId);
   const setSelected = useUi((s) => s.setSelected);
-  const { data: mailboxes } = useMailboxes(accountId);
-  const mailbox = mailboxes?.find((m) => m.id === mailboxId);
-  const q = useMessages(accountId, mailboxId, filter, search);
-  const flag = useFlagMutation();
+  const { data: accounts } = useAccounts();
+  const { data: mailboxes } = useMailboxes(unified ? undefined : accountId);
+  const mailbox = unified ? undefined : mailboxes?.find((m) => m.id === mailboxId);
+  const single = useMessages(unified ? undefined : accountId, unified ? undefined : mailboxId, filter, search);
+  const all = useUnifiedInbox(unified, filter, search);
+  const q = (unified ? all : single) as typeof single;
+  const failed = unified ? (all.data?.pages[0]?.failed ?? []) : [];
   const actions = useMailActions();
+  // Ordner für „Verschieben nach…“: Postfach der ausgewählten Nachrichten
+  const { data: moveMailboxes } = useMailboxes(actions.moveAccountId);
+  const keyOf = (m: MessageSummaryDTO) => (unified && m.accountId ? msgKey(m.accountId, m.id) : m.id);
+  const messageId = messageKey;
   const menu = useMenu();
   const sentinel = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
 
   const items = useMemo(() => {
     const seen = new Set<string>();
-    return (q.data?.pages.flatMap((p) => p.items) ?? []).filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
-  }, [q.data]);
+    return (q.data?.pages.flatMap((p) => p.items) ?? []).filter((m) => {
+      const k = keyOf(m);
+      return seen.has(k) ? false : (seen.add(k), true);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q.data, unified]);
   const groups = useMemo(() => groupMessages(items), [items]);
   const total = q.data?.pages[0]?.total ?? 0;
   const showTo = mailbox?.role === 'sent' || mailbox?.role === 'drafts';
+  const accountById = useMemo(() => new Map(accounts?.map((a) => [a.id, a])), [accounts]);
 
   useEffect(() => {
-    useUi.getState().setVisibleIds(items.map((m) => m.id));
+    useUi.getState().setVisibleIds(items.map(keyOf));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items]);
 
   // Endlos-Scrollen
@@ -136,66 +159,73 @@ export function MessageList() {
   // Scroll-Position bei Ordnerwechsel zurücksetzen
   useEffect(() => {
     scroller.current?.scrollTo({ top: 0 });
-  }, [accountId, mailboxId, filter, search]);
+  }, [listKey, filter, search]);
 
   const onClick = (e: React.MouseEvent, m: MessageSummaryDTO) => {
+    const key = keyOf(m);
     if (e.ctrlKey || e.metaKey) {
       const next = new Set(selected);
       if (messageId && !next.size) next.add(messageId);
-      if (next.has(m.id)) next.delete(m.id);
-      else next.add(m.id);
-      setSelected(next, m.id);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      setSelected(next, key);
       return;
     }
     if (e.shiftKey) {
-      const ids = items.map((x) => x.id);
-      const from = ids.indexOf(anchorId ?? messageId ?? m.id);
-      const to = ids.indexOf(m.id);
+      const ids = items.map(keyOf);
+      const from = ids.indexOf(anchorId ?? messageId ?? key);
+      const to = ids.indexOf(key);
       const [a, b] = from < to ? [from, to] : [to, from];
-      setSelected(new Set(ids.slice(Math.max(0, a), b + 1)), anchorId ?? messageId ?? m.id);
+      setSelected(new Set(ids.slice(Math.max(0, a), b + 1)), anchorId ?? messageId ?? key);
       return;
     }
-    setSelected(new Set(), m.id);
+    setSelected(new Set(), key);
     useUi.getState().setMobileView('message');
-    if (accountId && mailboxId) go(accountId, mailboxId, m.id);
+    openKey(key);
   };
 
   const onCheck = (m: MessageSummaryDTO) => {
+    const key = keyOf(m);
     const next = new Set(selected);
-    if (next.has(m.id)) next.delete(m.id);
-    else next.add(m.id);
-    setSelected(next, m.id);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    setSelected(next, key);
   };
 
   const onDragStart = (e: React.DragEvent, m: MessageSummaryDTO) => {
-    if (!actions.canWrite) {
+    const key = keyOf(m);
+    const keys = selected.has(key) ? [...selected] : [key];
+    const groups = actions.groupIds(keys);
+    // Ziehen in einen Ordner geht nur mit Nachrichten aus einem Postfach
+    const [acc, ids] = groups.size === 1 ? [...groups][0] : [];
+    if (!acc || !ids || !keys.every((k) => actions.can(k, 'write'))) {
       e.preventDefault();
       return;
     }
-    const ids = selected.has(m.id) ? [...selected] : [m.id];
-    e.dataTransfer.setData(DRAG_TYPE, JSON.stringify({ accountId, mailboxId, ids }));
+    e.dataTransfer.setData(DRAG_TYPE, JSON.stringify({ accountId: acc, mailboxId: actions.currentOf(acc)?.id, ids }));
     e.dataTransfer.setData('text/plain', `${ids.length} E-Mail(s)`);
     e.dataTransfer.effectAllowed = 'move';
   };
 
   const onQuick = (action: 'delete' | 'seen' | 'flag', m: MessageSummaryDTO) => {
-    if (!accountId) return;
-    if (action === 'seen' ? !actions.canSeen : !actions.canWrite) {
+    const key = keyOf(m);
+    if (!actions.can(key, action === 'seen' ? 'seen' : 'write')) {
       toast(t('share.readOnly'), { kind: 'error' });
       return;
     }
-    if (action === 'seen') flag.mutate({ accountId, ids: [m.id], seen: !m.seen, mailboxId });
-    if (action === 'flag') flag.mutate({ accountId, ids: [m.id], flagged: !m.flagged, mailboxId });
-    if (action === 'delete') actions.remove(false, [m.id]);
+    if (action === 'seen') actions.setSeen(!m.seen, [key]);
+    if (action === 'flag') actions.setFlag(!m.flagged, [key]);
+    if (action === 'delete') actions.remove(false, [key]);
   };
 
   const onContext = (e: React.MouseEvent, m: MessageSummaryDTO) => {
     e.preventDefault();
-    if (!selected.has(m.id)) {
-      setSelected(new Set([m.id]), m.id);
+    const key = keyOf(m);
+    if (!selected.has(key)) {
+      setSelected(new Set([key]), key);
     }
-    const multi = selected.has(m.id) && selected.size > 1;
-    const open = () => accountId && mailboxId && go(accountId, mailboxId, m.id);
+    const multi = selected.has(key) && selected.size > 1;
+    const open = () => openKey(key);
     menu.open(e, [
       ...(!multi
         ? ([
@@ -210,9 +240,13 @@ export function MessageList() {
       { label: m.flagged ? t('ribbon.unflag') : t('ribbon.flag'), icon: <Flag size={16} />, onClick: actions.toggleFlag, disabled: !actions.canWrite },
       ...(actions.canWrite
         ? ([
-            'sep',
-            { header: t('ribbon.moveTo') },
-            ...folderMenuItems(mailboxes ?? [], (id) => actions.moveTo(id), mailboxId, actions.account),
+            ...(actions.canMove
+              ? ([
+                  'sep',
+                  { header: t('ribbon.moveTo') },
+                  ...folderMenuItems(moveMailboxes ?? [], (id) => actions.moveTo(id), actions.currentMailbox?.id, actions.moveAccount),
+                ] as const)
+              : []),
             'sep',
             { label: t('ribbon.delete'), icon: <Trash2 size={16} />, danger: true, onClick: () => actions.remove() },
           ] as const)
@@ -220,7 +254,7 @@ export function MessageList() {
     ]);
   };
 
-  if (!accountId || !mailboxId) {
+  if (!unified && (!accountId || !mailboxId)) {
     return (
       <div className="center-fill">
         <Inbox size={40} strokeWidth={1.2} />
@@ -239,11 +273,11 @@ export function MessageList() {
           className="checkbox"
           style={{ width: 16, height: 16, accentColor: 'var(--accent)' }}
           checked={allSelected}
-          onChange={() => setSelected(allSelected ? new Set() : new Set(items.map((m) => m.id)), null)}
+          onChange={() => setSelected(allSelected ? new Set() : new Set(items.map(keyOf)), null)}
           title={t('list.selectAll')}
           aria-label={t('list.selectAll')}
         />
-        <h2>{search ? t('list.searchResults') : mailbox ? mailboxLabel(mailbox) : ''}</h2>
+        <h2>{search ? t('list.searchResults') : unified ? t('nav.allInboxes') : mailbox ? mailboxLabel(mailbox) : ''}</h2>
         {selected.size > 0 && <span className="badge">{t('list.selected', { count: selected.size })}</span>}
         {q.isFetching && !q.isFetchingNextPage && <Spinner />}
         <button className="icon-btn" title={t('ribbon.sync')} onClick={actions.refresh}>
@@ -265,6 +299,13 @@ export function MessageList() {
             <Spinner large />
           </div>
         )}
+        {failed.length > 0 && (
+          <div style={{ padding: '8px 12px 0' }}>
+            <div className="alert">
+              {t('nav.unifiedFailed', { names: failed.map((id) => accountById.get(id)?.name ?? id).join(', ') })}
+            </div>
+          </div>
+        )}
         {q.error && (
           <div style={{ padding: 12 }}>
             <div className="alert">
@@ -282,14 +323,16 @@ export function MessageList() {
           </div>
         )}
         {groups.map((g) => (
-          <div key={g.group + g.items[0].id}>
+          <div key={g.group + keyOf(g.items[0])}>
             <div className="list-group">{t(`list.${g.group}`)}</div>
             {g.items.map((m) => (
               <Row
-                key={m.id}
+                key={keyOf(m)}
+                rowKey={keyOf(m)}
                 m={m}
-                focused={m.id === messageId && selected.size === 0}
-                selected={selected.has(m.id)}
+                account={unified && m.accountId ? accountById.get(m.accountId) : undefined}
+                focused={keyOf(m) === messageId && selected.size === 0}
+                selected={selected.has(keyOf(m))}
                 showTo={showTo}
                 onClick={onClick}
                 onCheck={onCheck}

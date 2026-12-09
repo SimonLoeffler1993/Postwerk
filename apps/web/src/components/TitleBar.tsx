@@ -23,15 +23,15 @@ export function TitleBar({ section }: { section: AppSection }) {
   const setSearch = useUi((s) => s.setSearch);
   const openSettings = useUi((s) => s.openSettings);
   const setShortcutsOpen = useUi((s) => s.setShortcutsOpen);
-  const { accountId, mailboxId } = useMailRoute();
-  const { data: mailboxes } = useMailboxes(accountId);
-  const folder = mailboxes?.find((m) => m.id === mailboxId);
+  const { accountId, mailboxId, listKey, unified } = useMailRoute();
+  const { data: mailboxes } = useMailboxes(unified ? undefined : accountId);
+  const folder = unified ? undefined : mailboxes?.find((m) => m.id === mailboxId);
   const [value, setValue] = useState(search);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => setValue(search), [search]);
   // Suche beim Ordnerwechsel zurücksetzen
-  useEffect(() => setSearch(''), [accountId, mailboxId, setSearch]);
+  useEffect(() => setSearch(''), [listKey, setSearch]);
 
   // Debounce
   useEffect(() => {
@@ -92,7 +92,13 @@ export function TitleBar({ section }: { section: AppSection }) {
               inputRef.current?.blur();
             }
           }}
-          placeholder={folder ? `${t('search.placeholder')} ${t('search.in', { folder: mailboxLabel(folder) })}` : t('search.placeholder')}
+          placeholder={
+            unified
+              ? `${t('search.placeholder')} ${t('search.in', { folder: t('nav.allInboxes') })}`
+              : folder
+                ? `${t('search.placeholder')} ${t('search.in', { folder: mailboxLabel(folder) })}`
+                : t('search.placeholder')
+          }
           aria-label={t('search.placeholder')}
         />
         <Search size={16} className="s-icon" />

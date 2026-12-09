@@ -1,9 +1,11 @@
 import { randomInt } from 'node:crypto';
 import path from 'node:path';
 import {
+  applyPolicy,
   cloudShareSchema,
   DEFAULT_NEXTCLOUD_SETTINGS,
   DEFAULT_PIM_SETTINGS,
+  inDays,
   nextcloudSettingsSchema,
   pimSettingsSchema,
   type CloudShareSettings,
@@ -67,24 +69,7 @@ export function generateSharePassword(length = 16): string {
   return chars.join('');
 }
 
-/** Datum in X Tagen als YYYY-MM-DD (lokale Zeit) */
-function inDays(days: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() + days);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
-/** Freigabe-Optionen an die Vorgaben des Servers anpassen (erzwungenes Passwort/Ablaufdatum) */
-export function applyPolicy(share: CloudShareSettings, policy: NextcloudPolicyDTO | null): CloudShareSettings {
-  if (!policy) return share;
-  const out = { ...share };
-  if (policy.passwordEnforced) out.password = 'generate';
-  if (policy.expireEnforced) {
-    const max = policy.expireMaxDays ?? 7;
-    if (out.expireDays === null || out.expireDays > max) out.expireDays = max;
-  }
-  return out;
-}
+export { applyPolicy };
 
 /** Nextcloud-Anbindung pro Benutzer: Verbinden (Login Flow v2), Einstellungen, Anhänge freigeben */
 export class NextcloudService {

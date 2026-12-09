@@ -1482,6 +1482,21 @@ a {
 .tiptap .pw-quoted {
   color: var(--text-2);
 }
+/* Vorschau der Nextcloud-Links: nicht editierbar, sonst wie in der gesendeten Mail */
+.tiptap .cloud-links-preview {
+  cursor: default;
+  user-select: none;
+  margin: 16px 0;
+}
+.tiptap .cloud-links-preview::before {
+  content: attr(data-label);
+  display: block;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.tiptap .cloud-links-preview .postwerk-cloud-links {
+  margin-top: 2px !important;
+}
 .compose-dropzone {
   outline: 2px dashed var(--accent);
   outline-offset: -8px;
@@ -3155,4 +3170,24 @@ table.simple th {
   .invite-card {
     margin: 8px 8px 0;
   }
+}
+
+/* „Alle Posteingänge“: Postfach-Farbe und -Name je Nachricht */
+/* neben dem Ungelesen-Balken (.msg.unread::before) */
+.msg .m-acc {
+  position: absolute;
+  left: 6px;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 2px;
+}
+.msg .m-acc-name {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-3);
 }

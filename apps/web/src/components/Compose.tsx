@@ -3,15 +3,15 @@ import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEditor, EditorContent, type Editor } from '@tiptap/react';
 import { ChevronDown, Cloud, CloudDownload, File as FileIcon, Maximize2, Minimize2, Paperclip, Save, SlidersHorizontal, Send, Trash2, X } from 'lucide-react';
-import { parseAddressList, type AddressDTO, type AttachmentDTO, type CloudShareSettings, type DraftInput, type IdentityDTO, type MessageDTO, type NextcloudFileDTO, type UploadDTO } from '@postwerk/shared';
+import { applyPolicy, parseAddressList, previewCloudLinks, type AddressDTO, type AttachmentDTO, type CloudShareSettings, type DraftInput, type IdentityDTO, type MessageDTO, type NextcloudFileDTO, type UploadDTO } from '@postwerk/shared';
 import { api, uploadFile } from '../api/client';
-import { accountUrl, keys, useAccounts, useNextcloud } from '../api/hooks';
+import { accountUrl, invalidateMessages, keys, useAccounts, useNextcloud } from '../api/hooks';
 import { confirmDialog, toast, useUi, type ComposeState } from '../store/ui';
 import { escapeHtml, formatFullDate, formatSize, isValidEmail } from '../lib/format';
 import { RecipientInput, rememberRecipients } from './RecipientInput';
 import { Spinner, useMenu } from './primitives';
 import { ShareOptionsFields } from './NextcloudSettings';
-import { baseExtensions, EditorToolbar, readAsDataUrl, signatureToHtml } from './RichEditor';
+import { baseExtensions, CLOUD_SYNC_META, EditorToolbar, readAsDataUrl, signatureToHtml, syncCloudLinks } from './RichEditor';
 import { NextcloudFilePicker } from './NextcloudFilePicker';
 
 interface PendingUpload {
@@ -93,7 +93,7 @@ function prefixed(subject: string, prefix: string) {
 }
 
 export function Compose({ state }: { state: ComposeState }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const qc = useQueryClient();
   const { data: accounts } = useAccounts();
   const closeCompose = useUi((s) => s.closeCompose);
@@ -221,11 +221,11 @@ export function Compose({ state }: { state: ComposeState }) {
   const imageInput = useRef<HTMLInputElement>(null);
 
   const editor = useEditor({
-    extensions: baseExtensions(t('compose.bodyPlaceholder')),
+    extensions: baseExtensions(t('compose.bodyPlaceholder'), { cloudLinks: true }),
     content: init.html,
     autofocus: state.mode === 'new' && !state.to ? false : 'start',
-    onUpdate: () => {
-      dirty.current = true;
+    onUpdate: ({ transaction }) => {
+      if (!transaction.getMeta(CLOUD_SYNC_META)) dirty.current = true;
     },
     editorProps: {
       handlePaste: (_view, event) => {
@@ -360,6 +360,16 @@ export function Compose({ state }: { state: ComposeState }) {
     };
   };
 
+  /* ------------------- Vorschau der Nextcloud-Links ------------------- */
+  // Der Block steht schon beim Verfassen im Text – so, wie er beim Empfänger ankommt
+  // (syncCloudLinks ändert das Dokument nur, wenn sich die Vorschau tatsächlich unterscheidet)
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const share = nc?.connected ? applyPolicy(shareOverride ?? nc.settings.share, nc.policy) : null;
+    const files = uploads.filter((u) => u.cloud && !u.error).map((u) => ({ filename: u.name, size: u.size }));
+    syncCloudLinks(editor, share ? previewCloudLinks(files, share) : [], i18n.language === 'en' ? 'en' : 'de', t('compose.cloudPreview'));
+  }, [editor, uploads, shareOverride, nc, i18n.language, t]);
+
   const pendingUploads = uploads.some((u) => !isReady(u) && !u.error);
   const hasCloud = uploads.some((u) => u.cloud && isReady(u));
 
@@ -407,7 +417,7 @@ export function Compose({ state }: { state: ComposeState }) {
       toast(t('compose.sent'));
       dirty.current = false;
       closeCompose();
-      void qc.invalidateQueries({ queryKey: ['messages', accountId] });
+      invalidateMessages(qc, accountId);
       void qc.invalidateQueries({ queryKey: keys.mailboxes(accountId) });
     } catch (e) {
       toast((e as Error).message, { kind: 'error' });
