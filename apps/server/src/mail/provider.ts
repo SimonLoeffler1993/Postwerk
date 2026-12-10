@@ -42,6 +42,8 @@ export interface OutgoingMessage {
   to: AddressDTO[];
   cc: AddressDTO[];
   bcc: AddressDTO[];
+  /** Reply-To-Header */
+  replyTo?: AddressDTO[];
   subject: string;
   html: string;
   text?: string;

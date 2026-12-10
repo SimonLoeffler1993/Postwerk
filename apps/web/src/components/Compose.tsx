@@ -144,6 +144,11 @@ function applySignature(editor: Editor, identity: IdentityDTO | undefined, inser
   editor.commands.deleteRange({ from, to: pos + size });
 }
 
+function sameAddresses(a: AddressDTO[], b: AddressDTO[]) {
+  const norm = (l: AddressDTO[]) => l.map((x) => x.address.toLowerCase()).sort().join(',');
+  return norm(a) === norm(b);
+}
+
 function prefixed(subject: string, prefix: string) {
   const re = /^(re|aw|fwd?|wg|antw)\s*:\s*/i;
   const base = subject.trim();
@@ -281,6 +286,11 @@ export function Compose({ state }: { state: ComposeState }) {
   const [cc, setCc] = useState<AddressDTO[]>(init.cc);
   const [bcc, setBcc] = useState<AddressDTO[]>(init.bcc);
   const [showCc, setShowCc] = useState(init.cc.length > 0 || init.bcc.length > 0);
+  // Antworten an: aus dem Entwurf oder als Vorgabe der Identität
+  const [replyTo, setReplyTo] = useState<AddressDTO[]>(
+    state.mode === 'draft' && src ? src.replyTo : (initialIdentity?.replyTo ?? []),
+  );
+  const [showReplyTo, setShowReplyTo] = useState(replyTo.length > 0);
   const [subject, setSubject] = useState(init.subject);
   const [forward, setForward] = useState<AttachmentDTO[]>(init.forward);
   const [uploads, setUploads] = useState<PendingUpload[]>([]);
@@ -340,6 +350,16 @@ export function Compose({ state }: { state: ComposeState }) {
     applySignature(editor, initialIdentity, true);
     dirty.current = false;
   }, [editor, initialIdentity, state.mode]);
+
+  // Dasselbe für die Antwortadresse der Identität
+  const replyToApplied = useRef(!!initialIdentity);
+  useEffect(() => {
+    if (replyToApplied.current || !initialIdentity) return;
+    replyToApplied.current = true;
+    if (state.mode === 'draft' || dirty.current || !initialIdentity.replyTo.length) return;
+    setReplyTo(initialIdentity.replyTo);
+    setShowReplyTo(true);
+  }, [initialIdentity, state.mode]);
 
   const insertImage = async (file: File) => {
     if (file.size > 5 * 1024 * 1024) {
@@ -445,6 +465,7 @@ export function Compose({ state }: { state: ComposeState }) {
       to,
       cc,
       bcc,
+      replyTo,
       subject,
       html,
       uploads: uploads.filter((u) => u.upload && !u.cloud).map((u) => u.upload!.id),
@@ -818,12 +839,15 @@ export function Compose({ state }: { state: ComposeState }) {
             className="plain"
             value={identityId ?? ''}
             onChange={(e) => {
+              const next = identities.find((i) => i.id === e.target.value);
               setIdentityId(e.target.value);
-              if (editor)
-                applySignature(
-                  editor,
-                  identities.find((i) => i.id === e.target.value),
-                );
+              if (editor) applySignature(editor, next);
+              // Vorgabe der neuen Identität übernehmen, solange das Feld nicht von Hand geändert wurde
+              if (sameAddresses(replyTo, identity?.replyTo ?? [])) {
+                const r = next?.replyTo ?? [];
+                setReplyTo(r);
+                if (r.length) setShowReplyTo(true);
+              }
               markDirty();
             }}
           >
@@ -848,6 +872,11 @@ export function Compose({ state }: { state: ComposeState }) {
               Cc/Bcc
             </button>
           )}
+          {!showReplyTo && (
+            <button className="btn ghost small" onClick={() => setShowReplyTo(true)}>
+              {t('compose.replyTo')}
+            </button>
+          )}
         </div>
         {showCc && (
           <>
@@ -864,6 +893,16 @@ export function Compose({ state }: { state: ComposeState }) {
               />
             </div>
           </>
+        )}
+        {showReplyTo && (
+          <div className="compose-row">
+            <span className="lbl">{t('compose.replyTo')}</span>
+            <RecipientInput
+              label={t('compose.replyTo')}
+              value={replyTo}
+              onChange={(v) => (markDirty(), setReplyTo(v))}
+            />
+          </div>
         )}
         <div className="compose-row">
           <input

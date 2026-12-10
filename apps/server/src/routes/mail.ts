@@ -369,6 +369,7 @@ export default async function mailRoutes(
       to: d.to,
       cc: d.cc,
       bcc: d.bcc,
+      replyTo: d.replyTo ?? identity?.replyTo ?? [],
       subject: d.subject,
       html: wrapHtml(html),
       text: d.text,

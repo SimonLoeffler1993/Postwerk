@@ -1,5 +1,6 @@
 import type {
   AccountAccess,
+  AddressDTO,
   AccountCapabilities,
   AccountDTO,
   AccountInput,
@@ -47,7 +48,17 @@ function toIdentity(r: Identity): IdentityDTO {
     email: r.email,
     signatureHtml: r.signatureHtml,
     isDefault: r.isDefault,
+    replyTo: parseReplyTo(r.replyTo),
   };
+}
+
+function parseReplyTo(json: string): AddressDTO[] {
+  try {
+    const v: unknown = JSON.parse(json);
+    return Array.isArray(v) ? (v as AddressDTO[]).filter((a) => typeof a?.address === 'string') : [];
+  } catch {
+    return [];
+  }
 }
 
 const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base' });
@@ -327,7 +338,7 @@ export class AccountService {
     userId: string,
     accountId: string,
     identityId: string | null,
-    data: { name: string; email: string; signatureHtml: string; isDefault?: boolean },
+    data: { name: string; email: string; signatureHtml: string; isDefault?: boolean; replyTo?: AddressDTO[] },
   ): Promise<IdentityDTO> {
     await this.getRecord(userId, accountId, 'owner');
     const id = identityId ?? newId();
@@ -336,7 +347,13 @@ export class AccountService {
       if (identityId) {
         const r = await tx.identity.updateMany({
           where: { id, accountId },
-          data: { name: data.name, email: data.email, signatureHtml: data.signatureHtml, isDefault: data.isDefault },
+          data: {
+            name: data.name,
+            email: data.email,
+            signatureHtml: data.signatureHtml,
+            isDefault: data.isDefault,
+            replyTo: JSON.stringify(data.replyTo ?? []),
+          },
         });
         if (!r.count) throw notFound('Identität nicht gefunden');
       } else {
@@ -348,6 +365,7 @@ export class AccountService {
             email: data.email,
             signatureHtml: data.signatureHtml,
             isDefault: !!data.isDefault,
+            replyTo: JSON.stringify(data.replyTo ?? []),
           },
         });
       }

@@ -140,6 +140,8 @@ export interface IdentityDTO {
   email: string;
   signatureHtml: string;
   isDefault: boolean;
+  /** Standard-Antwortadresse(n) für Mails von dieser Identität */
+  replyTo: AddressDTO[];
 }
 
 export interface MailboxDTO {
@@ -675,16 +677,17 @@ export const accountSharesSchema = z.object({
     .max(200),
 });
 
+const addressSchema = z.object({
+  name: z.string().optional(),
+  address: z.string().trim().email(),
+});
+
 export const identityInputSchema = z.object({
   name: z.string().trim().max(100),
   email: z.string().trim().email(),
   signatureHtml: z.string().max(500_000).default(''),
   isDefault: z.boolean().optional(),
-});
-
-const addressSchema = z.object({
-  name: z.string().optional(),
-  address: z.string().trim().email(),
+  replyTo: z.array(addressSchema).max(10).default([]),
 });
 
 export const cloudShareSchema = z.object({
@@ -823,6 +826,8 @@ export const draftSchema = z.object({
   to: z.array(addressSchema).default([]),
   cc: z.array(addressSchema).default([]),
   bcc: z.array(addressSchema).default([]),
+  /** Antworten an – fehlt das Feld, gilt der Wert der Identität; [] = kein Reply-To */
+  replyTo: z.array(addressSchema).max(10).optional(),
   subject: z.string().max(1000).default(''),
   html: z
     .string()

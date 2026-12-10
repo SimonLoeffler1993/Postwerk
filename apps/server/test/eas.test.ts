@@ -451,6 +451,21 @@ describe('ActiveSync über die HTTP-API', () => {
       const send = await req('POST', `/api/accounts/${id}/send`, { to: [{ address: 'bernd@example.org' }], subject: 'Über die API', html: '<p>Hi</p>', replyToMessageId: msgId });
       expect(send.status).toBe(200);
       expect(mock.sent.at(-1)?.cmd).toBe('SmartReply');
+      expect(mock.sent.at(-1)?.mime).not.toMatch(/^Reply-To:/im);
+
+      // Antworten an: Vorgabe der Identität, pro Mail überschreibbar oder abschaltbar
+      const ident = accs.body[0].identities[0];
+      const saved = await req('PUT', `/api/accounts/${id}/identities/${ident.id}`, { name: ident.name, email: ident.email, replyTo: [{ name: 'Team', address: 'team@example.org' }] });
+      expect(saved.body.replyTo).toEqual([{ name: 'Team', address: 'team@example.org' }]);
+      expect((await req('GET', '/api/accounts')).body[0].identities[0].replyTo).toEqual([{ name: 'Team', address: 'team@example.org' }]);
+      const mail = { to: [{ address: 'bernd@example.org' }], subject: 'Reply-To', html: '<p>Hi</p>', identityId: ident.id };
+      expect((await req('POST', `/api/accounts/${id}/send`, mail)).status).toBe(200);
+      expect(mock.sent.at(-1)?.mime).toMatch(/^Reply-To: Team <team@example\.org>/im);
+      expect((await req('POST', `/api/accounts/${id}/send`, { ...mail, replyTo: [{ address: 'anders@example.org' }] })).status).toBe(200);
+      expect(mock.sent.at(-1)?.mime).toMatch(/^Reply-To: anders@example\.org/im);
+      expect((await req('POST', `/api/accounts/${id}/send`, { ...mail, replyTo: [] })).status).toBe(200);
+      expect(mock.sent.at(-1)?.mime).not.toMatch(/^Reply-To:/im);
+      await req('PUT', `/api/accounts/${id}/identities/${ident.id}`, { name: ident.name, email: ident.email, isDefault: true });
 
       const draft = await req('POST', `/api/accounts/${id}/drafts`, { to: [], subject: 'Entwurf', html: '<p>…</p>' });
       expect(draft.status).toBe(200);

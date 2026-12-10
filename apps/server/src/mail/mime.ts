@@ -85,6 +85,7 @@ export async function buildRaw(
     to: msg.to.map(fmt),
     cc: msg.cc.length ? msg.cc.map(fmt) : undefined,
     bcc: msg.bcc.length ? msg.bcc.map(fmt) : undefined,
+    replyTo: msg.replyTo?.length ? msg.replyTo.map(fmt) : undefined,
     subject: msg.subject,
     html: msg.html || undefined,
     text: msg.text ?? htmlToText(msg.html),

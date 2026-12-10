@@ -121,6 +121,13 @@ describe('MIME', () => {
     expect(parsed.text).toContain('Hallo Welt');
   });
 
+  it('setzt Antworten an (Reply-To)', async () => {
+    const base = { from: { address: 'a@example.org' }, to: [{ address: 'b@example.org' }], cc: [], bcc: [], subject: 'x', html: '<p>x</p>', attachments: [] };
+    const raw = await buildRaw({ ...base, replyTo: [{ name: 'Team', address: 'team@example.org' }] });
+    expect((await parseRaw(raw)).replyTo).toEqual([{ name: 'Team', address: 'team@example.org' }]);
+    expect((await buildRaw({ ...base, replyTo: [] })).toString()).not.toMatch(/^Reply-To:/im);
+  });
+
   it('behält Bcc für die Ablage', async () => {
     const raw = await buildRaw(
       { from: { address: 'a@x.de' }, to: [], cc: [], bcc: [{ address: 'c@x.de' }], subject: 's', html: '', attachments: [] },

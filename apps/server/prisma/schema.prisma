@@ -88,6 +88,8 @@ model Identity {
   email         String
   signatureHtml String  @default("") @map("signature_html")
   isDefault     Boolean @default(false) @map("is_default")
+  /// JSON (AddressDTO[]) – Standard-Antwortadresse(n)
+  replyTo       String  @default("[]") @map("reply_to")
 
   account Account @relation(fields: [accountId], references: [id], onDelete: Cascade, onUpdate: NoAction)
 
