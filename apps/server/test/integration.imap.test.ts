@@ -232,6 +232,33 @@ describe.skipIf(!enabled)('HTTP-API Ende-zu-Ende (GreenMail)', () => {
     expect(JSON.stringify(res.body)).not.toContain('secret');
   });
 
+  it('Lese- und Empfangsbestätigung anfordern und beantworten', async () => {
+    const send = await req('POST', `/api/accounts/${accountId}/send`, {
+      to: [{ address: email }],
+      subject: 'Bitte bestätigen',
+      html: '<p>x</p>',
+      requestReadReceipt: true,
+      requestDeliveryReceipt: true,
+    });
+    expect(send.status).toBe(200);
+    const msg = await waitFor(async () => {
+      const r = await req('GET', `/api/accounts/${accountId}/messages?mailbox=INBOX`);
+      return r.body.items?.find((m: { subject: string }) => m.subject === 'Bitte bestätigen');
+    });
+    const full = await req('GET', `/api/accounts/${accountId}/messages/${msg.id}`);
+    expect(full.body.mdnRequestedBy).toMatchObject({ address: email });
+    expect(full.body.mdnSent).toBe(false);
+
+    expect((await req('POST', `/api/accounts/${accountId}/messages/${msg.id}/mdn`, { action: 'send' })).status).toBe(200);
+    expect((await req('GET', `/api/accounts/${accountId}/messages/${msg.id}`)).body.mdnSent).toBe(true);
+    const receipt = await waitFor(async () => {
+      const r = await req('GET', `/api/accounts/${accountId}/messages?mailbox=INBOX`);
+      return r.body.items?.find((m: { subject: string }) => m.subject === 'Lesebestätigung: Bitte bestätigen');
+    });
+    expect(receipt).toBeDefined();
+    for (const m of [msg, receipt]) await req('POST', `/api/accounts/${accountId}/messages/delete`, { ids: [m.id], permanent: true });
+  });
+
   it('senden, auflisten, lesen, markieren, löschen', async () => {
     const send = await req('POST', `/api/accounts/${accountId}/send`, {
       to: [{ address: email }],
@@ -357,6 +384,7 @@ describe.skipIf(!enabled)('Team-Postfächer Ende-zu-Ende (GreenMail)', () => {
     expect((await call(bernd, 'POST', `/api/accounts/${accountId}/messages/flags`, { ids: [id], flagged: true })).status).toBe(403);
     expect((await call(bernd, 'POST', `/api/accounts/${accountId}/messages/delete`, { ids: [id] })).status).toBe(403);
     expect((await call(bernd, 'POST', `/api/accounts/${accountId}/send`, { to: [{ address: email }], subject: 'x' })).status).toBe(403);
+    expect((await call(bernd, 'POST', `/api/accounts/${accountId}/messages/${id}/mdn`, { action: 'ignore' })).status).toBe(403);
     expect((await call(bernd, 'POST', `/api/accounts/${accountId}/mailboxes`, { name: 'Neu' })).status).toBe(403);
     // verwalten darf nur der Besitzer
     expect((await call(bernd, 'PUT', `/api/accounts/${accountId}/shares`, { shares: [] })).status).toBe(403);

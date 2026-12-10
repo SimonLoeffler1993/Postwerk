@@ -487,6 +487,16 @@ export function useRespondInvitation(accountId: string, messageId: string) {
   });
 }
 
+/** Angeforderte Lesebestätigung senden oder ignorieren – markiert die Nachricht als beantwortet */
+export function useMdnMutation(accountId: string, messageId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { action: 'send' | 'ignore'; automatic?: boolean }) =>
+      api.post<{ ok: true }>(`${acc(accountId)}/messages/${encodeURIComponent(messageId)}/mdn`, body),
+    onSuccess: () => patchMessagesInCache(qc, accountId, [messageId], { mdnSent: true }),
+  });
+}
+
 export function useApplyInvitation(accountId: string, messageId: string) {
   const qc = useQueryClient();
   return useMutation({

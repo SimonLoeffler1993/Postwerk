@@ -200,6 +200,40 @@ function AppearanceSection() {
           <input type="checkbox" checked={p.loadRemoteImages} onChange={(e) => prefs.mutate({ loadRemoteImages: e.target.checked })} />
         </label>
       </div>
+      <h3>{t('settings.receipts')}</h3>
+      <div className="settings-section">
+        <label className="settings-row switch">
+          <div>
+            <div>{t('settings.requestReadReceipt')}</div>
+            <div className="desc">{t('settings.requestReadReceiptDesc')}</div>
+          </div>
+          <input type="checkbox" checked={p.requestReadReceipt} onChange={(e) => prefs.mutate({ requestReadReceipt: e.target.checked })} />
+        </label>
+        <label className="settings-row switch">
+          <div>
+            <div>{t('settings.requestDeliveryReceipt')}</div>
+            <div className="desc">{t('settings.requestDeliveryReceiptDesc')}</div>
+          </div>
+          <input
+            type="checkbox"
+            checked={p.requestDeliveryReceipt}
+            onChange={(e) => prefs.mutate({ requestDeliveryReceipt: e.target.checked })}
+          />
+        </label>
+        <div className="settings-row">
+          <div>
+            <div>{t('settings.mdnResponse')}</div>
+            <div className="desc">{t('settings.mdnResponseDesc')}</div>
+          </div>
+          <div className="segmented">
+            {(['ask', 'always', 'never'] as const).map((v) => (
+              <button key={v} className={p.mdnResponse === v ? 'active' : ''} onClick={() => prefs.mutate({ mdnResponse: v })}>
+                {t(`settings.mdnResponse_${v}`)}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
     </>
   );
 }

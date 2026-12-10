@@ -35,6 +35,7 @@ import { Avatar, Spinner, useMenu } from './primitives';
 import { MessageFrame, printMessage } from './MessageFrame';
 import { Compose } from './Compose';
 import { InvitationBanner } from './InvitationBanner';
+import { MdnBanner } from './MdnBanner';
 import { HeaderDialog } from './HeaderDialog';
 
 function addrList(list: AddressDTO[]) {
@@ -255,6 +256,8 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
           </button>
         </div>
       )}
+
+      {m.mdnRequestedBy && <MdnBanner key={m.id} accountId={accountId} message={m} />}
 
       {m.calendarPartId && <InvitationBanner key={m.id} accountId={accountId} messageId={m.id} />}
 

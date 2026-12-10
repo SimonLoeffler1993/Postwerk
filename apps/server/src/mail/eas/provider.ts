@@ -119,6 +119,7 @@ function toSummary(i: EasItem): MessageSummaryDTO {
     draft: i.draft,
     hasAttachments: i.hasAttachments,
     size: i.size,
+    mdnSent: !!i.mdnSent,
   };
 }
 
@@ -624,9 +625,19 @@ export class EasProvider implements MailProvider {
     }
   }
 
-  private async compose(cmd: 'SendMail' | 'SmartReply', mime: Buffer, source: WNode | null) {
+  async sendMdn(raw: Buffer, _from?: string, _to?: string): Promise<void> {
+    // Empfänger stehen im MIME; die Bestätigung nicht in „Gesendet“ ablegen
+    await this.compose('SendMail', raw, null, false);
+  }
+
+  async markMdnSent(id: string): Promise<void> {
+    const { serverId } = decodeItemId(id);
+    await this.store.updateFlags(serverId, { mdnSent: true });
+  }
+
+  private async compose(cmd: 'SendMail' | 'SmartReply', mime: Buffer, source: WNode | null, saveInSent = true) {
     const tag = `ComposeMail:${cmd}`;
-    const body = el(tag, el('ComposeMail:ClientId', clientId()), source, el('ComposeMail:SaveInSentItems'), source && el('ComposeMail:ReplaceMime'), el('ComposeMail:Mime', mime));
+    const body = el(tag, el('ComposeMail:ClientId', clientId()), source, saveInSent && el('ComposeMail:SaveInSentItems'), source && el('ComposeMail:ReplaceMime'), el('ComposeMail:Mime', mime));
     const res = await this.client.command(cmd, body, { timeoutMs: 120_000 });
     const st = num(res ?? undefined, 'ComposeMail:Status');
     if (res && st !== undefined && st !== 1) throw new EasError(`Senden fehlgeschlagen (Status ${st})`, st);

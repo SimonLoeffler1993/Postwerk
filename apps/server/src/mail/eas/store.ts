@@ -31,10 +31,12 @@ export interface EasItem {
   draft: boolean;
   hasAttachments: boolean;
   size: number;
+  /** angeforderte Lesebestätigung beantwortet – EAS kennt kein $MDNSent, daher nur lokal */
+  mdnSent?: boolean;
 }
 
 export type EasItemInput = Omit<EasItem, 'draft'>;
-export type EasFlags = { seen?: boolean; flagged?: boolean; answered?: boolean };
+export type EasFlags = { seen?: boolean; flagged?: boolean; answered?: boolean; mdnSent?: boolean };
 
 export interface ItemQuery {
   offset: number;
@@ -95,6 +97,7 @@ const toItem = (r: EasItemRow, draftFolder: string | null): EasItem => ({
   draft: r.folderId === draftFolder,
   hasAttachments: r.hasAttachments,
   size: r.size,
+  mdnSent: r.mdnSent,
 });
 
 const itemData = (i: EasItemInput) => ({
@@ -109,6 +112,8 @@ const itemData = (i: EasItemInput) => ({
   answered: i.answered,
   hasAttachments: i.hasAttachments,
   size: i.size,
+  // fehlt beim Sync → bleibt beim Upsert erhalten
+  mdnSent: i.mdnSent,
 });
 
 export class PrismaEasStore implements EasStore {
@@ -211,10 +216,10 @@ export class PrismaEasStore implements EasStore {
   }
 
   async updateFlags(serverId: string, f: EasFlags) {
-    if (f.seen === undefined && f.flagged === undefined && f.answered === undefined) return;
+    if (f.seen === undefined && f.flagged === undefined && f.answered === undefined && f.mdnSent === undefined) return;
     await this.db.easItem.updateMany({
       where: { accountId: this.accountId, serverId },
-      data: { seen: f.seen, flagged: f.flagged, answered: f.answered },
+      data: { seen: f.seen, flagged: f.flagged, answered: f.answered, mdnSent: f.mdnSent },
     });
   }
 
@@ -352,12 +357,12 @@ class MemoryEasStore implements EasStore {
   }
   async upsertItem(i: EasItemInput) {
     const { draft: _ignored, ...rest } = i as EasItem;
-    this.items.set(i.serverId, { ...rest });
+    this.items.set(i.serverId, { mdnSent: this.items.get(i.serverId)?.mdnSent, ...rest });
   }
   async updateFlags(serverId: string, f: EasFlags) {
     const i = this.items.get(serverId);
     if (!i) return;
-    for (const k of ['seen', 'flagged', 'answered'] as const) if (f[k] !== undefined) i[k] = f[k]!;
+    for (const k of ['seen', 'flagged', 'answered', 'mdnSent'] as const) if (f[k] !== undefined) i[k] = f[k]!;
   }
   async deleteItem(serverId: string) {
     this.items.delete(serverId);

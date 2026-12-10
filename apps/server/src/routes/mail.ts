@@ -5,6 +5,7 @@ import {
   deleteSchema,
   draftSchema,
   flagsSchema,
+  mdnSchema,
   MESSAGE_SORT_FIELDS,
   moveSchema,
   UNIFIED_MAX,
@@ -23,7 +24,7 @@ import type { NextcloudService } from '../services/nextcloud/index.js';
 import { findCalendarPart } from '../services/nextcloud/invitations.js';
 import { cloudLinksHtml, cloudPlaceholderHtml, insertCloudBlock } from '../services/nextcloud/linkBlock.js';
 import { config } from '../config.js';
-import { wrapHtml } from '../mail/mime.js';
+import { buildMdn, wrapHtml } from '../mail/mime.js';
 import { analyzeHeaders } from '../mail/header-analysis.js';
 import { mergeLists } from '../mail/unified.js';
 
@@ -206,6 +207,9 @@ export default async function mailRoutes(
           .filter((a) => !(a.cid && usedCids.has(a.cid)))
           .map(({ content: _c, ...a }) => a),
         calendarPartId: findCalendarPart(parsed.attachments)?.id ?? null,
+        mdnRequestedBy: parsed.mdnRequestedBy,
+        mdnSuspicious: parsed.mdnSuspicious,
+        mdnSent: !!summary.mdnSent,
       };
     },
   );
@@ -246,6 +250,36 @@ export default async function mailRoutes(
     await notifyChanged(req);
     return { ok: true };
   });
+
+  // Angeforderte Lesebestätigung senden oder ablehnen – beides markiert die Nachricht ($MDNSent)
+  app.post<{ Params: { accountId: string; messageId: string } }>(
+    '/api/accounts/:accountId/messages/:messageId/mdn',
+    async (req) => {
+      const user = requireUser(req);
+      const { accountId, messageId } = req.params;
+      const { action, automatic } = parse(mdnSchema, req.body);
+      const p = await run(() => ctx.manager.get(user.id, accountId, 'full'));
+      if (action === 'send') {
+        const { summary, parsed } = await run(() => p.getMessage(messageId));
+        if (!parsed.mdnRequestedBy) throw badRequest('Für diese Nachricht wurde keine Lesebestätigung angefordert');
+        if (summary.mdnSent) return { ok: true };
+        // automatisch nur bei unverdächtigen Anforderungen (RFC 8098 2.1)
+        if (automatic && parsed.mdnSuspicious) throw badRequest('Diese Lesebestätigung muss manuell bestätigt werden');
+        // Absender: die Identität, an die die Nachricht ging – sonst die Standard-Identität
+        const account = await ctx.accounts.getRecord(user.id, accountId, 'full');
+        const identities = await ctx.accounts.identities(accountId);
+        const recipients = new Set([...parsed.to, ...parsed.cc].map((a) => a.address.toLowerCase()));
+        const identity = identities.find((i) => recipients.has(i.email.toLowerCase())) ?? identities[0];
+        const from = identity ? { name: identity.name || undefined, address: identity.email } : { address: account.email };
+        const prefs = await ctx.users.getPrefs(user.id);
+        const raw = await buildMdn({ original: parsed, from, to: parsed.mdnRequestedBy, automatic: !!automatic, language: prefs.language });
+        await run(() => p.sendMdn(raw, from.address, parsed.mdnRequestedBy!.address));
+      }
+      await run(() => p.markMdnSent(messageId));
+      await notifyChanged(req);
+      return { ok: true };
+    },
+  );
 
   app.post<P>('/api/accounts/:accountId/messages/move', async (req) => {
     const { ids, targetMailboxId } = parse(moveSchema, req.body);
@@ -389,6 +423,8 @@ export default async function mailRoutes(
       inReplyTo: d.inReplyTo ?? null,
       references: d.references,
       attachments,
+      readReceiptTo: d.requestReadReceipt ? from : undefined,
+      dsn: mode === 'send' && !!d.requestDeliveryReceipt,
     };
     return { msg, rollback };
   };

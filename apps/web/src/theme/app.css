@@ -1212,7 +1212,8 @@ a {
 .share-options-btn {
   align-self: center;
 }
-.share-options-btn.active {
+.share-options-btn.active,
+.compose-actions .btn.active {
   color: var(--accent);
 }
 .share-options-panel {

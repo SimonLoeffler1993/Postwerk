@@ -18,18 +18,21 @@ const SESSION = {
 
 type Handler = (method: string, args: Record<string, any>) => Record<string, any>;
 
-function mockFetch(handler: Handler, calls: { url: string; body?: any; auth?: string }[] = []) {
+function mockFetch(handler: Handler, calls: { url: string; body?: any; auth?: string }[] = [], session: object = SESSION) {
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const headers = (init?.headers ?? {}) as Record<string, string>;
     const body = init?.body && typeof init.body === 'string' ? JSON.parse(init.body) : undefined;
     calls.push({ url, body, auth: headers.Authorization });
     if (url.endsWith('/.well-known/jmap')) {
-      return new Response(JSON.stringify(SESSION), { status: 200, headers: { 'content-type': 'application/json' } });
+      return new Response(JSON.stringify(session), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     if (url.endsWith('/jmap/api')) {
       const responses = body.methodCalls.map(([name, args, id]: [string, any, string]) => [name, handler(name, args), id]);
       return new Response(JSON.stringify({ methodResponses: responses, sessionState: 's1' }), { status: 200 });
+    }
+    if (url.includes('/jmap/upload/')) {
+      return new Response(JSON.stringify({ blobId: 'b1', type: 'message/rfc822', size: 1 }), { status: 200 });
     }
     return new Response('nope', { status: 404 });
   }) as typeof fetch;
@@ -143,5 +146,57 @@ describe('JmapProvider', () => {
     );
     await p.setFlags(['e1'], { seen: true, flagged: false });
     expect(update).toEqual({ e1: { 'keywords/$seen': true, 'keywords/$flagged': null } });
+  });
+
+  /** Mock für den Versand: Ordner, Import, Identität und Submission */
+  const sendHandler = (seen: { submission?: any; update?: any }): Handler => (name, args) => {
+    if (name === 'Mailbox/get') return { list: [{ id: 'D', name: 'Entwürfe', role: 'drafts' }, { id: 'S', name: 'Gesendet', role: 'sent' }] };
+    if (name === 'Email/import') return { created: { e: { id: 'm1' } } };
+    if (name === 'Identity/get') return { list: [{ id: 'i1', email: 'u@example.org' }] };
+    if (name === 'EmailSubmission/set') {
+      seen.submission = args;
+      return { created: { s: { id: 'sub1' } } };
+    }
+    if (name === 'Email/set') {
+      seen.update = args.update;
+      return { updated: {} };
+    }
+    return {};
+  };
+  const msg = {
+    from: { address: 'u@example.org' },
+    to: [{ address: 'b@example.org' }],
+    cc: [],
+    bcc: [],
+    subject: 's',
+    html: '<p>x</p>',
+    attachments: [],
+    dsn: true,
+  };
+
+  it('fordert eine Empfangsbestätigung nur mit DSN-Unterstützung an', async () => {
+    const dsnSession = {
+      ...SESSION,
+      accounts: { A1: { ...SESSION.accounts.A1, accountCapabilities: { 'urn:ietf:params:jmap:submission': { submissionExtensions: { DSN: [] } } } } },
+    };
+    const withDsn: { submission?: any } = {};
+    await new JmapProvider(account, { password: 'p' }, log, mockFetch(sendHandler(withDsn), [], dsnSession)).send(msg);
+    const env = withDsn.submission.create.s.envelope;
+    expect(env.mailFrom).toEqual({ email: 'u@example.org', parameters: { RET: 'HDRS' } });
+    expect(env.rcptTo).toEqual([{ email: 'b@example.org', parameters: { NOTIFY: 'SUCCESS,FAILURE,DELAY' } }]);
+
+    const without: { submission?: any } = {};
+    await new JmapProvider(account, { password: 'p' }, log, mockFetch(sendHandler(without))).send(msg);
+    expect(without.submission.create.s.envelope.rcptTo).toEqual([{ email: 'b@example.org' }]);
+  });
+
+  it('verschickt eine Lesebestätigung ohne Ablage und markiert $mdnsent', async () => {
+    const seen: { submission?: any; update?: any } = {};
+    const p = new JmapProvider(account, { password: 'p' }, log, mockFetch(sendHandler(seen)));
+    await p.sendMdn(Buffer.from('raw'), 'u@example.org', 'a@example.org');
+    expect(seen.submission.onSuccessDestroyEmail).toEqual(['#s']);
+    expect(seen.submission.create.s.envelope.rcptTo).toEqual([{ email: 'a@example.org' }]);
+    await p.markMdnSent('e1');
+    expect(seen.update).toEqual({ e1: { 'keywords/$mdnsent': true } });
   });
 });

@@ -9,6 +9,7 @@ import {
   Cloud,
   CloudDownload,
   File as FileIcon,
+  MailCheck,
   Maximize2,
   Minimize2,
   Paperclip,
@@ -35,7 +36,7 @@ import {
   type UploadDTO,
 } from '@postwerk/shared';
 import { api, uploadFile, type ApiError } from '../api/client';
-import { accountUrl, invalidateMessages, keys, useAccounts, useNextcloud, useSnippets, useSnippetUsed } from '../api/hooks';
+import { accountUrl, invalidateMessages, keys, useAccounts, useMe, useNextcloud, useSnippets, useSnippetUsed } from '../api/hooks';
 import { choiceDialog, confirmDialog, toast, useUi, type ComposeState } from '../store/ui';
 import { escapeHtml, formatFullDate, formatSize, isValidEmail } from '../lib/format';
 import { RecipientInput, rememberRecipients } from './RecipientInput';
@@ -210,6 +211,8 @@ export function Compose({ state }: { state: ComposeState }) {
     (sendable.some((a) => a.id === state.accountId) ? state.accountId : sendable[0]?.id);
   // ActiveSync < 16 kann keine Entwürfe auf dem Server speichern
   const canDraft = (accounts ?? []).find((a) => a.id === accountId)?.capabilities.drafts !== false;
+  // ActiveSync kennt keine Empfangsbestätigung (SMTP-DSN)
+  const canDsn = (accounts ?? []).find((a) => a.id === accountId)?.capabilities.dsn !== false;
 
   /* ------------------------- Initiale Felder ------------------------- */
   const init = useMemo(() => {
@@ -292,6 +295,13 @@ export function Compose({ state }: { state: ComposeState }) {
   );
   const [showReplyTo, setShowReplyTo] = useState(replyTo.length > 0);
   const [subject, setSubject] = useState(init.subject);
+  // Bestätigungen: Vorgabe aus den Einstellungen, im Entwurf steckt die Lesebestätigung im Header
+  const { data: me } = useMe();
+  const [readReceipt, setReadReceipt] = useState(
+    state.mode === 'draft' && src ? !!src.mdnRequestedBy : !!me?.prefs.requestReadReceipt,
+  );
+  const [deliveryReceipt, setDeliveryReceipt] = useState(!!me?.prefs.requestDeliveryReceipt);
+  const optionsMenu = useMenu();
   const [forward, setForward] = useState<AttachmentDTO[]>(init.forward);
   const [uploads, setUploads] = useState<PendingUpload[]>([]);
   const { data: nc } = useNextcloud();
@@ -488,6 +498,8 @@ export function Compose({ state }: { state: ComposeState }) {
             : undefined,
       replyToMessageId: state.mode === 'reply' || state.mode === 'replyAll' ? (src?.id ?? null) : null,
       draftId: draftRef.current && draftRef.current.accountId === accountId ? draftRef.current.id : null,
+      requestReadReceipt: readReceipt,
+      requestDeliveryReceipt: canDsn && deliveryReceipt,
     };
   };
 
@@ -788,6 +800,34 @@ export function Compose({ state }: { state: ComposeState }) {
             {savingDraft ? <Spinner /> : <Save size={16} />}{' '}
             <span className="hide-mobile">{t('compose.saveDraft')}</span>
           </button>
+          <button
+            className={`btn ghost${readReceipt || (canDsn && deliveryReceipt) ? ' active' : ''}`}
+            title={t('compose.receipts')}
+            aria-haspopup="menu"
+            onClick={(e) =>
+              optionsMenu.open(e.currentTarget, [
+                {
+                  label: t('compose.requestReadReceipt'),
+                  checked: readReceipt,
+                  onClick: () => {
+                    setReadReceipt((v) => !v);
+                    markDirty();
+                  },
+                },
+                {
+                  label: t('compose.requestDeliveryReceipt'),
+                  checked: canDsn && deliveryReceipt,
+                  disabled: !canDsn,
+                  hint: canDsn ? undefined : t('compose.deliveryReceiptUnsupported'),
+                  onClick: () => setDeliveryReceipt((v) => !v),
+                },
+              ])
+            }
+          >
+            <MailCheck size={16} /> <span className="hide-mobile">{t('compose.receipts')}</span>
+            <ChevronDown size={14} />
+          </button>
+          {optionsMenu.element}
         </div>
         <div className="compose-window">
           <button

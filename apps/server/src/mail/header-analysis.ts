@@ -40,7 +40,7 @@ const CATEGORY_ORDER: HeaderCategory[] = ['sender', 'auth', 'spam', 'route', 'li
 
 export function categorize(name: string): HeaderCategory {
   const n = name.toLowerCase();
-  if (['from', 'sender', 'reply-to', 'return-path', 'to', 'cc', 'bcc', 'delivered-to', 'x-original-to', 'envelope-to'].includes(n))
+  if (['from', 'sender', 'reply-to', 'return-path', 'to', 'cc', 'bcc', 'delivered-to', 'x-original-to', 'envelope-to', 'disposition-notification-to', 'return-receipt-to'].includes(n))
     return 'sender';
   if (
     n === 'authentication-results' ||

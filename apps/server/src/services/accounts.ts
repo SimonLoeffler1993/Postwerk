@@ -143,8 +143,8 @@ export class AccountService {
 
   /** Was das Protokoll kann – ActiveSync speichert Entwürfe erst ab Version 16 */
   capabilities(protocol: Protocol, easVersion?: string | null): AccountCapabilities {
-    if (protocol === 'eas') return { drafts: !!easVersion && parseFloat(easVersion) >= 16, folders: true };
-    return { drafts: true, folders: true };
+    if (protocol === 'eas') return { drafts: !!easVersion && parseFloat(easVersion) >= 16, folders: true, dsn: false };
+    return { drafts: true, folders: true, dsn: true };
   }
 
   private async easVersions(ids: string[]): Promise<Map<string, string | null>> {
@@ -327,6 +327,12 @@ export class AccountService {
     if (!row) throw notFound('Identität nicht gefunden');
     await this.getRecord(userId, row.accountId, need);
     return toIdentity(row);
+  }
+
+  /** Alle Identitäten eines Kontos, Standard zuerst */
+  async identities(accountId: string): Promise<IdentityDTO[]> {
+    const rows = await this.db.identity.findMany({ where: { accountId }, orderBy: [{ isDefault: 'desc' }, { name: 'asc' }] });
+    return rows.map(toIdentity);
   }
 
   async defaultIdentity(accountId: string): Promise<IdentityDTO | null> {

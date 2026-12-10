@@ -50,7 +50,15 @@ export interface UserPrefs {
   listWidth: number;
   /** Terminübersicht rechts in der Mail-Ansicht eingeklappt */
   agendaCollapsed: boolean;
+  /** Beim Verfassen standardmäßig eine Lesebestätigung (MDN) anfordern */
+  requestReadReceipt: boolean;
+  /** Beim Verfassen standardmäßig eine Empfangsbestätigung (DSN) anfordern */
+  requestDeliveryReceipt: boolean;
+  /** Umgang mit angeforderten Lesebestätigungen eingehender Mails */
+  mdnResponse: MdnResponse;
 }
+
+export type MdnResponse = 'ask' | 'always' | 'never';
 
 export const DEFAULT_PREFS: UserPrefs = {
   theme: 'system',
@@ -64,6 +72,9 @@ export const DEFAULT_PREFS: UserPrefs = {
   navWidth: 260,
   listWidth: 380,
   agendaCollapsed: false,
+  requestReadReceipt: false,
+  requestDeliveryReceipt: false,
+  mdnResponse: 'ask',
 };
 
 export interface ImapConfig {
@@ -101,6 +112,8 @@ export interface AccountCapabilities {
   drafts: boolean;
   /** Ordner anlegen/umbenennen/löschen */
   folders: boolean;
+  /** Empfangsbestätigung (SMTP-DSN) anforderbar – ActiveSync kennt das nicht */
+  dsn: boolean;
 }
 
 export interface AccountShareDTO {
@@ -179,6 +192,8 @@ export interface MessageSummaryDTO {
   size: number;
   /** nur in der gemeinsamen Liste „Alle Posteingänge“ gesetzt */
   accountId?: string;
+  /** angeforderte Lesebestätigung wurde bereits beantwortet (gesendet oder ignoriert) */
+  mdnSent?: boolean;
 }
 
 export interface AttachmentDTO {
@@ -204,6 +219,10 @@ export interface MessageDTO extends MessageSummaryDTO {
   hasRemoteContent: boolean;
   /** ID des text/calendar-Teils (Einladung), falls vorhanden */
   calendarPartId?: string | null;
+  /** Absender bittet um eine Lesebestätigung an diese Adresse */
+  mdnRequestedBy?: AddressDTO | null;
+  /** Bestätigungsadresse weicht vom Return-Path ab – nie automatisch antworten */
+  mdnSuspicious?: boolean;
 }
 
 /* ---------------------------- Header-Analyse ---------------------------- */
@@ -905,6 +924,10 @@ export const draftSchema = z.object({
   replyToMessageId: z.string().nullable().optional(),
   /** bestehender Entwurf, der ersetzt/gelöscht werden soll */
   draftId: z.string().nullable().optional(),
+  /** Lesebestätigung anfordern (Disposition-Notification-To) */
+  requestReadReceipt: z.boolean().optional(),
+  /** Empfangsbestätigung anfordern (SMTP-DSN) */
+  requestDeliveryReceipt: z.boolean().optional(),
 });
 export type DraftInput = z.infer<typeof draftSchema>;
 
@@ -912,6 +935,12 @@ export const flagsSchema = z.object({
   ids: z.array(z.string()).min(1).max(1000),
   seen: z.boolean().optional(),
   flagged: z.boolean().optional(),
+});
+
+export const mdnSchema = z.object({
+  action: z.enum(['send', 'ignore']),
+  /** ohne Rückfrage gesendet (Einstellung „immer“) – nur bei unverdächtigen Anforderungen erlaubt */
+  automatic: z.boolean().optional(),
 });
 
 export const moveSchema = z.object({
@@ -963,6 +992,9 @@ export const prefsSchema = z
     navWidth: z.number().int().min(160).max(600),
     listWidth: z.number().int().min(240).max(900),
     agendaCollapsed: z.boolean(),
+    requestReadReceipt: z.boolean(),
+    requestDeliveryReceipt: z.boolean(),
+    mdnResponse: z.enum(['ask', 'always', 'never']),
   })
   .partial();
 

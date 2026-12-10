@@ -236,6 +236,18 @@ describe('ActiveSync-Provider gegen Mock-Server', () => {
     expect((await p.listMessages('1', { offset: 0, limit: 1 })).items[0].answered).toBe(true);
   });
 
+  it('verschickt Lesebestätigungen ohne Ablage und merkt sich $MDNSent lokal', async () => {
+    const before = mock.inFolder('4').length;
+    await p.sendMdn(Buffer.from('From: u@example.org\r\nTo: a@example.org\r\nSubject: Lesebestätigung\r\n\r\nx'), 'u@example.org', 'a@example.org');
+    expect(mock.sent.at(-1)).toMatchObject({ cmd: 'SendMail' });
+    expect(mock.inFolder('4')).toHaveLength(before);
+
+    const orig = (await p.listMessages('1', { offset: 0, limit: 1 })).items[0];
+    expect(orig.mdnSent).toBe(false);
+    await p.markMdnSent(orig.id);
+    expect((await p.listMessages('1', { offset: 0, limit: 1 })).items[0].mdnSent).toBe(true);
+  });
+
   it('speichert Entwürfe ab EAS 16 und ersetzt sie', async () => {
     const id1 = await p.saveDraft(outgoing({ subject: 'Entwurf 1', attachments: [{ filename: 'a.txt', contentType: 'text/plain', content: Buffer.from('AAA') }] }));
     expect(mock.inFolder('2').map((m) => m.subject)).toEqual(['Entwurf 1']);
@@ -355,7 +367,7 @@ describe('ActiveSync mit Postwerk-Datenbank', () => {
         { protocol: 'eas', name: 'Exchange', email: 'anna@example.org', config: { serverUrl: mock.url, username: 'anna', authType: 'basic', deviceId: 'PWdb01' }, password: 'geheim' },
         { password: 'geheim' },
       );
-      expect((await accounts.list(uid))[0].capabilities).toEqual({ drafts: false, folders: true });
+      expect((await accounts.list(uid))[0].capabilities).toEqual({ drafts: false, folders: true, dsn: false });
 
       // Verbindungstest hinterlässt nichts in der Datenbank
       const record = await accounts.getRecord(uid, created.id);

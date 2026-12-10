@@ -123,6 +123,7 @@ function toSummary(e: JmapEmail, mailboxId?: string, ext: (id: string) => string
     flagged: !!kw.$flagged,
     answered: !!kw.$answered,
     draft: !!kw.$draft,
+    mdnSent: !!kw.$mdnsent,
     hasAttachments: !!e.hasAttachment,
     size: e.size ?? 0,
   };
@@ -461,9 +462,13 @@ export class JmapProvider implements MailProvider {
         const raw = await buildRaw(msg, { keepBcc: true });
         const emailId = await this.importRaw(raw, holding, { $seen: true, $draft: true });
         const identityId = await this.identityId(msg.from.address);
+        // Empfangsbestätigung als DSN-Parameter, sofern der Server DSN unterstützt
+        const dsn = msg.dsn && (await this.client.submissionExtensions(accountId)).includes('DSN');
         const envelope = {
-          mailFrom: { email: msg.from.address },
-          rcptTo: [...msg.to, ...msg.cc, ...msg.bcc].map((a) => ({ email: a.address })),
+          mailFrom: dsn ? { email: msg.from.address, parameters: { RET: 'HDRS' } } : { email: msg.from.address },
+          rcptTo: [...msg.to, ...msg.cc, ...msg.bcc].map((a) =>
+            dsn ? { email: a.address, parameters: { NOTIFY: 'SUCCESS,FAILURE,DELAY' } } : { email: a.address },
+          ),
         };
         const onSuccess: Record<string, unknown> = { 'keywords/$draft': null };
         if (sent && holding !== sent) {
@@ -495,6 +500,48 @@ export class JmapProvider implements MailProvider {
           await this.setCheck('Email/set', { update: { [orig.id]: { 'keywords/$answered': true } } }, orig.accountId).catch(() => undefined);
         }
         if (opts.draftId) await this.setCheck('Email/set', { destroy: [opts.draftId] }).catch(() => undefined);
+      })(),
+    );
+  }
+
+  async sendMdn(raw: Buffer, from: string, to: string): Promise<void> {
+    await this.wrap(
+      (async () => {
+        if (!(await this.client.hasSubmission())) throw new HttpError(400, 'JMAP-Server unterstützt keinen Versand');
+        const accountId = await this.aid();
+        const holding = (await this.roleId('drafts')) ?? (await this.roleId('sent'));
+        if (!holding) throw new HttpError(400, 'Weder Entwurfs- noch Gesendet-Ordner gefunden');
+        const emailId = await this.importRaw(raw, holding, { $seen: true, $draft: true });
+        const identityId = await this.identityId(from);
+        const r = await this.client.call(
+          [
+            [
+              'EmailSubmission/set',
+              {
+                accountId,
+                create: { s: { identityId, emailId, envelope: { mailFrom: { email: from }, rcptTo: [{ email: to }] } } },
+                // die Bestätigung soll nirgends liegen bleiben
+                onSuccessDestroyEmail: ['#s'],
+              },
+              'sub',
+            ],
+          ],
+          [CAP_CORE, CAP_MAIL, CAP_SUBMISSION],
+        );
+        const res = r.get('sub')!;
+        if (res.notCreated?.s) {
+          await this.setCheck('Email/set', { destroy: [emailId] }).catch(() => undefined);
+          throw new HttpError(502, `Versand fehlgeschlagen: ${res.notCreated.s.type} ${res.notCreated.s.description ?? ''}`);
+        }
+      })(),
+    );
+  }
+
+  async markMdnSent(id: string): Promise<void> {
+    await this.wrap(
+      (async () => {
+        const { id: raw, accountId } = await this.split(id);
+        await this.setCheck('Email/set', { update: { [raw]: { 'keywords/$mdnsent': true } } }, accountId);
       })(),
     );
   }

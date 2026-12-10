@@ -52,6 +52,10 @@ export interface OutgoingMessage {
   attachments: OutgoingAttachment[];
   /** iMIP: Einladung, Antwort oder Absage als text/calendar-Teil */
   icalEvent?: { method: 'REQUEST' | 'REPLY' | 'CANCEL'; content: string };
+  /** Lesebestätigung an diese Adresse anfordern (Disposition-Notification-To) */
+  readReceiptTo?: AddressDTO;
+  /** Empfangsbestätigung per SMTP-DSN anfordern (nur wo das Protokoll es kann) */
+  dsn?: boolean;
 }
 
 export interface SendOptions {
@@ -94,6 +98,10 @@ export interface MailProvider {
   delete(ids: string[], permanent?: boolean): Promise<void>;
   send(msg: OutgoingMessage, opts?: SendOptions): Promise<void>;
   saveDraft(msg: OutgoingMessage, replaceId?: string | null): Promise<string | null>;
+  /** Fertig gebaute Lesebestätigung (MDN) verschicken – ohne Kopie in „Gesendet“ */
+  sendMdn(raw: Buffer, from: string, to: string): Promise<void>;
+  /** Angeforderte Lesebestätigung als beantwortet markieren ($MDNSent) */
+  markMdnSent(id: string): Promise<void>;
   /** Änderungen beobachten (IDLE / JMAP Push). Gibt eine Abmeldefunktion zurück. */
   watch(listener: (ev: ProviderEvent) => void): () => void;
   close(): Promise<void>;

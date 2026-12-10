@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { SecretBox, hashPassword, verifyPassword } from '../src/lib/crypto.js';
 import { sanitizeEmailHtml, textToHtml } from '../src/lib/sanitize.js';
-import { buildRaw, decodePart, decodeQuotedPrintable, htmlToText, makePreview, parseRaw } from '../src/mail/mime.js';
+import { buildMdn, buildRaw, decodePart, decodeQuotedPrintable, htmlToText, makePreview, parseRaw } from '../src/mail/mime.js';
 import { decodeMsgId, encodeMsgId, sortUidsLocally } from '../src/mail/imap.js';
 import { jmapImportError, jmapSort } from '../src/mail/jmap/provider.js';
 import { mailServerError } from '../src/lib/errors.js';
@@ -126,6 +126,43 @@ describe('MIME', () => {
     const raw = await buildRaw({ ...base, replyTo: [{ name: 'Team', address: 'team@example.org' }] });
     expect((await parseRaw(raw)).replyTo).toEqual([{ name: 'Team', address: 'team@example.org' }]);
     expect((await buildRaw({ ...base, replyTo: [] })).toString()).not.toMatch(/^Reply-To:/im);
+  });
+
+  it('fordert eine Lesebestätigung an und erkennt die Anforderung', async () => {
+    const base = { from: { name: 'Jörg', address: 'a@example.org' }, to: [{ address: 'b@example.org' }], cc: [], bcc: [], subject: 'x', html: '<p>x</p>', attachments: [] };
+    const raw = await buildRaw({ ...base, readReceiptTo: base.from });
+    expect(raw.toString()).toMatch(/^Disposition-Notification-To: =\?UTF-8\?B\?.+\?= <a@example\.org>/m);
+    // ohne Return-Path verdächtig (RFC 8098 2.1), mit passendem Return-Path nicht
+    const without = await parseRaw(raw);
+    expect(without.mdnRequestedBy).toEqual({ name: 'Jörg', address: 'a@example.org' });
+    expect(without.mdnSuspicious).toBe(true);
+    const ok = await parseRaw(Buffer.concat([Buffer.from('Return-Path: <A@example.org>\r\n'), raw]));
+    expect(ok.mdnSuspicious).toBe(false);
+    const other = await parseRaw(Buffer.concat([Buffer.from('Return-Path: <bounce@lists.example>\r\n'), raw]));
+    expect(other.mdnSuspicious).toBe(true);
+    const none = await parseRaw(await buildRaw(base));
+    expect(none.mdnRequestedBy).toBeNull();
+    expect(none.mdnSuspicious).toBe(false);
+  });
+
+  it('baut eine Lesebestätigung (MDN) als multipart/report', async () => {
+    const original = await parseRaw(
+      await buildRaw(
+        { from: { address: 'a@example.org' }, to: [{ address: 'b@example.org' }], cc: [], bcc: [], subject: 'Angebot', html: '<p>x</p>', attachments: [], readReceiptTo: { address: 'a@example.org' } },
+        { messageId: '<orig@example.org>' },
+      ),
+    );
+    const mdn = (await buildMdn({ original, from: { address: 'b@example.org' }, to: original.mdnRequestedBy!, automatic: true, language: 'de' })).toString();
+    expect(mdn).toMatch(/^Content-Type: multipart\/report; report-type=disposition-notification/m);
+    expect(mdn).toMatch(/^To: a@example\.org/m);
+    expect(mdn).toMatch(/^In-Reply-To: <orig@example\.org>/m);
+    expect(mdn).toContain('Content-Type: message/disposition-notification');
+    expect(mdn).toContain('Final-Recipient: rfc822;b@example.org');
+    expect(mdn).toContain('Original-Message-ID: <orig@example.org>');
+    expect(mdn).toContain('Disposition: manual-action/MDN-sent-automatically; displayed');
+    expect(mdn).toContain('Content-Type: text/rfc822-headers');
+    const parsed = await parseRaw(Buffer.from(mdn));
+    expect(parsed.subject).toBe('Lesebestätigung: Angebot');
   });
 
   it('behält Bcc für die Ablage', async () => {

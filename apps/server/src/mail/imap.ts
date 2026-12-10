@@ -164,6 +164,7 @@ function toSummary(msg: FetchMessageObject, path: string): MessageSummaryDTO {
     flagged: flags.has('\\Flagged'),
     answered: flags.has('\\Answered'),
     draft: flags.has('\\Draft'),
+    mdnSent: [...flags].some((f) => f.toLowerCase() === '$mdnsent'),
     hasAttachments: hasAttachments(msg.bodyStructure),
     size: msg.size ?? 0,
   };
@@ -667,7 +668,12 @@ export class ImapSmtpProvider implements MailProvider {
     const recipients = [...msg.to, ...msg.cc, ...msg.bcc].map((a) => a.address);
     const transport = this.smtp();
     try {
-      await transport.sendMail({ envelope: { from: msg.from.address, to: recipients }, raw });
+      await transport.sendMail({
+        envelope: { from: msg.from.address, to: recipients },
+        raw,
+        // nodemailer hängt die DSN-Parameter nur an, wenn der Server DSN anbietet
+        dsn: msg.dsn ? { ret: 'HDRS', notify: ['success', 'failure', 'delay'], recipient: msg.from.address } : undefined,
+      });
     } finally {
       transport.close();
     }
@@ -691,6 +697,21 @@ export class ImapSmtpProvider implements MailProvider {
       );
     }
     if (opts.draftId) await this.delete([opts.draftId], true).catch(() => undefined);
+  }
+
+  async sendMdn(raw: Buffer, from: string, to: string): Promise<void> {
+    const transport = this.smtp();
+    try {
+      await transport.sendMail({ envelope: { from, to: [to] }, raw });
+    } finally {
+      transport.close();
+    }
+  }
+
+  async markMdnSent(id: string): Promise<void> {
+    const { path, uid } = decodeMsgId(id);
+    this.sortCache.clear();
+    await this.withMailbox(path, (c) => c.messageFlagsAdd(String(uid), ['$MDNSent'], { uid: true }));
   }
 
   async saveDraft(msg: OutgoingMessage, replaceId?: string | null): Promise<string | null> {
