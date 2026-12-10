@@ -1,7 +1,17 @@
 import { ImapFlow, type FetchMessageObject, type MessageStructureObject, type SearchObject } from 'imapflow';
 import nodemailer from 'nodemailer';
 import type { FastifyBaseLogger } from 'fastify';
-import type { AddressDTO, ImapConfig, MailboxDTO, MailboxRole, MessageListDTO, MessageSummaryDTO } from '@postwerk/shared';
+import {
+  compareSummaries,
+  DEFAULT_MESSAGE_SORT,
+  type AddressDTO,
+  type ImapConfig,
+  type MailboxDTO,
+  type MailboxRole,
+  type MessageListDTO,
+  type MessageSort,
+  type MessageSummaryDTO,
+} from '@postwerk/shared';
 import {
   sortMailboxes,
   type AccountRecord,
@@ -154,6 +164,7 @@ function toSummary(msg: FetchMessageObject, path: string): MessageSummaryDTO {
     flagged: flags.has('\\Flagged'),
     answered: flags.has('\\Answered'),
     draft: flags.has('\\Draft'),
+    mdnSent: [...flags].some((f) => f.toLowerCase() === '$mdnsent'),
     hasAttachments: hasAttachments(msg.bodyStructure),
     size: msg.size ?? 0,
   };
@@ -169,6 +180,53 @@ const SUMMARY_QUERY = {
   threadId: true,
 } as const;
 
+/* --------------------------- Sortierung --------------------------- */
+
+const SORT_KEYS = { from: 'FROM', subject: 'SUBJECT', size: 'SIZE', date: 'ARRIVAL' } as const;
+
+type ExecClient = {
+  exec(
+    command: string,
+    attributes: unknown[],
+    options?: { untagged?: Record<string, (u: { attributes?: { value?: unknown }[] }) => Promise<void>> },
+  ): Promise<{ next(): void }>;
+};
+
+/**
+ * UID SORT (RFC 5256) mit einfachen Filtern. imapflow kennt SORT nicht, daher über das
+ * (interne) exec – der Aufrufer fällt bei jedem Fehler auf die eigene Sortierung zurück.
+ */
+export async function imapSort(
+  c: ImapFlow,
+  sort: MessageSort,
+  filter: { unreadOnly?: boolean; flaggedOnly?: boolean },
+): Promise<number[]> {
+  const atom = (value: string) => ({ type: 'ATOM', value });
+  const keys = [...(sort.dir === 'desc' ? [atom('REVERSE')] : []), atom(SORT_KEYS[sort.field])];
+  const criteria = [...(filter.unreadOnly ? [atom('UNSEEN')] : []), ...(filter.flaggedOnly ? [atom('FLAGGED')] : [])];
+  const uids: number[] = [];
+  const res = await (c as unknown as ExecClient).exec('UID SORT', [keys, atom('UTF-8'), ...(criteria.length ? criteria : [atom('ALL')])], {
+    untagged: {
+      SORT: async (u) => {
+        for (const a of u?.attributes ?? []) {
+          const n = Number(a?.value);
+          if (Number.isInteger(n) && n > 0) uids.push(n);
+        }
+      },
+    },
+  });
+  res.next();
+  return uids;
+}
+
+/** Eigene Sortierung, wenn der Server kein SORT kann oder mit Volltextsuche gesucht wird */
+export function sortUidsLocally(
+  entries: { uid: number; from: AddressDTO[]; subject: string; date: string; size: number }[],
+  sort: MessageSort,
+): number[] {
+  return [...entries].sort((a, b) => compareSummaries(a, b, sort) || b.uid - a.uid).map((e) => e.uid);
+}
+
 /* --------------------------- Provider --------------------------- */
 
 export class ImapSmtpProvider implements MailProvider {
@@ -178,6 +236,8 @@ export class ImapSmtpProvider implements MailProvider {
   private roles = new Map<MailboxRole, string>();
   private delimiter = '/';
   private cache = new LruCache<string, ParsedMessage>(30);
+  /** Sortierte UID-Listen für das Blättern (kurzlebig) */
+  private sortCache = new LruCache<string, { at: number; uids: number[] }>(8);
   private cfg: ImapConfig;
 
   constructor(
@@ -388,6 +448,7 @@ export class ImapSmtpProvider implements MailProvider {
   }
 
   async listMessages(path: string, opts: ListOptions): Promise<MessageListDTO> {
+    const sort = opts.sort ?? DEFAULT_MESSAGE_SORT;
     return this.withMailbox(
       path,
       async (c) => {
@@ -395,36 +456,42 @@ export class ImapSmtpProvider implements MailProvider {
         const items: MessageSummaryDTO[] = [];
         const structures = new Map<number, MessageStructureObject | undefined>();
         let total = exists;
+        const filtered = !!(opts.search || opts.unreadOnly || opts.flaggedOnly);
 
-        if (opts.search || opts.unreadOnly || opts.flaggedOnly) {
-          const query: SearchObject = {};
-          if (opts.unreadOnly) query.seen = false;
-          if (opts.flaggedOnly) query.flagged = true;
-          if (opts.search) {
-            const q = opts.search;
-            query.or = [{ subject: q }, { from: q }, { to: q }, { body: q }];
-          }
-          const found = (await c.search(query, { uid: true })) || [];
-          const uids = [...found].sort((a, b) => b - a);
+        let uids: number[] | null = null;
+        if (sort.field !== 'date') {
+          uids = await this.sortedUids(c, path, opts, sort);
+        } else if (filtered) {
+          const found = (await c.search(this.searchQuery(opts), { uid: true })) || [];
+          uids = [...found].sort((a, b) => (sort.dir === 'asc' ? a - b : b - a));
+        }
+
+        if (uids) {
           total = uids.length;
           const page = uids.slice(opts.offset, opts.offset + opts.limit);
           if (page.length) {
+            const pos = new Map(page.map((u, i) => [u, i]));
+            const fetched: { uid: number; s: MessageSummaryDTO }[] = [];
             for await (const msg of c.fetch(page.join(','), SUMMARY_QUERY, { uid: true })) {
-              items.push(toSummary(msg, path));
+              fetched.push({ uid: msg.uid, s: toSummary(msg, path) });
               structures.set(msg.uid, msg.bodyStructure);
             }
+            fetched.sort((a, b) => (pos.get(a.uid) ?? 0) - (pos.get(b.uid) ?? 0));
+            items.push(...fetched.map((f) => f.s));
           }
-          items.sort((a, b) => decodeMsgId(b.id).uid - decodeMsgId(a.id).uid);
         } else if (exists > 0) {
-          const end = exists - opts.offset;
-          if (end >= 1) {
-            const start = Math.max(1, end - opts.limit + 1);
+          // Datum = Eingangsreihenfolge (Sequenznummer)
+          const asc = sort.dir === 'asc';
+          const [start, end] = asc
+            ? [opts.offset + 1, Math.min(exists, opts.offset + opts.limit)]
+            : [Math.max(1, exists - opts.offset - opts.limit + 1), exists - opts.offset];
+          if (end >= 1 && start <= end) {
             const fetched: { seq: number; s: MessageSummaryDTO }[] = [];
             for await (const msg of c.fetch(`${start}:${end}`, SUMMARY_QUERY)) {
               fetched.push({ seq: msg.seq, s: toSummary(msg, path) });
               structures.set(msg.uid, msg.bodyStructure);
             }
-            fetched.sort((a, b) => b.seq - a.seq);
+            fetched.sort((a, b) => (asc ? a.seq - b.seq : b.seq - a.seq));
             items.push(...fetched.map((f) => f.s));
           }
         }
@@ -434,6 +501,46 @@ export class ImapSmtpProvider implements MailProvider {
       },
       true,
     );
+  }
+
+  private searchQuery(opts: ListOptions): SearchObject {
+    const query: SearchObject = {};
+    if (opts.unreadOnly) query.seen = false;
+    if (opts.flaggedOnly) query.flagged = true;
+    if (opts.search) {
+      const q = opts.search;
+      query.or = [{ subject: q }, { from: q }, { to: q }, { body: q }];
+    }
+    return Object.keys(query).length ? query : { all: true };
+  }
+
+  /** Alle passenden UIDs in der gewünschten Reihenfolge (Absender, Betreff, Größe) */
+  private async sortedUids(c: ImapFlow, path: string, opts: ListOptions, sort: MessageSort): Promise<number[]> {
+    const mb = c.mailbox || undefined;
+    const key = [path, mb?.uidValidity, mb?.uidNext, mb?.exists, opts.search ?? '', opts.unreadOnly ? 1 : 0, opts.flaggedOnly ? 1 : 0, sort.field, sort.dir].join('\n');
+    const hit = this.sortCache.get(key);
+    if (hit && Date.now() - hit.at < 30_000) return hit.uids;
+
+    let uids: number[] | null = null;
+    if (!opts.search && c.capabilities.has('SORT')) {
+      uids = await imapSort(c, sort, opts).catch((err) => {
+        this.log.debug({ err }, 'IMAP SORT fehlgeschlagen – sortiere selbst');
+        return null;
+      });
+    }
+    if (!uids) {
+      const found = (await c.search(this.searchQuery(opts), { uid: true })) || [];
+      const entries: Parameters<typeof sortUidsLocally>[0] = [];
+      if (found.length) {
+        for await (const msg of c.fetch(found.join(','), { uid: true, envelope: true, size: true, internalDate: true }, { uid: true })) {
+          const s = toSummary(msg, path);
+          entries.push({ uid: msg.uid, from: s.from, subject: s.subject, date: s.date, size: s.size });
+        }
+      }
+      uids = sortUidsLocally(entries, sort);
+    }
+    this.sortCache.set(key, { at: Date.now(), uids });
+    return uids;
   }
 
   /** Lädt kurze Textvorschauen (nur kleine Teile, gruppiert nach Part-ID) */
@@ -502,6 +609,7 @@ export class ImapSmtpProvider implements MailProvider {
   }
 
   async setFlags(ids: string[], flags: { seen?: boolean; flagged?: boolean }): Promise<void> {
+    this.sortCache.clear();
     for (const [path, uids] of groupByPath(ids)) {
       await this.withMailbox(path, async (c) => {
         const range = uids.join(',');
@@ -514,6 +622,7 @@ export class ImapSmtpProvider implements MailProvider {
   }
 
   async move(ids: string[], target: string): Promise<void> {
+    this.sortCache.clear();
     for (const [path, uids] of groupByPath(ids)) {
       if (path === target) continue;
       await this.withMailbox(path, (c) => c.messageMove(uids.join(','), target, { uid: true }));
@@ -521,6 +630,7 @@ export class ImapSmtpProvider implements MailProvider {
   }
 
   async delete(ids: string[], permanent = false): Promise<void> {
+    this.sortCache.clear();
     const trash = await this.rolePath('trash');
     for (const [path, uids] of groupByPath(ids)) {
       const range = uids.join(',');
@@ -558,7 +668,12 @@ export class ImapSmtpProvider implements MailProvider {
     const recipients = [...msg.to, ...msg.cc, ...msg.bcc].map((a) => a.address);
     const transport = this.smtp();
     try {
-      await transport.sendMail({ envelope: { from: msg.from.address, to: recipients }, raw });
+      await transport.sendMail({
+        envelope: { from: msg.from.address, to: recipients },
+        raw,
+        // nodemailer hängt die DSN-Parameter nur an, wenn der Server DSN anbietet
+        dsn: msg.dsn ? { ret: 'HDRS', notify: ['success', 'failure', 'delay'], recipient: msg.from.address } : undefined,
+      });
     } finally {
       transport.close();
     }
@@ -584,14 +699,54 @@ export class ImapSmtpProvider implements MailProvider {
     if (opts.draftId) await this.delete([opts.draftId], true).catch(() => undefined);
   }
 
+  async sendMdn(raw: Buffer, from: string, to: string): Promise<void> {
+    const transport = this.smtp();
+    try {
+      await transport.sendMail({ envelope: { from, to: [to] }, raw });
+    } finally {
+      transport.close();
+    }
+  }
+
+  async markMdnSent(id: string): Promise<void> {
+    const { path, uid } = decodeMsgId(id);
+    this.sortCache.clear();
+    await this.withMailbox(path, (c) => c.messageFlagsAdd(String(uid), ['$MDNSent'], { uid: true }));
+  }
+
   async saveDraft(msg: OutgoingMessage, replaceId?: string | null): Promise<string | null> {
     const drafts = await this.rolePath('drafts');
-    if (!drafts) throw new HttpError(400, 'Kein Entwurfsordner gefunden');
-    const raw = await buildRaw(msg, { keepBcc: true, messageId: newMessageId(msg.from.address) });
+    if (!drafts) {
+      throw new HttpError(
+        400,
+        'Kein Entwurfsordner gefunden – lege auf dem Mailserver einen Ordner „Entwürfe“ bzw. „Drafts“ an.',
+        'no_drafts_folder',
+      );
+    }
+    const messageId = newMessageId(msg.from.address);
+    const raw = await buildRaw(msg, { keepBcc: true, messageId });
     const c = await this.imap();
     const res = await c.append(drafts, raw, ['\\Draft', '\\Seen']);
+    if (!res) throw new HttpError(502, `Der Mailserver hat den Entwurf nicht angenommen (Ordner „${drafts}“).`, 'mail_error');
+    // Ohne UIDPLUS liefert APPEND keine UID – dann über die eben vergebene Message-ID suchen
+    const uid = res.uid || (await this.findByMessageId(drafts, messageId).catch((err) => {
+      this.log.warn({ err }, 'Entwurf: UID nicht ermittelbar');
+      return null;
+    }));
     if (replaceId) await this.delete([replaceId], true).catch(() => undefined);
-    return res && res.uid ? encodeMsgId(drafts, res.uid) : null;
+    return uid ? encodeMsgId(drafts, uid) : null;
+  }
+
+  /** UID einer Nachricht anhand ihres Message-ID-Headers (neueste, falls mehrfach) */
+  async findByMessageId(path: string, messageId: string): Promise<number | null> {
+    return this.withMailbox(
+      path,
+      async (c) => {
+        const found = (await c.search({ header: { 'message-id': messageId } }, { uid: true })) || [];
+        return found.length ? Math.max(...found) : null;
+      },
+      true,
+    );
   }
 
   /** Separate IDLE-Verbindung auf dem Posteingang */

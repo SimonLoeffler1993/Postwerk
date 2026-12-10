@@ -85,6 +85,19 @@ describe('Textbausteine über die HTTP-API', () => {
     expect((await req(bernd, 'DELETE', `/api/snippets/${id}`)).status).toBe(404);
   });
 
+  it('zählt Verwendungen und behält sie beim Ändern', async () => {
+    const before = (await req(anna, 'GET', '/api/snippets')).body.find((s: { id: string }) => s.id === id);
+    expect(before).toMatchObject({ useCount: 0, lastUsedAt: null });
+    expect((await req(anna, 'POST', `/api/snippets/${id}/use`)).status).toBe(200);
+    expect((await req(anna, 'POST', `/api/snippets/${id}/use`)).status).toBe(200);
+    const after = (await req(anna, 'GET', '/api/snippets')).body.find((s: { id: string }) => s.id === id);
+    expect(after.useCount).toBe(2);
+    expect(Date.parse(after.lastUsedAt)).toBeGreaterThan(0);
+    const put = await req(anna, 'PUT', `/api/snippets/${id}`, { name: 'Zusage', html: '<p>Gerne</p>' });
+    expect(put.body).toMatchObject({ useCount: 2, html: '<p>Gerne</p>' });
+    expect((await req(bernd, 'POST', `/api/snippets/${id}/use`)).status).toBe(404);
+  });
+
   it('löschen', async () => {
     expect((await req(anna, 'DELETE', `/api/snippets/${id}`)).status).toBe(200);
     expect((await req(anna, 'DELETE', `/api/snippets/${id}`)).status).toBe(404);

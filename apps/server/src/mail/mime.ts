@@ -1,5 +1,6 @@
 import { simpleParser, type AddressObject, type EmailAddress } from 'mailparser';
 import MailComposer from 'nodemailer/lib/mail-composer/index.js';
+import MimeNode from 'nodemailer/lib/mime-node/index.js';
 import { randomBytes } from 'node:crypto';
 import type { AddressDTO, AttachmentDTO } from '@postwerk/shared';
 import type { OutgoingMessage } from './provider.js';
@@ -22,6 +23,24 @@ export interface ParsedMessage {
   html: string | null;
   text: string | null;
   attachments: ParsedAttachment[];
+  /** unveränderter Header-Block der Rohnachricht (für Header-Ansicht und Spam-Analyse) */
+  headers: string;
+  /** Disposition-Notification-To: Absender bittet um Lesebestätigung */
+  mdnRequestedBy: AddressDTO | null;
+  /**
+   * RFC 8098 2.1: ohne Zustimmung nur antworten, wenn die Adresse dem Return-Path entspricht.
+   * true = abweichend, fehlender Return-Path oder mehrere Adressen.
+   */
+  mdnSuspicious: boolean;
+}
+
+/** Lesebestätigungs-Anforderung aus den geparsten Headern ermitteln */
+function mdnRequest(headers: Map<string, unknown>): { mdnRequestedBy: AddressDTO | null; mdnSuspicious: boolean } {
+  const dnt = flattenAddresses(headers.get('disposition-notification-to') as AddressObject | undefined);
+  if (!dnt.length) return { mdnRequestedBy: null, mdnSuspicious: false };
+  const rp = flattenAddresses(headers.get('return-path') as AddressObject | undefined);
+  const same = rp.length === 1 && rp[0].address.toLowerCase() === dnt[0].address.toLowerCase();
+  return { mdnRequestedBy: dnt[0], mdnSuspicious: dnt.length > 1 || !same };
 }
 
 function flattenAddresses(input: AddressObject | AddressObject[] | undefined): AddressDTO[] {
@@ -36,6 +55,15 @@ function flattenAddresses(input: AddressObject | AddressObject[] | undefined): A
   };
   for (const obj of list) walk(obj.value);
   return out;
+}
+
+/** Header-Block bis zur ersten Leerzeile */
+export function extractHeaderBlock(raw: Buffer): string {
+  const crlf = raw.indexOf('\r\n\r\n');
+  const lf = raw.indexOf('\n\n');
+  const ends = [crlf, lf].filter((i) => i >= 0);
+  const end = ends.length ? Math.min(...ends) : raw.length;
+  return raw.subarray(0, end).toString('utf8');
 }
 
 export async function parseRaw(raw: Buffer): Promise<ParsedMessage> {
@@ -63,6 +91,8 @@ export async function parseRaw(raw: Buffer): Promise<ParsedMessage> {
       cid: a.cid ? a.cid.replace(/^<|>$/g, '') : null,
       content: a.content,
     })),
+    headers: extractHeaderBlock(raw),
+    ...mdnRequest(m.headers as Map<string, unknown>),
   };
 }
 
@@ -85,6 +115,7 @@ export async function buildRaw(
     to: msg.to.map(fmt),
     cc: msg.cc.length ? msg.cc.map(fmt) : undefined,
     bcc: msg.bcc.length ? msg.bcc.map(fmt) : undefined,
+    replyTo: msg.replyTo?.length ? msg.replyTo.map(fmt) : undefined,
     subject: msg.subject,
     html: msg.html || undefined,
     text: msg.text ?? htmlToText(msg.html),
@@ -99,12 +130,80 @@ export async function buildRaw(
       cid: a.cid,
       contentDisposition: a.inline ? ('inline' as const) : ('attachment' as const),
     })),
-    headers: { 'X-Mailer': 'Postwerk' },
+    headers: {
+      'X-Mailer': 'Postwerk',
+      ...(msg.readReceiptTo ? { 'Disposition-Notification-To': formatAddressHeader(msg.readReceiptTo) } : {}),
+    },
     icalEvent: msg.icalEvent ? { method: msg.icalEvent.method, content: msg.icalEvent.content, filename: 'invite.ics' } : undefined,
   });
   const node = composer.compile();
   if (opts.keepBcc) (node as unknown as { keepBcc: boolean }).keepBcc = true;
   return node.build();
+}
+
+function formatAddressHeader(a: AddressDTO): string {
+  if (!a.name) return `<${a.address}>`;
+  // freie Header kodiert MailComposer nicht als Adresse → RFC 2047 selbst
+  const name = /^[\x20-\x7e]*$/.test(a.name)
+    ? `"${a.name.replace(/["\\]/g, '\\$&')}"`
+    : `=?UTF-8?B?${Buffer.from(a.name, 'utf8').toString('base64')}?=`;
+  return `${name} <${a.address}>`;
+}
+
+const MDN_TEXT = {
+  de: (subject: string, date: string, to: string) =>
+    `Dies ist eine Lesebestätigung für deine Nachricht an ${to}\r\n\r\nBetreff: ${subject}\r\nGesendet: ${date}\r\n\r\n` +
+    'Die Nachricht wurde beim Empfänger angezeigt. Das bedeutet nicht, dass sie gelesen oder verstanden wurde.\r\n',
+  en: (subject: string, date: string, to: string) =>
+    `This is a read receipt for the message you sent to ${to}\r\n\r\nSubject: ${subject}\r\nSent: ${date}\r\n\r\n` +
+    'The message has been displayed to the recipient. This is no guarantee that it has been read or understood.\r\n',
+};
+
+/**
+ * Lesebestätigung (MDN, RFC 8098) als multipart/report bauen.
+ * automatic = ohne Rückfrage gesendet (Einstellung „immer“).
+ */
+export async function buildMdn(opts: {
+  original: ParsedMessage;
+  from: AddressDTO;
+  to: AddressDTO;
+  automatic: boolean;
+  language: 'de' | 'en';
+  date?: Date;
+}): Promise<Buffer> {
+  const { original, from, to, language } = opts;
+  const date = opts.date ?? new Date();
+  const root = new MimeNode('multipart/report; report-type=disposition-notification');
+  // MimeNode kodiert Adress-Header aus Objekten selbst
+  const addr = (a: AddressDTO) => (a.name ? { name: a.name, address: a.address } : a.address) as unknown as string;
+  root.setHeader('From', addr(from));
+  root.setHeader('To', addr(to));
+  root.setHeader('Subject', `${language === 'de' ? 'Lesebestätigung' : 'Read'}: ${original.subject}`);
+  root.setHeader('Date', date.toUTCString().replace(/GMT/, '+0000'));
+  root.setHeader('Message-ID', newMessageId(from.address));
+  root.setHeader('X-Mailer', 'Postwerk');
+  if (original.messageId) {
+    root.setHeader('In-Reply-To', original.messageId);
+    root.setHeader('References', [...original.references, original.messageId].join(' '));
+  }
+  root.setHeader('MIME-Version', '1.0');
+
+  const sent = new Date(original.date).toLocaleString(language === 'de' ? 'de-DE' : 'en-GB');
+  root.createChild('text/plain; charset=utf-8').setContent(MDN_TEXT[language](original.subject, sent, from.address));
+
+  const fields = [
+    'Reporting-UA: postwerk; Postwerk',
+    `Final-Recipient: rfc822;${from.address}`,
+    original.messageId ? `Original-Message-ID: ${original.messageId}` : null,
+    `Disposition: manual-action/${opts.automatic ? 'MDN-sent-automatically' : 'MDN-sent-manually'}; displayed`,
+  ].filter(Boolean);
+  root
+    .createChild('message/disposition-notification')
+    .setHeader('Content-Transfer-Encoding', '7bit')
+    .setContent(fields.join('\r\n') + '\r\n');
+
+  root.createChild('text/rfc822-headers; charset=utf-8').setContent(original.headers.replace(/\r?\n/g, '\r\n') + '\r\n');
+  return root.build();
 }
 
 /** HTML-Fragment in ein vollständiges Dokument mit Grundformatierung einbetten */

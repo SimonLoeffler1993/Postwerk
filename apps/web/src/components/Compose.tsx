@@ -2,17 +2,68 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEditor, EditorContent, type Editor } from '@tiptap/react';
-import { ChevronDown, Cloud, CloudDownload, File as FileIcon, Maximize2, Minimize2, Paperclip, Save, Settings, SlidersHorizontal, Send, TextQuote, Trash2, X } from 'lucide-react';
-import { applyPolicy, parseAddressList, previewCloudLinks, type AddressDTO, type AttachmentDTO, type CloudShareSettings, type DraftInput, type IdentityDTO, type MessageDTO, type NextcloudFileDTO, type UploadDTO } from '@postwerk/shared';
-import { api, uploadFile } from '../api/client';
-import { accountUrl, invalidateMessages, keys, useAccounts, useNextcloud, useSnippets } from '../api/hooks';
-import { confirmDialog, toast, useUi, type ComposeState } from '../store/ui';
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  Cloud,
+  CloudDownload,
+  File as FileIcon,
+  MailCheck,
+  Maximize2,
+  Minimize2,
+  Paperclip,
+  Save,
+  Settings,
+  SlidersHorizontal,
+  Send,
+  TextQuote,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  applyPolicy,
+  parseAddressList,
+  previewCloudLinks,
+  type AddressDTO,
+  type AttachmentDTO,
+  type CloudShareSettings,
+  type DraftInput,
+  type IdentityDTO,
+  type MessageDTO,
+  type NextcloudFileDTO,
+  type SnippetDTO,
+  type UploadDTO,
+} from '@postwerk/shared';
+import { api, uploadFile, type ApiError } from '../api/client';
+import { accountUrl, invalidateMessages, keys, useAccounts, useMe, useNextcloud, useSnippets, useSnippetUsed } from '../api/hooks';
+import { choiceDialog, confirmDialog, toast, useUi, type ComposeState } from '../store/ui';
 import { escapeHtml, formatFullDate, formatSize, isValidEmail } from '../lib/format';
 import { RecipientInput, rememberRecipients } from './RecipientInput';
-import { Spinner, useMenu } from './primitives';
+import { Spinner, useMenu, type MenuEntry } from './primitives';
 import { ShareOptionsFields } from './NextcloudSettings';
-import { baseExtensions, CLOUD_SYNC_META, EditorToolbar, readAsDataUrl, signatureToHtml, syncCloudLinks, ToolbarBtn } from './RichEditor';
+import {
+  baseExtensions,
+  CLOUD_SYNC_META,
+  EditorToolbar,
+  readAsDataUrl,
+  signatureToHtml,
+  syncCloudLinks,
+  ToolbarBtn,
+} from './RichEditor';
 import { NextcloudFilePicker } from './NextcloudFilePicker';
+
+/** So viele häufig benutzte Textbausteine stehen oben im Menü */
+const SNIPPETS_FREQUENT = 5;
+
+/** Teilt die (nach Name sortierten) Textbausteine in die häufig benutzten und den Rest */
+function rankSnippets(list: SnippetDTO[]): { frequent: SnippetDTO[]; rest: SnippetDTO[] } {
+  const frequent = list
+    .filter((s) => s.useCount > 0)
+    .sort((a, b) => b.useCount - a.useCount || (b.lastUsedAt ?? '').localeCompare(a.lastUsedAt ?? ''))
+    .slice(0, SNIPPETS_FREQUENT);
+  return { frequent, rest: list.filter((s) => !frequent.includes(s)) };
+}
 
 interface PendingUpload {
   key: string;
@@ -30,6 +81,14 @@ interface PendingUpload {
 }
 
 /** Anhang ist versandbereit (hochgeladen bzw. Nextcloud-Datei als Link) */
+interface SaveState {
+  status: 'idle' | 'saving' | 'saved' | 'warning' | 'error';
+  at?: Date;
+  /** automatisch gespeichert */
+  auto?: boolean;
+  message?: string;
+}
+
 const isReady = (u: PendingUpload) => !u.importing && (!!u.upload || (!!u.ncPath && u.cloud));
 
 const MB = 1024 * 1024;
@@ -74,13 +133,21 @@ function applySignature(editor: Editor, identity: IdentityDTO | undefined, inser
     return;
   }
   if (sig) {
-    editor.commands.insertContentAt({ from: pos, to: pos + size }, `<div data-signature="">${sig}</div>`, { parseOptions });
+    editor.commands.insertContentAt({ from: pos, to: pos + size }, `<div data-signature="">${sig}</div>`, {
+      parseOptions,
+    });
     return;
   }
   // Keine Signatur: Block samt Trenner "-- " entfernen
   const before = doc.resolve(pos).nodeBefore;
-  const from = before?.type.name === 'paragraph' && before.textContent.trim() === '--' ? pos - before.nodeSize : pos;
+  const from =
+    before?.type.name === 'paragraph' && before.textContent.trim() === '--' ? pos - before.nodeSize : pos;
   editor.commands.deleteRange({ from, to: pos + size });
+}
+
+function sameAddresses(a: AddressDTO[], b: AddressDTO[]) {
+  const norm = (l: AddressDTO[]) => l.map((x) => x.address.toLowerCase()).sort().join(',');
+  return norm(a) === norm(b);
 }
 
 function prefixed(subject: string, prefix: string) {
@@ -108,7 +175,12 @@ export function Compose({ state }: { state: ComposeState }) {
     [sendable],
   );
   const ownAddresses = useMemo(
-    () => new Set((accounts ?? []).flatMap((a) => [a.email, ...a.identities.map((i) => i.email)]).map((x) => x.toLowerCase())),
+    () =>
+      new Set(
+        (accounts ?? [])
+          .flatMap((a) => [a.email, ...a.identities.map((i) => i.email)])
+          .map((x) => x.toLowerCase()),
+      ),
     [accounts],
   );
 
@@ -134,9 +206,13 @@ export function Compose({ state }: { state: ComposeState }) {
     if (!identityId && initialIdentity) setIdentityId(initialIdentity.id);
   }, [initialIdentity, identityId]);
   const identity = identities.find((i) => i.id === identityId);
-  const accountId = identity?.accountId ?? (sendable.some((a) => a.id === state.accountId) ? state.accountId : sendable[0]?.id);
+  const accountId =
+    identity?.accountId ??
+    (sendable.some((a) => a.id === state.accountId) ? state.accountId : sendable[0]?.id);
   // ActiveSync < 16 kann keine Entwürfe auf dem Server speichern
   const canDraft = (accounts ?? []).find((a) => a.id === accountId)?.capabilities.drafts !== false;
+  // ActiveSync kennt keine Empfangsbestätigung (SMTP-DSN)
+  const canDsn = (accounts ?? []).find((a) => a.id === accountId)?.capabilities.dsn !== false;
 
   /* ------------------------- Initiale Felder ------------------------- */
   const init = useMemo(() => {
@@ -153,7 +229,12 @@ export function Compose({ state }: { state: ComposeState }) {
       };
     }
     const quoteHeader = (date: string) =>
-      escapeHtml(t('compose.wrote', { date: formatFullDate(date), name: src.from[0]?.name || src.from[0]?.address || '' }));
+      escapeHtml(
+        t('compose.wrote', {
+          date: formatFullDate(date),
+          name: src.from[0]?.name || src.from[0]?.address || '',
+        }),
+      );
     const original = cleanQuotedHtml(src.html ?? '');
     switch (state.mode) {
       case 'reply':
@@ -167,7 +248,10 @@ export function Compose({ state }: { state: ComposeState }) {
         }
         // Duplikate entfernen
         const seen = new Set<string>();
-        const uniq = (l: AddressDTO[]) => l.filter((a) => (seen.has(a.address.toLowerCase()) ? false : (seen.add(a.address.toLowerCase()), true)));
+        const uniq = (l: AddressDTO[]) =>
+          l.filter((a) =>
+            seen.has(a.address.toLowerCase()) ? false : (seen.add(a.address.toLowerCase()), true),
+          );
         return {
           to: uniq(to.length ? to : primary),
           cc: uniq(cc),
@@ -205,7 +289,19 @@ export function Compose({ state }: { state: ComposeState }) {
   const [cc, setCc] = useState<AddressDTO[]>(init.cc);
   const [bcc, setBcc] = useState<AddressDTO[]>(init.bcc);
   const [showCc, setShowCc] = useState(init.cc.length > 0 || init.bcc.length > 0);
+  // Antworten an: aus dem Entwurf oder als Vorgabe der Identität
+  const [replyTo, setReplyTo] = useState<AddressDTO[]>(
+    state.mode === 'draft' && src ? src.replyTo : (initialIdentity?.replyTo ?? []),
+  );
+  const [showReplyTo, setShowReplyTo] = useState(replyTo.length > 0);
   const [subject, setSubject] = useState(init.subject);
+  // Bestätigungen: Vorgabe aus den Einstellungen, im Entwurf steckt die Lesebestätigung im Header
+  const { data: me } = useMe();
+  const [readReceipt, setReadReceipt] = useState(
+    state.mode === 'draft' && src ? !!src.mdnRequestedBy : !!me?.prefs.requestReadReceipt,
+  );
+  const [deliveryReceipt, setDeliveryReceipt] = useState(!!me?.prefs.requestDeliveryReceipt);
+  const optionsMenu = useMenu();
   const [forward, setForward] = useState<AttachmentDTO[]>(init.forward);
   const [uploads, setUploads] = useState<PendingUpload[]>([]);
   const { data: nc } = useNextcloud();
@@ -215,8 +311,25 @@ export function Compose({ state }: { state: ComposeState }) {
   const [sending, setSending] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
   const [dragOver, setDragOver] = useState(false);
-  const [draftId, setDraftId] = useState<string | null>(state.mode === 'draft' && src ? src.id : null);
+  /**
+   * Geöffneter Entwurf bleibt erhalten, bis das Fenster geschlossen wird: Anhänge und eingebettete
+   * Bilder werden beim Speichern/Senden aus ihm übernommen. draftId = in dieser Sitzung gespeicherte Kopie.
+   */
+  const originalDraft = useRef<{ accountId: string; id: string } | null>(
+    state.mode === 'draft' && src ? { accountId: state.accountId, id: src.id } : null,
+  );
+  const [draft, setDraft] = useState<{ accountId: string; id: string } | null>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const [saveState, setSaveState] = useState<SaveState>({ status: 'idle' });
   const dirty = useRef(false);
+  /** zählt jede Änderung – Änderungen während eines laufenden Speicherns bleiben „ungespeichert“ */
+  const version = useRef(0);
+  const markDirty = () => {
+    dirty.current = true;
+    version.current++;
+  };
+  const saving = useRef<Promise<boolean> | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
 
@@ -225,7 +338,7 @@ export function Compose({ state }: { state: ComposeState }) {
     content: init.html,
     autofocus: state.mode === 'new' && !state.to ? false : 'start',
     onUpdate: ({ transaction }) => {
-      if (!transaction.getMeta(CLOUD_SYNC_META)) dirty.current = true;
+      if (!transaction.getMeta(CLOUD_SYNC_META)) markDirty();
     },
     editorProps: {
       handlePaste: (_view, event) => {
@@ -248,6 +361,16 @@ export function Compose({ state }: { state: ComposeState }) {
     dirty.current = false;
   }, [editor, initialIdentity, state.mode]);
 
+  // Dasselbe für die Antwortadresse der Identität
+  const replyToApplied = useRef(!!initialIdentity);
+  useEffect(() => {
+    if (replyToApplied.current || !initialIdentity) return;
+    replyToApplied.current = true;
+    if (state.mode === 'draft' || dirty.current || !initialIdentity.replyTo.length) return;
+    setReplyTo(initialIdentity.replyTo);
+    setShowReplyTo(true);
+  }, [initialIdentity, state.mode]);
+
   const insertImage = async (file: File) => {
     if (file.size > 5 * 1024 * 1024) {
       addFiles([file]);
@@ -261,37 +384,46 @@ export function Compose({ state }: { state: ComposeState }) {
   /** Größer als ein normaler Anhang sein darf → nur als Nextcloud-Link möglich */
   const forcedCloud = (size: number) => !!nc && size > nc.maxUploadMb * MB;
 
-  const addFiles = useCallback((files: File[]) => {
-    dirty.current = true;
-    for (const file of files) {
-      let cloud = false;
-      if (nc) {
-        if (!nc.connected && file.size > nc.maxUploadMb * MB) {
-          toast(t('compose.tooLargeConnect', { name: file.name, max: nc.maxUploadMb }), { kind: 'error' });
-          continue;
+  const addFiles = useCallback(
+    (files: File[]) => {
+      markDirty();
+      for (const file of files) {
+        let cloud = false;
+        if (nc) {
+          if (!nc.connected && file.size > nc.maxUploadMb * MB) {
+            toast(t('compose.tooLargeConnect', { name: file.name, max: nc.maxUploadMb }), { kind: 'error' });
+            continue;
+          }
+          const max = Math.max(nc.maxUploadMb, nc.maxCloudUploadMb);
+          if (nc.connected && file.size > max * MB) {
+            toast(t('compose.tooLarge', { name: file.name, max }), { kind: 'error' });
+            continue;
+          }
+          cloud =
+            nc.connected && (file.size > nc.settings.thresholdMb * MB || file.size > nc.maxUploadMb * MB);
         }
-        const max = Math.max(nc.maxUploadMb, nc.maxCloudUploadMb);
-        if (nc.connected && file.size > max * MB) {
-          toast(t('compose.tooLarge', { name: file.name, max }), { kind: 'error' });
-          continue;
-        }
-        cloud = nc.connected && (file.size > nc.settings.thresholdMb * MB || file.size > nc.maxUploadMb * MB);
+        const key = `${file.name}-${file.size}-${Math.random()}`;
+        setUploads((u) => [...u, { key, name: file.name, size: file.size, progress: 0, cloud }]);
+        uploadFile<UploadDTO>('/api/uploads', file, (p) =>
+          setUploads((u) => u.map((x) => (x.key === key ? { ...x, progress: p } : x))),
+        )
+          .then((upload) =>
+            setUploads((u) => u.map((x) => (x.key === key ? { ...x, upload, progress: 1 } : x))),
+          )
+          .catch((e: Error) =>
+            setUploads((u) => u.map((x) => (x.key === key ? { ...x, error: e.message } : x))),
+          );
       }
-      const key = `${file.name}-${file.size}-${Math.random()}`;
-      setUploads((u) => [...u, { key, name: file.name, size: file.size, progress: 0, cloud }]);
-      uploadFile<UploadDTO>('/api/uploads', file, (p) =>
-        setUploads((u) => u.map((x) => (x.key === key ? { ...x, progress: p } : x))),
-      )
-        .then((upload) => setUploads((u) => u.map((x) => (x.key === key ? { ...x, upload, progress: 1 } : x))))
-        .catch((e: Error) => setUploads((u) => u.map((x) => (x.key === key ? { ...x, error: e.message } : x))));
-    }
-  }, [nc, t]);
+    },
+    [nc, t],
+  );
 
   /* ------------------------ Dateien aus der Nextcloud ------------------------ */
   const [pickerOpen, setPickerOpen] = useState(false);
   const attachMenu = useMenu();
   const snippetMenu = useMenu();
   const snippets = useSnippets();
+  const snippetUsed = useSnippetUsed();
 
   const patchUpload = (key: string, patch: Partial<PendingUpload>) =>
     setUploads((list) => list.map((x) => (x.key === key ? { ...x, ...patch } : x)));
@@ -308,7 +440,7 @@ export function Compose({ state }: { state: ComposeState }) {
   const addCloudFiles = (files: NextcloudFileDTO[]) => {
     setPickerOpen(false);
     if (!nc?.connected) return;
-    dirty.current = true;
+    markDirty();
     for (const f of files) {
       const cloud = f.size > nc.settings.thresholdMb * MB || f.size > nc.maxUploadMb * MB;
       const key = `nc-${f.path}-${Math.random()}`;
@@ -320,7 +452,7 @@ export function Compose({ state }: { state: ComposeState }) {
   const toggleCloud = (key: string) => {
     const x = uploads.find((u) => u.key === key);
     if (!x || forcedCloud(x.size)) return;
-    dirty.current = true;
+    markDirty();
     const cloud = !x.cloud;
     if (!x.ncPath) return patchUpload(key, { cloud });
     // Nextcloud-Datei: als Link braucht es keine Kopie, als Anhang wird sie geholt
@@ -343,22 +475,31 @@ export function Compose({ state }: { state: ComposeState }) {
       to,
       cc,
       bcc,
+      replyTo,
       subject,
       html,
       uploads: uploads.filter((u) => u.upload && !u.cloud).map((u) => u.upload!.id),
       cloudUploads: uploads.filter((u) => u.upload && u.cloud && !u.ncPath).map((u) => u.upload!.id),
       cloudFiles: uploads.filter((u) => u.ncPath && u.cloud && !u.error).map((u) => u.ncPath!),
       cloudShare: shareOverride ?? undefined,
-      forwardAttachments: src && forward.length ? { messageId: src.id, attachmentIds: forward.map((a) => a.id) } : null,
-      inReplyTo: state.mode === 'reply' || state.mode === 'replyAll' ? src?.messageIdHeader ?? null : state.mode === 'draft' ? src?.inReplyTo ?? null : null,
+      forwardAttachments:
+        src && forward.length ? { messageId: src.id, attachmentIds: forward.map((a) => a.id) } : null,
+      inReplyTo:
+        state.mode === 'reply' || state.mode === 'replyAll'
+          ? (src?.messageIdHeader ?? null)
+          : state.mode === 'draft'
+            ? (src?.inReplyTo ?? null)
+            : null,
       references:
         (state.mode === 'reply' || state.mode === 'replyAll') && src
           ? [...src.references, ...(src.messageIdHeader ? [src.messageIdHeader] : [])].slice(-20)
           : state.mode === 'draft'
             ? src?.references
             : undefined,
-      replyToMessageId: state.mode === 'reply' || state.mode === 'replyAll' ? src?.id ?? null : null,
-      draftId,
+      replyToMessageId: state.mode === 'reply' || state.mode === 'replyAll' ? (src?.id ?? null) : null,
+      draftId: draftRef.current && draftRef.current.accountId === accountId ? draftRef.current.id : null,
+      requestReadReceipt: readReceipt,
+      requestDeliveryReceipt: canDsn && deliveryReceipt,
     };
   };
 
@@ -369,40 +510,113 @@ export function Compose({ state }: { state: ComposeState }) {
     if (!editor || editor.isDestroyed) return;
     const share = nc?.connected ? applyPolicy(shareOverride ?? nc.settings.share, nc.policy) : null;
     const files = uploads.filter((u) => u.cloud && !u.error).map((u) => ({ filename: u.name, size: u.size }));
-    syncCloudLinks(editor, share ? previewCloudLinks(files, share) : [], i18n.language === 'en' ? 'en' : 'de', t('compose.cloudPreview'));
+    syncCloudLinks(
+      editor,
+      share ? previewCloudLinks(files, share) : [],
+      i18n.language === 'en' ? 'en' : 'de',
+      t('compose.cloudPreview'),
+    );
   }, [editor, uploads, shareOverride, nc, i18n.language, t]);
 
   const pendingUploads = uploads.some((u) => !isReady(u) && !u.error);
   const hasCloud = uploads.some((u) => u.cloud && isReady(u));
 
-  const saveDraft = async (silent = false) => {
-    if (!accountId || savingDraft) return;
-    if (!canDraft) {
-      if (!silent) toast(t('eas.noDrafts'));
-      return;
-    }
-    setSavingDraft(true);
+  /** Kopie in einem anderen Postfach (Absender gewechselt) entfernen – sie würde sonst liegen bleiben */
+  const dropForeignDraft = async (targetAccountId: string) => {
+    const d = draftRef.current;
+    if (!d || d.accountId === targetAccountId) return;
+    await api
+      .post(`${accountUrl(d.accountId)}/messages/delete`, { ids: [d.id], permanent: true })
+      .catch((e: Error) => toast(t('compose.oldDraftNotDeleted', { reason: e.message }), { kind: 'error' }));
+    setDraft(null);
+    draftRef.current = null;
+  };
+
+  const doSave = async (silent: boolean): Promise<boolean> => {
+    if (!accountId) return false;
+    const started = version.current;
+    setSaveState((s) => ({ ...s, status: 'saving', auto: silent }));
     try {
-      const res = await api.post<{ id: string | null }>(`${accountUrl(accountId)}/drafts`, payload());
-      setDraftId(res.id);
-      dirty.current = false;
-      if (!silent) toast(t('compose.draftSaved'));
+      await dropForeignDraft(accountId);
+      const res = await api.post<{ id: string | null; warning?: string }>(
+        `${accountUrl(accountId)}/drafts`,
+        payload(),
+      );
+      const next = res.id ? { accountId, id: res.id } : null;
+      setDraft(next);
+      draftRef.current = next;
+      if (version.current === started) dirty.current = false;
+      setSaveState({
+        status: res.warning ? 'warning' : 'saved',
+        at: new Date(),
+        auto: silent,
+        message: res.warning,
+      });
+      if (!silent)
+        toast(
+          res.warning ? t('compose.draftSavedWarning', { reason: res.warning }) : t('compose.draftSaved'),
+          res.warning ? { kind: 'error' } : undefined,
+        );
+      void qc.invalidateQueries({ queryKey: keys.mailboxes(accountId) });
+      return true;
     } catch (e) {
-      if (!silent) toast((e as Error).message, { kind: 'error' });
-    } finally {
-      setSavingDraft(false);
+      const err = e as ApiError;
+      const reason = err.status === 0 ? t('compose.draftOffline') : err.message;
+      setSaveState({ status: 'error', at: new Date(), auto: silent, message: reason });
+      if (!silent) toast(t('compose.draftFailed', { reason }), { kind: 'error' });
+      return false;
     }
   };
 
-  // Auto-Speichern alle 60 s
+  /** Speichern nacheinander ausführen – nie zwei Entwürfe gleichzeitig anlegen */
+  const saveDraft = async (silent = false): Promise<boolean> => {
+    if (!accountId) return false;
+    if (!canDraft) {
+      if (!silent) toast(t('eas.noDrafts'));
+      return false;
+    }
+    const prev = saving.current;
+    const run = (async () => {
+      if (prev) await prev;
+      return doSave(silent);
+    })();
+    saving.current = run;
+    setSavingDraft(true);
+    try {
+      return await run;
+    } finally {
+      if (saving.current === run) {
+        saving.current = null;
+        setSavingDraft(false);
+      }
+    }
+  };
+
+  // Auto-Speichern alle 60 s (nach einem Fehler beim nächsten Durchlauf erneut)
   useEffect(() => {
     const h = setInterval(() => {
-      if (dirty.current && !sending && (to.length || subject || (editor?.getText().trim().length ?? 0) > 20)) {
+      if (
+        dirty.current &&
+        !sending &&
+        !saving.current &&
+        canDraft &&
+        (to.length || subject || (editor?.getText().trim().length ?? 0) > 20)
+      ) {
         void saveDraft(true);
       }
     }, 60_000);
     return () => clearInterval(h);
   });
+
+  /** Ursprünglich geöffneten Entwurf entfernen, sobald eine neuere Fassung existiert bzw. gesendet wurde */
+  const dropOriginal = async () => {
+    const o = originalDraft.current;
+    if (!o) return;
+    originalDraft.current = null;
+    await api
+      .post(`${accountUrl(o.accountId)}/messages/delete`, { ids: [o.id], permanent: true })
+      .catch((e: Error) => toast(t('compose.originalNotDeleted', { reason: e.message }), { kind: 'error' }));
+  };
 
   const send = async () => {
     if (!accountId || sending) return;
@@ -411,10 +625,20 @@ export function Compose({ state }: { state: ComposeState }) {
     const invalid = all.find((a) => !isValidEmail(a.address));
     if (invalid) return toast(t('compose.invalidRecipient', { addr: invalid.address }), { kind: 'error' });
     if (pendingUploads) return toast(t('compose.uploading'));
-    if (!subject.trim() && !(await confirmDialog({ title: t('compose.send'), message: t('compose.emptySubject') }))) return;
+    if (
+      !subject.trim() &&
+      !(await confirmDialog({ title: t('compose.send'), message: t('compose.emptySubject') }))
+    )
+      return;
     setSending(true);
     try {
+      // Ein laufendes Speichern abwarten, damit der Server die richtige Kopie entfernt
+      if (saving.current) await saving.current;
+      await dropForeignDraft(accountId);
       await api.post(`${accountUrl(accountId)}/send`, payload());
+      setDraft(null);
+      draftRef.current = null;
+      await dropOriginal();
       rememberRecipients(all);
       toast(t('compose.sent'));
       dirty.current = false;
@@ -422,19 +646,72 @@ export function Compose({ state }: { state: ComposeState }) {
       invalidateMessages(qc, accountId);
       void qc.invalidateQueries({ queryKey: keys.mailboxes(accountId) });
     } catch (e) {
-      toast((e as Error).message, { kind: 'error' });
+      toast(t('compose.sendFailed', { reason: (e as Error).message }), { kind: 'error' });
       setSending(false);
     }
   };
 
   const discard = async () => {
-    if (dirty.current && !(await confirmDialog({ title: t('compose.discard'), message: t('compose.discardConfirm'), danger: true, confirmLabel: t('compose.discard') }))) return;
-    // in dieser Sitzung automatisch gespeicherte Entwürfe wieder entfernen
-    if (draftId && state.mode !== 'draft' && accountId) {
-      void api.post(`${accountUrl(accountId)}/messages/delete`, { ids: [draftId], permanent: true }).catch(() => undefined);
+    if (
+      dirty.current &&
+      !(await confirmDialog({
+        title: t('compose.discard'),
+        message: t('compose.discardConfirm'),
+        danger: true,
+        confirmLabel: t('compose.discard'),
+      }))
+    )
+      return;
+    if (saving.current) await saving.current;
+    const d = draftRef.current;
+    if (state.mode === 'draft') {
+      // Bearbeiteter Entwurf: die zuletzt gespeicherte Fassung bleibt, das Original wird durch sie ersetzt
+      if (d) void dropOriginal();
+    } else if (d) {
+      // in dieser Sitzung gespeicherte Entwürfe wieder entfernen
+      void api
+        .post(`${accountUrl(d.accountId)}/messages/delete`, { ids: [d.id], permanent: true })
+        .catch(() => undefined);
     }
     uploads.forEach((u) => u.upload && void api.del(`/api/uploads/${u.upload.id}`).catch(() => undefined));
     closeCompose();
+  };
+
+  /** Fenster schließen, gespeicherte Entwürfe behalten – bei ungespeicherten Änderungen nachfragen */
+  const close = async () => {
+    if (saving.current) await saving.current;
+    if (dirty.current) {
+      const uploadHint = pendingUploads ? ` ${t('compose.closeUploading')}` : '';
+      if (canDraft) {
+        const choice = await choiceDialog({
+          title: t('compose.closeTitle'),
+          message: t('compose.closeMessage') + uploadHint,
+          confirmLabel: t('compose.closeSave'),
+          altLabel: t('compose.closeDontSave'),
+        });
+        if (!choice) return;
+        // Scheitert das Speichern, bleibt das Fenster offen – die Statuszeile zeigt den Grund
+        if (choice === 'confirm' && !(await saveDraft())) return;
+      } else if (
+        !(await confirmDialog({
+          title: t('compose.closeTitle'),
+          message: t('compose.closeNoDrafts') + uploadHint,
+          confirmLabel: t('compose.closeDontSave'),
+          danger: true,
+        }))
+      ) {
+        return;
+      }
+    }
+    // Bearbeiteter Entwurf: Gibt es eine neuere gespeicherte Fassung, ersetzt sie das Original
+    if (draftRef.current) await dropOriginal();
+    uploads.forEach((u) => u.upload && void api.del(`/api/uploads/${u.upload.id}`).catch(() => undefined));
+    dirty.current = false;
+    closeCompose();
+    if (accountId) {
+      invalidateMessages(qc, accountId);
+      void qc.invalidateQueries({ queryKey: keys.mailboxes(accountId) });
+    }
   };
 
   // Strg+Enter = Senden, Esc im maximierten Modus = verkleinern
@@ -484,43 +761,103 @@ export function Compose({ state }: { state: ComposeState }) {
       }}
     >
       <div className="compose-toolbar">
-        <button className="btn primary" onClick={() => void send()} disabled={sending}>
-          {sending ? <Spinner /> : <Send size={16} />} {sending ? t(hasCloud ? 'compose.uploadingCloud' : 'compose.sending') : t('compose.send')}
-        </button>
-        <button
-          className="btn ghost"
-          title={t('compose.attach')}
-          aria-haspopup={nc?.connected ? 'menu' : undefined}
-          onClick={(e) => {
-            // Mit Nextcloud: Quelle im Menü wählen, sonst direkt der Dateidialog
-            if (!nc?.connected) return fileInput.current?.click();
-            attachMenu.open(e.currentTarget, [
-              { label: t('compose.attachLocal'), icon: <Paperclip size={16} />, onClick: () => fileInput.current?.click() },
-              { label: t('compose.fromNextcloud'), icon: <CloudDownload size={16} />, onClick: () => setPickerOpen(true) },
-            ]);
-          }}
-        >
-          <Paperclip size={16} /> <span className="hide-mobile">{t('compose.attach')}</span>
-          {nc?.connected && <ChevronDown size={14} />}
-        </button>
-        <button
-          className="btn ghost"
-          onClick={() => void saveDraft()}
-          disabled={savingDraft || !canDraft}
-          title={canDraft ? t('compose.saveDraft') : t('eas.noDrafts')}
-        >
-          {savingDraft ? <Spinner /> : <Save size={16} />} <span className="hide-mobile">{t('compose.saveDraft')}</span>
-        </button>
-        <span className="grow" />
-        <button className="icon-btn" title={state.maximized ? t('compose.restore') : t('compose.maximize')} onClick={() => setMax(!state.maximized)}>
-          {state.maximized ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-        </button>
-        <button className="icon-btn" title={t('compose.discard')} onClick={() => void discard()}>
-          <Trash2 size={16} />
-        </button>
+        {/* Aktionen dürfen umbrechen – die Fensterknöpfe rechts bleiben immer oben rechts */}
+        <div className="compose-actions">
+          <button className="btn primary" onClick={() => void send()} disabled={sending}>
+            {sending ? <Spinner /> : <Send size={16} />}{' '}
+            {sending ? t(hasCloud ? 'compose.uploadingCloud' : 'compose.sending') : t('compose.send')}
+          </button>
+          <button
+            className="btn ghost"
+            title={t('compose.attach')}
+            aria-haspopup={nc?.connected ? 'menu' : undefined}
+            onClick={(e) => {
+              // Mit Nextcloud: Quelle im Menü wählen, sonst direkt der Dateidialog
+              if (!nc?.connected) return fileInput.current?.click();
+              attachMenu.open(e.currentTarget, [
+                {
+                  label: t('compose.attachLocal'),
+                  icon: <Paperclip size={16} />,
+                  onClick: () => fileInput.current?.click(),
+                },
+                {
+                  label: t('compose.fromNextcloud'),
+                  icon: <CloudDownload size={16} />,
+                  onClick: () => setPickerOpen(true),
+                },
+              ]);
+            }}
+          >
+            <Paperclip size={16} /> <span className="hide-mobile">{t('compose.attach')}</span>
+            {nc?.connected && <ChevronDown size={14} />}
+          </button>
+          <button
+            className="btn ghost"
+            onClick={() => void saveDraft()}
+            disabled={savingDraft || !canDraft}
+            title={canDraft ? t('compose.saveDraft') : t('eas.noDrafts')}
+          >
+            {savingDraft ? <Spinner /> : <Save size={16} />}{' '}
+            <span className="hide-mobile">{t('compose.saveDraft')}</span>
+          </button>
+          <button
+            className={`btn ghost${readReceipt || (canDsn && deliveryReceipt) ? ' active' : ''}`}
+            title={t('compose.receipts')}
+            aria-haspopup="menu"
+            onClick={(e) =>
+              optionsMenu.open(e.currentTarget, [
+                {
+                  label: t('compose.requestReadReceipt'),
+                  checked: readReceipt,
+                  onClick: () => {
+                    setReadReceipt((v) => !v);
+                    markDirty();
+                  },
+                },
+                {
+                  label: t('compose.requestDeliveryReceipt'),
+                  checked: canDsn && deliveryReceipt,
+                  disabled: !canDsn,
+                  hint: canDsn ? undefined : t('compose.deliveryReceiptUnsupported'),
+                  onClick: () => setDeliveryReceipt((v) => !v),
+                },
+              ])
+            }
+          >
+            <MailCheck size={16} /> <span className="hide-mobile">{t('compose.receipts')}</span>
+            <ChevronDown size={14} />
+          </button>
+          {optionsMenu.element}
+        </div>
+        <div className="compose-window">
+          <button
+            className="icon-btn"
+            title={state.maximized ? t('compose.restore') : t('compose.maximize')}
+            onClick={() => setMax(!state.maximized)}
+          >
+            {state.maximized ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+          </button>
+          <button className="icon-btn" title={t('compose.discard')} onClick={() => void discard()}>
+            <Trash2 size={16} />
+          </button>
+          <button
+            className="icon-btn"
+            title={t('common.close')}
+            aria-label={t('common.close')}
+            onClick={() => void close()}
+          >
+            <X size={16} />
+          </button>
+        </div>
         {attachMenu.element}
         {pickerOpen && <NextcloudFilePicker onPick={addCloudFiles} onClose={() => setPickerOpen(false)} />}
-        <input ref={fileInput} type="file" multiple hidden onChange={(e) => (addFiles([...(e.target.files ?? [])]), (e.target.value = ''))} />
+        <input
+          ref={fileInput}
+          type="file"
+          multiple
+          hidden
+          onChange={(e) => (addFiles([...(e.target.files ?? [])]), (e.target.value = ''))}
+        />
         <input
           ref={imageInput}
           type="file"
@@ -533,6 +870,8 @@ export function Compose({ state }: { state: ComposeState }) {
         />
       </div>
 
+      <DraftStatus state={saveState} canDraft={canDraft} onRetry={() => void saveDraft()} />
+
       <div className="compose-fields">
         <div className="compose-row">
           <span className="lbl">{t('compose.from')}</span>
@@ -540,9 +879,16 @@ export function Compose({ state }: { state: ComposeState }) {
             className="plain"
             value={identityId ?? ''}
             onChange={(e) => {
+              const next = identities.find((i) => i.id === e.target.value);
               setIdentityId(e.target.value);
-              if (editor) applySignature(editor, identities.find((i) => i.id === e.target.value));
-              dirty.current = true;
+              if (editor) applySignature(editor, next);
+              // Vorgabe der neuen Identität übernehmen, solange das Feld nicht von Hand geändert wurde
+              if (sameAddresses(replyTo, identity?.replyTo ?? [])) {
+                const r = next?.replyTo ?? [];
+                setReplyTo(r);
+                if (r.length) setShowReplyTo(true);
+              }
+              markDirty();
             }}
           >
             {identities.map((i) => (
@@ -558,12 +904,17 @@ export function Compose({ state }: { state: ComposeState }) {
           <RecipientInput
             label={t('compose.to')}
             value={to}
-            onChange={(v) => ((dirty.current = true), setTo(v))}
-            autoFocus={state.mode === 'new' && !state.to || state.mode === 'forward'}
+            onChange={(v) => (markDirty(), setTo(v))}
+            autoFocus={(state.mode === 'new' && !state.to) || state.mode === 'forward'}
           />
           {!showCc && (
             <button className="btn ghost small" onClick={() => setShowCc(true)}>
               Cc/Bcc
+            </button>
+          )}
+          {!showReplyTo && (
+            <button className="btn ghost small" onClick={() => setShowReplyTo(true)}>
+              {t('compose.replyTo')}
             </button>
           )}
         </div>
@@ -571,13 +922,27 @@ export function Compose({ state }: { state: ComposeState }) {
           <>
             <div className="compose-row">
               <span className="lbl">{t('compose.cc')}</span>
-              <RecipientInput label={t('compose.cc')} value={cc} onChange={(v) => ((dirty.current = true), setCc(v))} />
+              <RecipientInput label={t('compose.cc')} value={cc} onChange={(v) => (markDirty(), setCc(v))} />
             </div>
             <div className="compose-row">
               <span className="lbl">{t('compose.bcc')}</span>
-              <RecipientInput label={t('compose.bcc')} value={bcc} onChange={(v) => ((dirty.current = true), setBcc(v))} />
+              <RecipientInput
+                label={t('compose.bcc')}
+                value={bcc}
+                onChange={(v) => (markDirty(), setBcc(v))}
+              />
             </div>
           </>
+        )}
+        {showReplyTo && (
+          <div className="compose-row">
+            <span className="lbl">{t('compose.replyTo')}</span>
+            <RecipientInput
+              label={t('compose.replyTo')}
+              value={replyTo}
+              onChange={(v) => (markDirty(), setReplyTo(v))}
+            />
+          </div>
         )}
         <div className="compose-row">
           <input
@@ -585,7 +950,7 @@ export function Compose({ state }: { state: ComposeState }) {
             placeholder={t('compose.subjectPlaceholder')}
             value={subject}
             onChange={(e) => {
-              dirty.current = true;
+              markDirty();
               setSubject(e.target.value);
             }}
             aria-label={t('compose.subject')}
@@ -602,7 +967,11 @@ export function Compose({ state }: { state: ComposeState }) {
                 <span className="a-name">{a.filename}</span>
                 <span className="a-size">{formatSize(a.size)}</span>
               </span>
-              <button className="icon-btn a-remove" onClick={() => setForward((f) => f.filter((x) => x.id !== a.id))} aria-label={t('common.delete')}>
+              <button
+                className="icon-btn a-remove"
+                onClick={() => (markDirty(), setForward((f) => f.filter((x) => x.id !== a.id)))}
+                aria-label={t('common.delete')}
+              >
                 <X size={14} />
               </button>
             </div>
@@ -610,15 +979,36 @@ export function Compose({ state }: { state: ComposeState }) {
           {uploads.map((u) => {
             const forced = forcedCloud(u.size);
             return (
-              <div key={u.key} className={`attachment${u.cloud ? ' cloud' : ''}`} title={u.error ?? (forced ? t('compose.tooLargeForAttachment', { max: nc?.maxUploadMb }) : undefined)}>
-                {isReady(u) || u.error ? u.cloud ? <Cloud size={18} className="a-icon" /> : <FileIcon size={18} className="a-icon" /> : <Spinner />}
+              <div
+                key={u.key}
+                className={`attachment${u.cloud ? ' cloud' : ''}`}
+                title={
+                  u.error ??
+                  (forced ? t('compose.tooLargeForAttachment', { max: nc?.maxUploadMb }) : undefined)
+                }
+              >
+                {isReady(u) || u.error ? (
+                  u.cloud ? (
+                    <Cloud size={18} className="a-icon" />
+                  ) : (
+                    <FileIcon size={18} className="a-icon" />
+                  )
+                ) : (
+                  <Spinner />
+                )}
                 <span className="a-body">
                   <span className="a-name" style={u.error ? { color: 'var(--danger)' } : undefined}>
                     {u.name}
                   </span>
                   <span className="a-size">
-                    {u.error ? u.error : isReady(u) || u.ncPath ? formatSize(u.size) : `${Math.round(u.progress * 100)} %`}
-                    {nc?.connected && !u.error && ` · ${u.cloud ? t('compose.cloudLink') : t('compose.attachmentLabel')}`}
+                    {u.error
+                      ? u.error
+                      : isReady(u) || u.ncPath
+                        ? formatSize(u.size)
+                        : `${Math.round(u.progress * 100)} %`}
+                    {nc?.connected &&
+                      !u.error &&
+                      ` · ${u.cloud ? t('compose.cloudLink') : t('compose.attachmentLabel')}`}
                   </span>
                   {nc?.connected && forced && (
                     <span className="a-mode">
@@ -626,14 +1016,22 @@ export function Compose({ state }: { state: ComposeState }) {
                     </span>
                   )}
                 </span>
-                <button className="icon-btn a-remove" onClick={() => removeUpload(u.key)} aria-label={t('common.delete')}>
+                <button
+                  className="icon-btn a-remove"
+                  onClick={() => removeUpload(u.key)}
+                  aria-label={t('common.delete')}
+                >
                   <X size={14} />
                 </button>
               </div>
             );
           })}
           {nc?.connected && uploads.length > 0 && (
-            <button className={`btn ghost small share-options-btn${shareOverride ? ' active' : ''}`} onClick={() => setShareOpen((o) => !o)} aria-expanded={shareOpen}>
+            <button
+              className={`btn ghost small share-options-btn${shareOverride ? ' active' : ''}`}
+              onClick={() => setShareOpen((o) => !o)}
+              aria-expanded={shareOpen}
+            >
               <SlidersHorizontal size={14} /> {t('compose.sendOptions')}
             </button>
           )}
@@ -703,7 +1101,7 @@ export function Compose({ state }: { state: ComposeState }) {
               <ShareOptionsFields
                 value={shareOverride ?? nc.settings.share}
                 onChange={(patch) => {
-                  dirty.current = true;
+                  markDirty();
                   setShareOverride((cur) => ({ ...(cur ?? nc.settings.share), ...patch }));
                 }}
                 policy={nc.policy}
@@ -720,12 +1118,35 @@ export function Compose({ state }: { state: ComposeState }) {
           onClick={(e) => {
             // Der Editor behält Fokus und Auswahl (ToolbarBtn verhindert mousedown), focus() setzt sie wieder
             const list = snippets.data ?? [];
+            const { frequent, rest } = rankSnippets(list);
+            const item = (s: SnippetDTO): MenuEntry => ({
+              label: s.name,
+              icon: <TextQuote size={16} />,
+              onClick: () => {
+                editor?.chain().focus().insertContent(s.html).run();
+                snippetUsed.mutate(s.id);
+              },
+            });
+            // Abschnitte erst ab einer gewissen Länge, sonst reicht die sortierte Liste
+            const sections = frequent.length > 0 && list.length > SNIPPETS_FREQUENT;
             snippetMenu.open(e.currentTarget, [
-              ...(list.length
-                ? list.map((s) => ({ label: s.name, icon: <TextQuote size={16} />, onClick: () => editor?.chain().focus().insertContent(s.html).run() }))
-                : [{ label: t('snippets.empty'), onClick: () => {}, disabled: true }]),
+              ...(!list.length
+                ? [{ label: t('snippets.empty'), onClick: () => {}, disabled: true }]
+                : sections
+                  ? [
+                      { header: t('snippets.frequent') },
+                      ...frequent.map(item),
+                      'sep' as const,
+                      { header: t('snippets.all') },
+                      ...rest.map(item),
+                    ]
+                  : [...frequent, ...rest].map(item)),
               'sep' as const,
-              { label: t('snippets.manage'), icon: <Settings size={16} />, onClick: () => useUi.getState().openSettings('snippets') },
+              {
+                label: t('snippets.manage'),
+                icon: <Settings size={16} />,
+                onClick: () => useUi.getState().openSettings('snippets'),
+              },
             ]);
           }}
         >
@@ -741,3 +1162,49 @@ export function Compose({ state }: { state: ComposeState }) {
 }
 
 export type { MessageDTO };
+
+/** Dauerhafte Rückmeldung zum Speichern des Entwurfs – auch für das automatische Speichern */
+function DraftStatus({
+  state,
+  canDraft,
+  onRetry,
+}: {
+  state: SaveState;
+  canDraft: boolean;
+  onRetry: () => void;
+}) {
+  const { t, i18n } = useTranslation();
+  if (!canDraft) return <div className="compose-status muted">{t('eas.noDrafts')}</div>;
+  if (state.status === 'idle') return null;
+  const time = state.at?.toLocaleTimeString(i18n.language, { hour: '2-digit', minute: '2-digit' }) ?? '';
+  if (state.status === 'saving') {
+    return (
+      <div className="compose-status muted" role="status">
+        <Spinner /> {t('compose.draftSaving')}
+      </div>
+    );
+  }
+  if (state.status === 'error') {
+    return (
+      <div className="compose-status error" role="alert">
+        <AlertTriangle size={14} />
+        <span className="grow">
+          {t(state.auto ? 'compose.draftAutoFailed' : 'compose.draftFailed', { reason: state.message })}{' '}
+          {time && `(${time})`}
+        </span>
+        <button className="btn small" onClick={onRetry}>
+          {t('common.retry')}
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className={`compose-status ${state.status === 'warning' ? 'warning' : 'muted'}`} role="status">
+      {state.status === 'warning' ? <AlertTriangle size={14} /> : <Check size={14} />}
+      <span className="grow">
+        {t(state.auto ? 'compose.draftAutoSavedAt' : 'compose.draftSavedAt', { time })}
+        {state.message && ` – ${state.message}`}
+      </span>
+    </div>
+  );
+}

@@ -1,5 +1,6 @@
 import type {
   AccountAccess,
+  AddressDTO,
   AccountCapabilities,
   AccountDTO,
   AccountInput,
@@ -47,7 +48,17 @@ function toIdentity(r: Identity): IdentityDTO {
     email: r.email,
     signatureHtml: r.signatureHtml,
     isDefault: r.isDefault,
+    replyTo: parseReplyTo(r.replyTo),
   };
+}
+
+function parseReplyTo(json: string): AddressDTO[] {
+  try {
+    const v: unknown = JSON.parse(json);
+    return Array.isArray(v) ? (v as AddressDTO[]).filter((a) => typeof a?.address === 'string') : [];
+  } catch {
+    return [];
+  }
 }
 
 const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base' });
@@ -132,8 +143,8 @@ export class AccountService {
 
   /** Was das Protokoll kann – ActiveSync speichert Entwürfe erst ab Version 16 */
   capabilities(protocol: Protocol, easVersion?: string | null): AccountCapabilities {
-    if (protocol === 'eas') return { drafts: !!easVersion && parseFloat(easVersion) >= 16, folders: true };
-    return { drafts: true, folders: true };
+    if (protocol === 'eas') return { drafts: !!easVersion && parseFloat(easVersion) >= 16, folders: true, dsn: false };
+    return { drafts: true, folders: true, dsn: true };
   }
 
   private async easVersions(ids: string[]): Promise<Map<string, string | null>> {
@@ -318,6 +329,12 @@ export class AccountService {
     return toIdentity(row);
   }
 
+  /** Alle Identitäten eines Kontos, Standard zuerst */
+  async identities(accountId: string): Promise<IdentityDTO[]> {
+    const rows = await this.db.identity.findMany({ where: { accountId }, orderBy: [{ isDefault: 'desc' }, { name: 'asc' }] });
+    return rows.map(toIdentity);
+  }
+
   async defaultIdentity(accountId: string): Promise<IdentityDTO | null> {
     const row = await this.db.identity.findFirst({ where: { accountId }, orderBy: { isDefault: 'desc' } });
     return row ? toIdentity(row) : null;
@@ -327,7 +344,7 @@ export class AccountService {
     userId: string,
     accountId: string,
     identityId: string | null,
-    data: { name: string; email: string; signatureHtml: string; isDefault?: boolean },
+    data: { name: string; email: string; signatureHtml: string; isDefault?: boolean; replyTo?: AddressDTO[] },
   ): Promise<IdentityDTO> {
     await this.getRecord(userId, accountId, 'owner');
     const id = identityId ?? newId();
@@ -336,7 +353,13 @@ export class AccountService {
       if (identityId) {
         const r = await tx.identity.updateMany({
           where: { id, accountId },
-          data: { name: data.name, email: data.email, signatureHtml: data.signatureHtml, isDefault: data.isDefault },
+          data: {
+            name: data.name,
+            email: data.email,
+            signatureHtml: data.signatureHtml,
+            isDefault: data.isDefault,
+            replyTo: JSON.stringify(data.replyTo ?? []),
+          },
         });
         if (!r.count) throw notFound('Identität nicht gefunden');
       } else {
@@ -348,6 +371,7 @@ export class AccountService {
             email: data.email,
             signatureHtml: data.signatureHtml,
             isDefault: !!data.isDefault,
+            replyTo: JSON.stringify(data.replyTo ?? []),
           },
         });
       }

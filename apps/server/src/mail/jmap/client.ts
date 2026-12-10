@@ -114,6 +114,17 @@ export class JmapClient {
     return CAP_SUBMISSION in (await this.getSession()).capabilities;
   }
 
+  /** SMTP-Erweiterungen, die der Server bei EmailSubmission unterstützt (RFC 8621, z. B. DSN) */
+  async submissionExtensions(accountId: string): Promise<string[]> {
+    const s = await this.getSession();
+    const cap = s.accounts?.[accountId]?.accountCapabilities?.[CAP_SUBMISSION] as
+      | { submissionExtensions?: Record<string, unknown> | string[] }
+      | undefined;
+    const ext = cap?.submissionExtensions;
+    if (!ext) return [];
+    return (Array.isArray(ext) ? ext : Object.keys(ext)).map((e) => e.toUpperCase());
+  }
+
   /** Führt mehrere Methodenaufrufe in einem Request aus und liefert die Antworten nach callId. */
   async call(calls: Invocation[], using: string[] = [CAP_CORE, CAP_MAIL]): Promise<Map<string, Record<string, any>>> {
     const s = await this.getSession();

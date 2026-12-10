@@ -120,6 +120,12 @@ export async function buildApp(db: Db, opts: { logger?: boolean } = {}): Promise
       if (err.statusCode >= 500) req.log.warn({ err: err.message, code: err.code }, 'Fehler');
       return reply.status(err.statusCode).send({ error: err.message, code: err.code });
     }
+    if (e.code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
+      return reply.status(413).send({
+        error: 'Die Nachricht ist zu groß zum Übertragen – große Dateien bitte als Anhang oder Nextcloud-Link hinzufügen statt als eingefügtes Bild.',
+        code: 'too_large',
+      });
+    }
     if (e.statusCode === 429) {
       return reply.status(429).send({ error: 'Zu viele Anfragen – bitte kurz warten', code: 'rate_limit' });
     }

@@ -5,10 +5,13 @@ import {
   deleteSchema,
   draftSchema,
   flagsSchema,
+  mdnSchema,
+  MESSAGE_SORT_FIELDS,
   moveSchema,
   UNIFIED_MAX,
   type AccountAccess,
   type DraftInput,
+  type HeaderAnalysisDTO,
   type MessageDTO,
 } from '@postwerk/shared';
 import { authGuard, requireUser, type AppContext } from '../context.js';
@@ -21,7 +24,8 @@ import type { NextcloudService } from '../services/nextcloud/index.js';
 import { findCalendarPart } from '../services/nextcloud/invitations.js';
 import { cloudLinksHtml, cloudPlaceholderHtml, insertCloudBlock } from '../services/nextcloud/linkBlock.js';
 import { config } from '../config.js';
-import { wrapHtml } from '../mail/mime.js';
+import { buildMdn, wrapHtml } from '../mail/mime.js';
+import { analyzeHeaders } from '../mail/header-analysis.js';
 import { mergeLists } from '../mail/unified.js';
 
 const SAFE_INLINE = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', 'application/pdf', 'text/plain']);
@@ -95,6 +99,8 @@ export default async function mailRoutes(
     q: z.string().trim().max(200).optional(),
     unread: z.enum(['0', '1']).optional(),
     flagged: z.enum(['0', '1']).optional(),
+    sort: z.enum(MESSAGE_SORT_FIELDS).default('date'),
+    dir: z.enum(['asc', 'desc']).default('desc'),
   });
 
   app.get<P>('/api/accounts/:accountId/messages', async (req) => {
@@ -106,6 +112,7 @@ export default async function mailRoutes(
         search: q.q || undefined,
         unreadOnly: q.unread === '1',
         flaggedOnly: q.flagged === '1',
+        sort: { field: q.sort, dir: q.dir },
       }),
     );
   });
@@ -135,6 +142,7 @@ export default async function mailRoutes(
           search: q.q || undefined,
           unreadOnly: q.unread === '1',
           flaggedOnly: q.flagged === '1',
+          sort: { field: q.sort, dir: q.dir },
         }),
       ),
     );
@@ -145,6 +153,7 @@ export default async function mailRoutes(
       sources.map((s, i) => ({ accountId: s.accountId, result: results[i] })),
       q.offset,
       q.limit,
+      { field: q.sort, dir: q.dir },
     );
   });
 
@@ -198,7 +207,21 @@ export default async function mailRoutes(
           .filter((a) => !(a.cid && usedCids.has(a.cid)))
           .map(({ content: _c, ...a }) => a),
         calendarPartId: findCalendarPart(parsed.attachments)?.id ?? null,
+        mdnRequestedBy: parsed.mdnRequestedBy,
+        mdnSuspicious: parsed.mdnSuspicious,
+        mdnSent: !!summary.mdnSent,
       };
+    },
+  );
+
+  // Header-Ansicht: roher Header-Block, gruppiert und mit einfacher Spam-/Phishing-Analyse
+  app.get<{ Params: { accountId: string; messageId: string } }>(
+    '/api/accounts/:accountId/messages/:messageId/headers',
+    async (req): Promise<HeaderAnalysisDTO> => {
+      const user = requireUser(req);
+      const { accountId, messageId } = req.params;
+      const { parsed } = await run(async () => (await ctx.manager.get(user.id, accountId)).getMessage(messageId));
+      return analyzeHeaders(parsed.headers, parsed);
     },
   );
 
@@ -227,6 +250,36 @@ export default async function mailRoutes(
     await notifyChanged(req);
     return { ok: true };
   });
+
+  // Angeforderte Lesebestätigung senden oder ablehnen – beides markiert die Nachricht ($MDNSent)
+  app.post<{ Params: { accountId: string; messageId: string } }>(
+    '/api/accounts/:accountId/messages/:messageId/mdn',
+    async (req) => {
+      const user = requireUser(req);
+      const { accountId, messageId } = req.params;
+      const { action, automatic } = parse(mdnSchema, req.body);
+      const p = await run(() => ctx.manager.get(user.id, accountId, 'full'));
+      if (action === 'send') {
+        const { summary, parsed } = await run(() => p.getMessage(messageId));
+        if (!parsed.mdnRequestedBy) throw badRequest('Für diese Nachricht wurde keine Lesebestätigung angefordert');
+        if (summary.mdnSent) return { ok: true };
+        // automatisch nur bei unverdächtigen Anforderungen (RFC 8098 2.1)
+        if (automatic && parsed.mdnSuspicious) throw badRequest('Diese Lesebestätigung muss manuell bestätigt werden');
+        // Absender: die Identität, an die die Nachricht ging – sonst die Standard-Identität
+        const account = await ctx.accounts.getRecord(user.id, accountId, 'full');
+        const identities = await ctx.accounts.identities(accountId);
+        const recipients = new Set([...parsed.to, ...parsed.cc].map((a) => a.address.toLowerCase()));
+        const identity = identities.find((i) => recipients.has(i.email.toLowerCase())) ?? identities[0];
+        const from = identity ? { name: identity.name || undefined, address: identity.email } : { address: account.email };
+        const prefs = await ctx.users.getPrefs(user.id);
+        const raw = await buildMdn({ original: parsed, from, to: parsed.mdnRequestedBy, automatic: !!automatic, language: prefs.language });
+        await run(() => p.sendMdn(raw, from.address, parsed.mdnRequestedBy!.address));
+      }
+      await run(() => p.markMdnSent(messageId));
+      await notifyChanged(req);
+      return { ok: true };
+    },
+  );
 
   app.post<P>('/api/accounts/:accountId/messages/move', async (req) => {
     const { ids, targetMailboxId } = parse(moveSchema, req.body);
@@ -292,6 +345,41 @@ export default async function mailRoutes(
       });
       return `src="cid:${cid}"`;
     });
+    // Bilder aus vorhandenen Nachrichten (wieder geöffneter Entwurf, Zitat beim Antworten/Weiterleiten)
+    // stehen als Postwerk-URL im Text – Empfänger und andere Programme können die nicht laden
+    const ownPrefix = `/api/accounts/${encodeURIComponent(req.params.accountId)}/messages/`;
+    const inlineRe = /src="(\/api\/accounts\/[^"/]+\/messages\/([^"/]+)\/attachments\/([^"/?]+))"/g;
+    const refs = new Map<string, { messageId: string; attachmentId: string }>();
+    for (const m of html.matchAll(inlineRe)) {
+      if (!m[1].startsWith(ownPrefix)) continue;
+      refs.set(m[1], { messageId: decodeURIComponent(m[2]), attachmentId: decodeURIComponent(m[3]) });
+    }
+    if (refs.size) {
+      const p = await provider(req, 'full');
+      const cids = new Map<string, string>();
+      for (const [url, ref] of refs) {
+        let a: Awaited<ReturnType<MailProvider['getAttachment']>>;
+        try {
+          a = await run(async () => p.getAttachment(ref.messageId, ref.attachmentId));
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : String(err);
+          throw new HttpError((err as HttpError).statusCode ?? 502, `Ein eingebettetes Bild konnte nicht übernommen werden: ${reason}`, 'inline_image');
+        }
+        const cid = `img${++n}.${Date.now()}@postwerk`;
+        attachments.push({ filename: a.filename || `bild-${n}`, contentType: a.contentType, content: a.content, cid, inline: true });
+        cids.set(url, cid);
+      }
+      html = html.replace(inlineRe, (all, url: string) => (cids.has(url) ? `src="cid:${cids.get(url)}"` : all));
+    }
+    // Über den Bild-Proxy geladene externe Bilder wieder auf die Original-Adresse setzen
+    html = html.replace(/src="\/api\/proxy\/image\?url=([^"]+)"/g, (all, enc: string) => {
+      try {
+        const url = decodeURIComponent(enc.replace(/&amp;/g, '&'));
+        return /^https?:\/\//i.test(url) ? `src="${url.replace(/"/g, '%22')}"` : all;
+      } catch {
+        return all;
+      }
+    });
 
     let rollback = async () => {};
     if (d.cloudUploads.length || d.cloudFiles.length) {
@@ -328,12 +416,15 @@ export default async function mailRoutes(
       to: d.to,
       cc: d.cc,
       bcc: d.bcc,
+      replyTo: d.replyTo ?? identity?.replyTo ?? [],
       subject: d.subject,
       html: wrapHtml(html),
       text: d.text,
       inReplyTo: d.inReplyTo ?? null,
       references: d.references,
       attachments,
+      readReceiptTo: d.requestReadReceipt ? from : undefined,
+      dsn: mode === 'send' && !!d.requestDeliveryReceipt,
     };
     return { msg, rollback };
   };
@@ -357,9 +448,21 @@ export default async function mailRoutes(
   app.post<P>('/api/accounts/:accountId/drafts', { bodyLimit: 60 * 1024 * 1024 }, async (req) => {
     const d = parse(draftSchema, req.body);
     const { msg } = await buildOutgoing(req, d, 'draft');
-    const id = await run(async () => (await provider(req, 'full')).saveDraft(msg, d.draftId));
+    const p = await provider(req, 'full');
+    const id = await run(async () => p.saveDraft(msg));
+    const warnings: string[] = [];
+    // Vorversion erst nach erfolgreichem Speichern entfernen; scheitert das, nicht still schlucken
+    if (d.draftId && d.draftId !== id) {
+      try {
+        await run(async () => p.delete([d.draftId!], true));
+      } catch (err) {
+        req.log.warn({ err, accountId: req.params.accountId }, 'Entwurf: Vorversion nicht gelöscht');
+        warnings.push(`Die vorherige Version konnte nicht gelöscht werden (${err instanceof Error ? err.message : String(err)}) – im Entwurfsordner liegt jetzt eine Kopie.`);
+      }
+    }
+    if (!id) warnings.push('Der Mailserver meldet keine ID für den Entwurf – weiteres Speichern legt jeweils eine neue Kopie an.');
     await notifyChanged(req);
-    return { id };
+    return { id, ...(warnings.length ? { warning: warnings.join(' ') } : {}) };
   });
 }
 

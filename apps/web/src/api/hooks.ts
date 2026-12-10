@@ -20,6 +20,7 @@ import type {
   PimSettings,
   MailboxDTO,
   MeDTO,
+  HeaderAnalysisDTO,
   MessageDTO,
   MessageListDTO,
   MessageSummaryDTO,
@@ -32,7 +33,7 @@ import type {
   UnifiedMessageListDTO,
   UserPrefs,
 } from '@postwerk/shared';
-import { ALL_ACCOUNTS, UNIFIED_INBOX, UNIFIED_MAX } from '@postwerk/shared';
+import { ALL_ACCOUNTS, DEFAULT_MESSAGE_SORT, UNIFIED_INBOX, UNIFIED_MAX, type MessageSort } from '@postwerk/shared';
 import { api } from './client';
 
 export const PAGE_SIZE = 50;
@@ -44,9 +45,10 @@ export const keys = {
   me: ['me'] as const,
   accounts: ['accounts'] as const,
   mailboxes: (accountId: string) => ['mailboxes', accountId] as const,
-  messages: (accountId: string, mailboxId?: string, filter?: ListFilter, q?: string) =>
-    ['messages', accountId, mailboxId, filter, q].filter((x) => x !== undefined),
+  messages: (accountId: string, mailboxId?: string, filter?: ListFilter, q?: string, sort?: MessageSort) =>
+    ['messages', accountId, mailboxId, filter, q, sort && `${sort.field}:${sort.dir}`].filter((x) => x !== undefined),
   message: (accountId: string, messageId: string) => ['message', accountId, messageId] as const,
+  messageHeaders: (accountId: string, messageId: string) => ['messageHeaders', accountId, messageId] as const,
   nextcloud: ['nextcloud'] as const,
   ncFiles: (path: string) => ['nextcloud', 'files', path] as const,
   calendars: ['calendars'] as const,
@@ -104,19 +106,29 @@ export function useAllInboxes(enabled = true) {
 }
 
 /** Gemeinsame Liste aller Posteingänge; Einträge tragen accountId */
-export function useUnifiedInbox(enabled: boolean, filter: ListFilter = 'all', q = '') {
+/** Filter und Sortierung als Query-Parameter */
+function listParams(params: URLSearchParams, filter: ListFilter, q: string, sort: MessageSort) {
+  if (q) params.set('q', q);
+  if (filter === 'unread') params.set('unread', '1');
+  if (filter === 'flagged') params.set('flagged', '1');
+  if (sort.field !== DEFAULT_MESSAGE_SORT.field || sort.dir !== DEFAULT_MESSAGE_SORT.dir) {
+    params.set('sort', sort.field);
+    params.set('dir', sort.dir);
+  }
+  return params;
+}
+
+export function useUnifiedInbox(enabled: boolean, filter: ListFilter = 'all', q = '', sort: MessageSort = DEFAULT_MESSAGE_SORT) {
   const { inboxes, pending } = useAllInboxes(enabled);
   const srcs = inboxes.map((x) => `${x.account.id}:${x.inbox.id}`);
   return useInfiniteQuery({
-    queryKey: [...keys.messages(ALL_ACCOUNTS, UNIFIED_INBOX, filter, q), srcs.join('|')],
+    queryKey: [...keys.messages(ALL_ACCOUNTS, UNIFIED_INBOX, filter, q, sort), srcs.join('|')],
     enabled: enabled && !pending && srcs.length > 0,
     initialPageParam: 0,
     queryFn: ({ pageParam, signal }) => {
       const params = new URLSearchParams({ offset: String(pageParam), limit: String(PAGE_SIZE) });
       for (const s of srcs) params.append('src', s);
-      if (q) params.set('q', q);
-      if (filter === 'unread') params.set('unread', '1');
-      if (filter === 'flagged') params.set('flagged', '1');
+      listParams(params, filter, q, sort);
       return api.get<UnifiedMessageListDTO>(`/api/messages/unified?${params}`, { signal });
     },
     getNextPageParam: (last) => {
@@ -128,16 +140,14 @@ export function useUnifiedInbox(enabled: boolean, filter: ListFilter = 'all', q 
   });
 }
 
-export function useMessages(accountId?: string, mailboxId?: string, filter: ListFilter = 'all', q = '') {
+export function useMessages(accountId?: string, mailboxId?: string, filter: ListFilter = 'all', q = '', sort: MessageSort = DEFAULT_MESSAGE_SORT) {
   return useInfiniteQuery({
-    queryKey: keys.messages(accountId ?? '', mailboxId ?? '', filter, q),
+    queryKey: keys.messages(accountId ?? '', mailboxId ?? '', filter, q, sort),
     enabled: !!accountId && !!mailboxId,
     initialPageParam: 0,
     queryFn: ({ pageParam, signal }) => {
       const params = new URLSearchParams({ mailbox: mailboxId!, offset: String(pageParam), limit: String(PAGE_SIZE) });
-      if (q) params.set('q', q);
-      if (filter === 'unread') params.set('unread', '1');
-      if (filter === 'flagged') params.set('flagged', '1');
+      listParams(params, filter, q, sort);
       return api.get<MessageListDTO>(`${acc(accountId!)}/messages?${params}`, { signal });
     },
     getNextPageParam: (last) => (last.hasMore ? last.offset + last.items.length : undefined),
@@ -153,6 +163,17 @@ export function useMessage(accountId?: string, messageId?: string, remote = fals
       api.get<MessageDTO>(`${acc(accountId!)}/messages/${encodeURIComponent(messageId!)}${remote ? '?remote=1' : ''}`),
     enabled: !!accountId && !!messageId,
     staleTime: 5 * 60_000,
+    retry: 1,
+  });
+}
+
+/** Header einer Nachricht samt Analyse – wird erst geladen, wenn der Dialog offen ist */
+export function useMessageHeaders(accountId: string, messageId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: keys.messageHeaders(accountId, messageId),
+    queryFn: () => api.get<HeaderAnalysisDTO>(`${acc(accountId)}/messages/${encodeURIComponent(messageId)}/headers`),
+    enabled,
+    staleTime: 10 * 60_000,
     retry: 1,
   });
 }
@@ -466,6 +487,16 @@ export function useRespondInvitation(accountId: string, messageId: string) {
   });
 }
 
+/** Angeforderte Lesebestätigung senden oder ignorieren – markiert die Nachricht als beantwortet */
+export function useMdnMutation(accountId: string, messageId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { action: 'send' | 'ignore'; automatic?: boolean }) =>
+      api.post<{ ok: true }>(`${acc(accountId)}/messages/${encodeURIComponent(messageId)}/mdn`, body),
+    onSuccess: () => patchMessagesInCache(qc, accountId, [messageId], { mdnSent: true }),
+  });
+}
+
 export function useApplyInvitation(accountId: string, messageId: string) {
   const qc = useQueryClient();
   return useMutation({
@@ -489,6 +520,20 @@ export function useSaveSnippet() {
     mutationFn: ({ id, name, html }: { id?: string; name: string; html: string }) =>
       id ? api.put<SnippetDTO>(`/api/snippets/${encodeURIComponent(id)}`, { name, html }) : api.post<SnippetDTO>('/api/snippets', { name, html }),
     onSuccess: () => qc.invalidateQueries({ queryKey: keys.snippets }),
+  });
+}
+
+/** Zählt eine Verwendung; der Cache wird sofort angepasst, damit die Reihenfolge beim nächsten Öffnen stimmt */
+export function useSnippetUsed() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.post(`/api/snippets/${encodeURIComponent(id)}/use`, {}),
+    onMutate: (id) => {
+      const now = new Date().toISOString();
+      qc.setQueryData<SnippetDTO[]>(keys.snippets, (list) =>
+        list?.map((s) => (s.id === id ? { ...s, useCount: s.useCount + 1, lastUsedAt: now } : s)),
+      );
+    },
   });
 }
 

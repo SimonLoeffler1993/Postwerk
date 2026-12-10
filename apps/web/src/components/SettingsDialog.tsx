@@ -15,7 +15,7 @@ import { NextcloudSection } from './NextcloudSettings';
 import { SnippetsSection } from './SnippetSettings';
 import { getInstallPrompt, isStandalone } from '../lib/install';
 
-type Section = 'accounts' | 'snippets' | 'nextcloud' | 'appearance' | 'notifications' | 'security' | 'users' | 'groups' | 'about';
+type Section = 'accounts' | 'snippets' | 'nextcloud' | 'appearance' | 'notifications' | 'install' | 'security' | 'users' | 'groups' | 'about';
 
 export const PROTOCOL_LABEL: Record<Protocol, string> = { imap: 'IMAP/SMTP', jmap: 'JMAP', eas: 'ActiveSync' };
 
@@ -34,6 +34,7 @@ export function SettingsDialog() {
     { key: 'nextcloud', icon: <Cloud size={18} />, label: t('nextcloud.title') },
     { key: 'appearance', icon: <Palette size={18} />, label: t('settings.appearance') },
     { key: 'notifications', icon: <Bell size={18} />, label: t('settings.notifications') },
+    { key: 'install', icon: <Download size={18} />, label: t('settings.installNav') },
     { key: 'security', icon: <Shield size={18} />, label: t('settings.security') },
     { key: 'users', icon: <Users size={18} />, label: t('settings.users'), admin: true },
     { key: 'groups', icon: <UsersRound size={18} />, label: t('groups.title'), admin: true },
@@ -58,6 +59,7 @@ export function SettingsDialog() {
           {section === 'nextcloud' && <NextcloudSection />}
           {section === 'appearance' && <AppearanceSection />}
           {section === 'notifications' && <NotificationsSection />}
+          {section === 'install' && <InstallSection />}
           {section === 'security' && <SecuritySection />}
           {section === 'users' && me?.user.isAdmin && <UsersSection selfId={me.user.id} />}
           {section === 'groups' && me?.user.isAdmin && <GroupsSection />}
@@ -198,6 +200,40 @@ function AppearanceSection() {
           <input type="checkbox" checked={p.loadRemoteImages} onChange={(e) => prefs.mutate({ loadRemoteImages: e.target.checked })} />
         </label>
       </div>
+      <h3>{t('settings.receipts')}</h3>
+      <div className="settings-section">
+        <label className="settings-row switch">
+          <div>
+            <div>{t('settings.requestReadReceipt')}</div>
+            <div className="desc">{t('settings.requestReadReceiptDesc')}</div>
+          </div>
+          <input type="checkbox" checked={p.requestReadReceipt} onChange={(e) => prefs.mutate({ requestReadReceipt: e.target.checked })} />
+        </label>
+        <label className="settings-row switch">
+          <div>
+            <div>{t('settings.requestDeliveryReceipt')}</div>
+            <div className="desc">{t('settings.requestDeliveryReceiptDesc')}</div>
+          </div>
+          <input
+            type="checkbox"
+            checked={p.requestDeliveryReceipt}
+            onChange={(e) => prefs.mutate({ requestDeliveryReceipt: e.target.checked })}
+          />
+        </label>
+        <div className="settings-row">
+          <div>
+            <div>{t('settings.mdnResponse')}</div>
+            <div className="desc">{t('settings.mdnResponseDesc')}</div>
+          </div>
+          <div className="segmented">
+            {(['ask', 'always', 'never'] as const).map((v) => (
+              <button key={v} className={p.mdnResponse === v ? 'active' : ''} onClick={() => prefs.mutate({ mdnResponse: v })}>
+                {t(`settings.mdnResponse_${v}`)}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
     </>
   );
 }
@@ -206,7 +242,6 @@ function NotificationsSection() {
   const { t } = useTranslation();
   const [active, setActive] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
-  const [installAvailable, setInstallAvailable] = useState(!!getInstallPrompt());
   const supported = pushSupported();
 
   useEffect(() => {
@@ -239,13 +274,6 @@ function NotificationsSection() {
     }
   };
 
-  const install = async () => {
-    const p = getInstallPrompt();
-    if (!p) return;
-    await p.prompt();
-    setInstallAvailable(false);
-  };
-
   return (
     <>
       <h3>{t('settings.pushTitle')}</h3>
@@ -273,6 +301,23 @@ function NotificationsSection() {
           </div>
         )}
       </div>
+    </>
+  );
+}
+
+function InstallSection() {
+  const { t } = useTranslation();
+  const [installAvailable, setInstallAvailable] = useState(!!getInstallPrompt());
+
+  const install = async () => {
+    const p = getInstallPrompt();
+    if (!p) return;
+    await p.prompt();
+    setInstallAvailable(false);
+  };
+
+  return (
+    <>
       <h3>{t('settings.installTitle')}</h3>
       <div className="settings-section">
         <p className="muted" style={{ marginTop: 0 }}>

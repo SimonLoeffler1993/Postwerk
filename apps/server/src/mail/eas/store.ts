@@ -1,4 +1,4 @@
-import type { AddressDTO } from '@postwerk/shared';
+import { compareSummaries, DEFAULT_MESSAGE_SORT, type AddressDTO, type MessageSort } from '@postwerk/shared';
 import type { Db } from '../../db/index.js';
 import type { EasItem as EasItemRow } from '../../generated/prisma/client';
 
@@ -31,10 +31,12 @@ export interface EasItem {
   draft: boolean;
   hasAttachments: boolean;
   size: number;
+  /** angeforderte Lesebestätigung beantwortet – EAS kennt kein $MDNSent, daher nur lokal */
+  mdnSent?: boolean;
 }
 
 export type EasItemInput = Omit<EasItem, 'draft'>;
-export type EasFlags = { seen?: boolean; flagged?: boolean; answered?: boolean };
+export type EasFlags = { seen?: boolean; flagged?: boolean; answered?: boolean; mdnSent?: boolean };
 
 export interface ItemQuery {
   offset: number;
@@ -42,6 +44,8 @@ export interface ItemQuery {
   search?: string;
   unreadOnly?: boolean;
   flaggedOnly?: boolean;
+  /** Standard: Datum absteigend */
+  sort?: MessageSort;
 }
 
 const DEFAULT_STATE: EasState = { policyKey: null, folderSyncKey: '0', protocolVersion: null };
@@ -93,6 +97,7 @@ const toItem = (r: EasItemRow, draftFolder: string | null): EasItem => ({
   draft: r.folderId === draftFolder,
   hasAttachments: r.hasAttachments,
   size: r.size,
+  mdnSent: r.mdnSent,
 });
 
 const itemData = (i: EasItemInput) => ({
@@ -107,6 +112,8 @@ const itemData = (i: EasItemInput) => ({
   answered: i.answered,
   hasAttachments: i.hasAttachments,
   size: i.size,
+  // fehlt beim Sync → bleibt beim Upsert erhalten
+  mdnSent: i.mdnSent,
 });
 
 export class PrismaEasStore implements EasStore {
@@ -209,10 +216,10 @@ export class PrismaEasStore implements EasStore {
   }
 
   async updateFlags(serverId: string, f: EasFlags) {
-    if (f.seen === undefined && f.flagged === undefined && f.answered === undefined) return;
+    if (f.seen === undefined && f.flagged === undefined && f.answered === undefined && f.mdnSent === undefined) return;
     await this.db.easItem.updateMany({
       where: { accountId: this.accountId, serverId },
-      data: { seen: f.seen, flagged: f.flagged, answered: f.answered },
+      data: { seen: f.seen, flagged: f.flagged, answered: f.answered, mdnSent: f.mdnSent },
     });
   }
 
@@ -244,14 +251,31 @@ export class PrismaEasStore implements EasStore {
           }
         : {}),
     };
+    const sort = q.sort ?? DEFAULT_MESSAGE_SORT;
+    if (sort.field === 'from' || sort.field === 'subject') {
+      // SQLite sortiert Text binär (Groß vor Klein, Umlaute hinten) – daher die Reihenfolge
+      // aus den schlanken Spalten in JS bestimmen und nur die Seite vollständig laden
+      const keys = await this.db.easItem.findMany({
+        where,
+        select: { serverId: true, subject: true, fromJson: true, date: true, size: true },
+      });
+      const ordered = keys
+        .map((k) => ({ serverId: k.serverId, subject: k.subject, from: JSON.parse(k.fromJson) as AddressDTO[], date: k.date, size: k.size }))
+        .sort((a, b) => compareSummaries(a, b, sort));
+      const ids = ordered.slice(q.offset, q.offset + q.limit).map((k) => k.serverId);
+      const [rows, draft] = await Promise.all([
+        ids.length ? this.db.easItem.findMany({ where: { accountId: this.accountId, serverId: { in: ids } } }) : [],
+        this.draftFolder(),
+      ]);
+      const pos = new Map(ids.map((id, i) => [id, i]));
+      rows.sort((a, b) => pos.get(a.serverId)! - pos.get(b.serverId)!);
+      return { items: rows.map((r) => toItem(r, draft)), total: keys.length };
+    }
+    const dir = sort.dir;
+    const orderBy = sort.field === 'size' ? [{ size: dir }, { date: 'desc' as const }, { serverId: 'desc' as const }] : [{ date: dir }, { serverId: dir }];
     const [total, rows, draft] = await Promise.all([
       this.db.easItem.count({ where }),
-      this.db.easItem.findMany({
-        where,
-        orderBy: [{ date: 'desc' }, { serverId: 'desc' }],
-        skip: q.offset,
-        take: q.limit,
-      }),
+      this.db.easItem.findMany({ where, orderBy, skip: q.offset, take: q.limit }),
       this.draftFolder(),
     ]);
     return { items: rows.map((r) => toItem(r, draft)), total };
@@ -333,12 +357,12 @@ class MemoryEasStore implements EasStore {
   }
   async upsertItem(i: EasItemInput) {
     const { draft: _ignored, ...rest } = i as EasItem;
-    this.items.set(i.serverId, { ...rest });
+    this.items.set(i.serverId, { mdnSent: this.items.get(i.serverId)?.mdnSent, ...rest });
   }
   async updateFlags(serverId: string, f: EasFlags) {
     const i = this.items.get(serverId);
     if (!i) return;
-    for (const k of ['seen', 'flagged', 'answered'] as const) if (f[k] !== undefined) i[k] = f[k]!;
+    for (const k of ['seen', 'flagged', 'answered', 'mdnSent'] as const) if (f[k] !== undefined) i[k] = f[k]!;
   }
   async deleteItem(serverId: string) {
     this.items.delete(serverId);
@@ -356,6 +380,10 @@ class MemoryEasStore implements EasStore {
     const all = [...this.items.values()]
       .filter((i) => i.folderId === folderId && (!q.unreadOnly || !i.seen) && (!q.flaggedOnly || i.flagged) && hit(i))
       .sort((a, b) => {
+        if (q.sort && (q.sort.field !== 'date' || q.sort.dir !== 'desc')) {
+          const r = compareSummaries(a, b, q.sort);
+          if (r) return r;
+        }
         const [x, y] = a.date === b.date ? [a.serverId, b.serverId] : [a.date, b.date];
         return x < y ? 1 : x > y ? -1 : 0;
       });

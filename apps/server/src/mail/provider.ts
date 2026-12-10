@@ -1,4 +1,4 @@
-import type { AddressDTO, MailboxDTO, MessageListDTO, MessageSummaryDTO, Protocol, ImapConfig, JmapConfig, EasConfig } from '@postwerk/shared';
+import type { AddressDTO, MailboxDTO, MessageListDTO, MessageSort, MessageSummaryDTO, Protocol, ImapConfig, JmapConfig, EasConfig } from '@postwerk/shared';
 import type { ParsedMessage } from './mime.js';
 import { mailServerError } from '../lib/errors.js';
 
@@ -25,6 +25,8 @@ export interface ListOptions {
   search?: string;
   unreadOnly?: boolean;
   flaggedOnly?: boolean;
+  /** Standard: Datum absteigend */
+  sort?: MessageSort;
 }
 
 export interface OutgoingAttachment {
@@ -40,6 +42,8 @@ export interface OutgoingMessage {
   to: AddressDTO[];
   cc: AddressDTO[];
   bcc: AddressDTO[];
+  /** Reply-To-Header */
+  replyTo?: AddressDTO[];
   subject: string;
   html: string;
   text?: string;
@@ -48,6 +52,10 @@ export interface OutgoingMessage {
   attachments: OutgoingAttachment[];
   /** iMIP: Einladung, Antwort oder Absage als text/calendar-Teil */
   icalEvent?: { method: 'REQUEST' | 'REPLY' | 'CANCEL'; content: string };
+  /** Lesebestätigung an diese Adresse anfordern (Disposition-Notification-To) */
+  readReceiptTo?: AddressDTO;
+  /** Empfangsbestätigung per SMTP-DSN anfordern (nur wo das Protokoll es kann) */
+  dsn?: boolean;
 }
 
 export interface SendOptions {
@@ -90,6 +98,10 @@ export interface MailProvider {
   delete(ids: string[], permanent?: boolean): Promise<void>;
   send(msg: OutgoingMessage, opts?: SendOptions): Promise<void>;
   saveDraft(msg: OutgoingMessage, replaceId?: string | null): Promise<string | null>;
+  /** Fertig gebaute Lesebestätigung (MDN) verschicken – ohne Kopie in „Gesendet“ */
+  sendMdn(raw: Buffer, from: string, to: string): Promise<void>;
+  /** Angeforderte Lesebestätigung als beantwortet markieren ($MDNSent) */
+  markMdnSent(id: string): Promise<void>;
   /** Änderungen beobachten (IDLE / JMAP Push). Gibt eine Abmeldefunktion zurück. */
   watch(listener: (ev: ProviderEvent) => void): () => void;
   close(): Promise<void>;

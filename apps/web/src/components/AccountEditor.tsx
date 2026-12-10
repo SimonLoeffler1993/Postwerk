@@ -20,6 +20,7 @@ import { accountUrl, invalidateMessages, keys } from '../api/hooks';
 import { confirmDialog, toast } from '../store/ui';
 import { Spinner } from './primitives';
 import { HtmlEditor } from './RichEditor';
+import { RecipientInput } from './RecipientInput';
 
 type Sec = ImapConfig['imapSecurity'];
 
@@ -515,6 +516,7 @@ function IdentityEditor({ account }: { account: AccountDTO }) {
         email: editing.email ?? account.email,
         signatureHtml: editing.signatureHtml ?? '',
         isDefault: editing.isDefault,
+        replyTo: editing.replyTo ?? [],
       };
       if (editing.id) await api.put(`${accountUrl(account.id)}/identities/${editing.id}`, body);
       else await api.post(`${accountUrl(account.id)}/identities`, body);
@@ -545,7 +547,10 @@ function IdentityEditor({ account }: { account: AccountDTO }) {
             {i.isDefault && <Star size={16} style={{ color: 'var(--highlight)' }} fill="currentColor" />}
             <div className="grow">
               <div className="title">{i.name || i.email}</div>
-              <div className="sub">{i.email}</div>
+              <div className="sub">
+                {i.email}
+                {i.replyTo.length > 0 && ` · ${t('settings.replyTo')}: ${i.replyTo.map((a) => a.address).join(', ')}`}
+              </div>
             </div>
             <button className="btn small" onClick={() => setEditing(i)}>
               {t('common.edit')}
@@ -574,6 +579,17 @@ function IdentityEditor({ account }: { account: AccountDTO }) {
               <label>{t('settings.email')}</label>
               <input className="input" value={editing.email ?? ''} onChange={(e) => setEditing({ ...editing, email: e.target.value })} />
             </div>
+          </div>
+          <div className="field">
+            <label>{t('settings.replyTo')}</label>
+            <div className="input-like">
+              <RecipientInput
+                label={t('settings.replyTo')}
+                value={editing.replyTo ?? []}
+                onChange={(replyTo) => setEditing((cur) => (cur ? { ...cur, replyTo } : cur))}
+              />
+            </div>
+            <span className="hint">{t('settings.replyToHint')}</span>
           </div>
           <div className="field">
             <label>{t('settings.signature')}</label>

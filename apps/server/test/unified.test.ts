@@ -46,6 +46,20 @@ describe('gemeinsame Liste zusammenführen', () => {
     expect(r.items.map((m) => m.id)).toEqual(['a2', 'b2']);
     expect(r).toMatchObject({ total: 4, hasMore: false, failed: ['C'] });
   });
+
+  it('sortiert nach Absender, Größe oder Datum aufsteigend', () => {
+    const x = [
+      { ...msg('x1', '2026-12-09T10:00:00Z'), from: [{ name: 'Zora', address: 'z@example.org' }], size: 50 },
+      { ...msg('x2', '2026-12-05T10:00:00Z'), from: [{ address: 'anna@example.org' }], size: 900 },
+    ];
+    const y = [{ ...msg('y1', '2026-12-07T10:00:00Z'), from: [{ name: 'Ärger, Max', address: 'm@example.org' }], size: 300 }];
+    const ids = (sort: Parameters<typeof mergeLists>[3]) =>
+      mergeLists([{ accountId: 'X', result: ok(x) }, { accountId: 'Y', result: ok(y) }], 0, 10, sort).items.map((m) => m.id);
+    expect(ids({ field: 'from', dir: 'asc' })).toEqual(['x2', 'y1', 'x1']);
+    expect(ids({ field: 'size', dir: 'desc' })).toEqual(['x2', 'y1', 'x1']);
+    expect(ids({ field: 'date', dir: 'asc' })).toEqual(['x2', 'y1', 'x1']);
+    expect(ids({ field: 'subject', dir: 'desc' })).toEqual(['y1', 'x2', 'x1']);
+  });
 });
 
 describe('„Alle Posteingänge“ über die HTTP-API', () => {
@@ -99,6 +113,14 @@ describe('„Alle Posteingänge“ über die HTTP-API', () => {
       const page2 = await call(admin, 'GET', `/api/messages/unified?${src([a1, a2])}&offset=1&limit=1`);
       expect(page2.body.items.map((m: { subject: string }) => m.subject)).toEqual(['Mitte']);
       expect(page2.body.hasMore).toBe(true);
+
+      // Sortierung über alle Postfächer
+      const bySubject = await call(admin, 'GET', `/api/messages/unified?${src([a1, a2])}&sort=subject&dir=asc`);
+      expect(bySubject.body.items.map((m: { subject: string }) => m.subject)).toEqual(['Älter', 'Mitte', 'Neuester']);
+      const single = await call(admin, 'GET', `/api/accounts/${a1}/messages?mailbox=1&sort=date&dir=asc`);
+      expect(single.body.items.map((m: { subject: string }) => m.subject)).toEqual(['Älter', 'Neuester']);
+      expect((await call(admin, 'GET', `/api/accounts/${a1}/messages?mailbox=1&sort=groesse`)).status).toBe(400);
+      expect((await call(admin, 'GET', `/api/accounts/${a1}/messages?mailbox=1&dir=hoch`)).status).toBe(400);
 
       // Bernd hat keinen Zugriff auf Annas Postfächer
       const foreign = await call(bernd, 'GET', `/api/messages/unified?${src([a1, a2])}`);

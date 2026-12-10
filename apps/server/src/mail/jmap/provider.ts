@@ -1,5 +1,15 @@
 import type { FastifyBaseLogger } from 'fastify';
-import type { AddressDTO, JmapConfig, MailboxDTO, MailboxRole, MessageListDTO, MessageSummaryDTO } from '@postwerk/shared';
+import {
+  DEFAULT_MESSAGE_SORT,
+  type AddressDTO,
+  type JmapConfig,
+  type MailboxDTO,
+  type MailboxRole,
+  type MessageListDTO,
+  type MessageSort,
+  type MessageSortField,
+  type MessageSummaryDTO,
+} from '@postwerk/shared';
 import {
   sortMailboxes,
   type AccountRecord,
@@ -113,6 +123,7 @@ function toSummary(e: JmapEmail, mailboxId?: string, ext: (id: string) => string
     flagged: !!kw.$flagged,
     answered: !!kw.$answered,
     draft: !!kw.$draft,
+    mdnSent: !!kw.$mdnsent,
     hasAttachments: !!e.hasAttachment,
     size: e.size ?? 0,
   };
@@ -279,7 +290,7 @@ export class JmapProvider implements MailProvider {
             {
               accountId,
               filter,
-              sort: [{ property: 'receivedAt', isAscending: false }],
+              sort: jmapSort(opts.sort),
               position: opts.offset,
               limit: opts.limit,
               calculateTotal: true,
@@ -420,9 +431,7 @@ export class JmapProvider implements MailProvider {
       ['Email/import', { accountId, emails: { e: { blobId, mailboxIds: { [mailboxId]: true }, keywords } } }, 'i'],
     ]);
     const res = r.get('i')!;
-    if (res.notCreated?.e) {
-      throw new HttpError(502, `JMAP Import: ${res.notCreated.e.type} ${res.notCreated.e.description ?? ''}`);
-    }
+    if (res.notCreated?.e) throw jmapImportError(res.notCreated.e as { type?: string; description?: string });
     return res.created.e.id as string;
   }
 
@@ -453,9 +462,13 @@ export class JmapProvider implements MailProvider {
         const raw = await buildRaw(msg, { keepBcc: true });
         const emailId = await this.importRaw(raw, holding, { $seen: true, $draft: true });
         const identityId = await this.identityId(msg.from.address);
+        // Empfangsbestätigung als DSN-Parameter, sofern der Server DSN unterstützt
+        const dsn = msg.dsn && (await this.client.submissionExtensions(accountId)).includes('DSN');
         const envelope = {
-          mailFrom: { email: msg.from.address },
-          rcptTo: [...msg.to, ...msg.cc, ...msg.bcc].map((a) => ({ email: a.address })),
+          mailFrom: dsn ? { email: msg.from.address, parameters: { RET: 'HDRS' } } : { email: msg.from.address },
+          rcptTo: [...msg.to, ...msg.cc, ...msg.bcc].map((a) =>
+            dsn ? { email: a.address, parameters: { NOTIFY: 'SUCCESS,FAILURE,DELAY' } } : { email: a.address },
+          ),
         };
         const onSuccess: Record<string, unknown> = { 'keywords/$draft': null };
         if (sent && holding !== sent) {
@@ -487,6 +500,48 @@ export class JmapProvider implements MailProvider {
           await this.setCheck('Email/set', { update: { [orig.id]: { 'keywords/$answered': true } } }, orig.accountId).catch(() => undefined);
         }
         if (opts.draftId) await this.setCheck('Email/set', { destroy: [opts.draftId] }).catch(() => undefined);
+      })(),
+    );
+  }
+
+  async sendMdn(raw: Buffer, from: string, to: string): Promise<void> {
+    await this.wrap(
+      (async () => {
+        if (!(await this.client.hasSubmission())) throw new HttpError(400, 'JMAP-Server unterstützt keinen Versand');
+        const accountId = await this.aid();
+        const holding = (await this.roleId('drafts')) ?? (await this.roleId('sent'));
+        if (!holding) throw new HttpError(400, 'Weder Entwurfs- noch Gesendet-Ordner gefunden');
+        const emailId = await this.importRaw(raw, holding, { $seen: true, $draft: true });
+        const identityId = await this.identityId(from);
+        const r = await this.client.call(
+          [
+            [
+              'EmailSubmission/set',
+              {
+                accountId,
+                create: { s: { identityId, emailId, envelope: { mailFrom: { email: from }, rcptTo: [{ email: to }] } } },
+                // die Bestätigung soll nirgends liegen bleiben
+                onSuccessDestroyEmail: ['#s'],
+              },
+              'sub',
+            ],
+          ],
+          [CAP_CORE, CAP_MAIL, CAP_SUBMISSION],
+        );
+        const res = r.get('sub')!;
+        if (res.notCreated?.s) {
+          await this.setCheck('Email/set', { destroy: [emailId] }).catch(() => undefined);
+          throw new HttpError(502, `Versand fehlgeschlagen: ${res.notCreated.s.type} ${res.notCreated.s.description ?? ''}`);
+        }
+      })(),
+    );
+  }
+
+  async markMdnSent(id: string): Promise<void> {
+    await this.wrap(
+      (async () => {
+        const { id: raw, accountId } = await this.split(id);
+        await this.setCheck('Email/set', { update: { [raw]: { 'keywords/$mdnsent': true } } }, accountId);
       })(),
     );
   }
@@ -612,4 +667,31 @@ export class JmapProvider implements MailProvider {
   async close(): Promise<void> {
     /* zustandslos (HTTP) */
   }
+}
+
+const JMAP_SORT_PROPERTY: Record<MessageSortField, string> = {
+  date: 'receivedAt',
+  from: 'from',
+  subject: 'subject',
+  size: 'size',
+};
+
+/** Sortierung für Email/query; bei Gleichstand neueste zuerst */
+export function jmapSort(sort: MessageSort = DEFAULT_MESSAGE_SORT) {
+  const out = [{ property: JMAP_SORT_PROPERTY[sort.field], isAscending: sort.dir === 'asc' }];
+  if (sort.field !== 'date') out.push({ property: 'receivedAt', isAscending: false });
+  return out;
+}
+
+/** Email/import notCreated (RFC 8621) in eine verständliche Meldung übersetzen */
+export function jmapImportError(e: { type?: string; description?: string }): HttpError {
+  const detail = [e.type, e.description].filter(Boolean).join(': ');
+  const known: Record<string, [number, string, string]> = {
+    overQuota: [507, 'Das Postfach ist voll (Speicherkontingent erreicht).', 'mail_quota'],
+    tooLarge: [413, 'Die Nachricht ist für den Mailserver zu groß.', 'mail_too_large'],
+    invalidEmail: [502, 'Der Mailserver hat die Nachricht als ungültig abgelehnt.', 'mail_error'],
+    forbidden: [403, 'Keine Berechtigung für diesen Ordner auf dem Mailserver.', 'mail_perm'],
+  };
+  const k = e.type ? known[e.type] : undefined;
+  return k ? new HttpError(k[0], `${k[1]} (Server: ${detail})`, k[2]) : new HttpError(502, `Mailserver-Fehler beim Speichern: ${detail || 'unbekannt'}`, 'mail_error');
 }

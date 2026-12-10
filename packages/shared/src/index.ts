@@ -50,7 +50,15 @@ export interface UserPrefs {
   listWidth: number;
   /** Terminübersicht rechts in der Mail-Ansicht eingeklappt */
   agendaCollapsed: boolean;
+  /** Beim Verfassen standardmäßig eine Lesebestätigung (MDN) anfordern */
+  requestReadReceipt: boolean;
+  /** Beim Verfassen standardmäßig eine Empfangsbestätigung (DSN) anfordern */
+  requestDeliveryReceipt: boolean;
+  /** Umgang mit angeforderten Lesebestätigungen eingehender Mails */
+  mdnResponse: MdnResponse;
 }
+
+export type MdnResponse = 'ask' | 'always' | 'never';
 
 export const DEFAULT_PREFS: UserPrefs = {
   theme: 'system',
@@ -64,6 +72,9 @@ export const DEFAULT_PREFS: UserPrefs = {
   navWidth: 260,
   listWidth: 380,
   agendaCollapsed: false,
+  requestReadReceipt: false,
+  requestDeliveryReceipt: false,
+  mdnResponse: 'ask',
 };
 
 export interface ImapConfig {
@@ -101,6 +112,8 @@ export interface AccountCapabilities {
   drafts: boolean;
   /** Ordner anlegen/umbenennen/löschen */
   folders: boolean;
+  /** Empfangsbestätigung (SMTP-DSN) anforderbar – ActiveSync kennt das nicht */
+  dsn: boolean;
 }
 
 export interface AccountShareDTO {
@@ -140,6 +153,8 @@ export interface IdentityDTO {
   email: string;
   signatureHtml: string;
   isDefault: boolean;
+  /** Standard-Antwortadresse(n) für Mails von dieser Identität */
+  replyTo: AddressDTO[];
 }
 
 export interface MailboxDTO {
@@ -177,6 +192,8 @@ export interface MessageSummaryDTO {
   size: number;
   /** nur in der gemeinsamen Liste „Alle Posteingänge“ gesetzt */
   accountId?: string;
+  /** angeforderte Lesebestätigung wurde bereits beantwortet (gesendet oder ignoriert) */
+  mdnSent?: boolean;
 }
 
 export interface AttachmentDTO {
@@ -202,6 +219,62 @@ export interface MessageDTO extends MessageSummaryDTO {
   hasRemoteContent: boolean;
   /** ID des text/calendar-Teils (Einladung), falls vorhanden */
   calendarPartId?: string | null;
+  /** Absender bittet um eine Lesebestätigung an diese Adresse */
+  mdnRequestedBy?: AddressDTO | null;
+  /** Bestätigungsadresse weicht vom Return-Path ab – nie automatisch antworten */
+  mdnSuspicious?: boolean;
+}
+
+/* ---------------------------- Header-Analyse ---------------------------- */
+
+export type HeaderCategory = 'sender' | 'auth' | 'route' | 'spam' | 'list' | 'technical' | 'other';
+
+export interface HeaderLineDTO {
+  name: string;
+  value: string;
+}
+
+export type AuthResult = 'pass' | 'fail' | 'softfail' | 'neutral' | 'none' | 'temperror' | 'permerror' | 'policy';
+
+export interface AuthCheckDTO {
+  result: AuthResult | null;
+  /** geprüfte Domain (smtp.mailfrom, header.d bzw. header.from) */
+  domain?: string;
+}
+
+export interface ReceivedHopDTO {
+  from?: string;
+  by?: string;
+  with?: string;
+  /** ISO-Datum */
+  date?: string;
+  /** Sekunden seit dem vorherigen Hop */
+  delaySec?: number;
+}
+
+export type FindingLevel = 'ok' | 'info' | 'warn' | 'bad';
+
+export interface HeaderFindingDTO {
+  level: FindingLevel;
+  /** Übersetzungsschlüssel unter headers.finding.* */
+  code: string;
+  params?: Record<string, string | number>;
+}
+
+export type HeaderVerdict = 'ok' | 'suspicious' | 'spam';
+
+export interface HeaderAnalysisDTO {
+  /** unveränderter Header-Block */
+  raw: string;
+  /** entfaltete Header in Originalreihenfolge */
+  headers: HeaderLineDTO[];
+  groups: { category: HeaderCategory; headers: HeaderLineDTO[] }[];
+  auth: { spf: AuthCheckDTO; dkim: AuthCheckDTO; dmarc: AuthCheckDTO };
+  spam: { score: number | null; threshold: number | null; flagged: boolean | null; source: string | null };
+  /** Zustellweg, ältester Hop zuerst */
+  hops: ReceivedHopDTO[];
+  findings: HeaderFindingDTO[];
+  verdict: HeaderVerdict;
 }
 
 export interface MessageListDTO {
@@ -209,6 +282,54 @@ export interface MessageListDTO {
   total: number;
   offset: number;
   hasMore: boolean;
+}
+
+/* ---------------------------- Sortierung ---------------------------- */
+
+export const MESSAGE_SORT_FIELDS = ['date', 'from', 'subject', 'size'] as const;
+export type MessageSortField = (typeof MESSAGE_SORT_FIELDS)[number];
+export type SortDirection = 'asc' | 'desc';
+export interface MessageSort {
+  field: MessageSortField;
+  dir: SortDirection;
+}
+export const DEFAULT_MESSAGE_SORT: MessageSort = { field: 'date', dir: 'desc' };
+
+/** Sortierschlüssel Absender: Name des ersten Absenders, sonst seine Adresse */
+export function senderSortKey(from: AddressDTO[]): string {
+  const a = from[0];
+  return (a?.name?.trim() || a?.address || '').toLowerCase();
+}
+
+const textCompare = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true });
+const dateValue = (s: string) => {
+  const v = Date.parse(s);
+  return Number.isNaN(v) ? 0 : v;
+};
+
+/** Vergleich zweier Nachrichten für eine Sortierung; bei Gleichstand neueste zuerst */
+export function compareSummaries(
+  a: Pick<MessageSummaryDTO, 'from' | 'subject' | 'date' | 'size'>,
+  b: Pick<MessageSummaryDTO, 'from' | 'subject' | 'date' | 'size'>,
+  sort: MessageSort = DEFAULT_MESSAGE_SORT,
+): number {
+  let r = 0;
+  switch (sort.field) {
+    case 'from':
+      r = textCompare(senderSortKey(a.from), senderSortKey(b.from));
+      break;
+    case 'subject':
+      r = textCompare(a.subject, b.subject);
+      break;
+    case 'size':
+      r = a.size - b.size;
+      break;
+    case 'date':
+      r = dateValue(a.date) - dateValue(b.date);
+      break;
+  }
+  if (sort.dir === 'desc') r = -r;
+  return r || dateValue(b.date) - dateValue(a.date);
 }
 
 /** Gemeinsame Liste über mehrere Postfächer; failed = Postfächer, die nicht geladen werden konnten */
@@ -627,16 +748,17 @@ export const accountSharesSchema = z.object({
     .max(200),
 });
 
+const addressSchema = z.object({
+  name: z.string().optional(),
+  address: z.string().trim().email(),
+});
+
 export const identityInputSchema = z.object({
   name: z.string().trim().max(100),
   email: z.string().trim().email(),
   signatureHtml: z.string().max(500_000).default(''),
   isDefault: z.boolean().optional(),
-});
-
-const addressSchema = z.object({
-  name: z.string().optional(),
-  address: z.string().trim().email(),
+  replyTo: z.array(addressSchema).max(10).default([]),
 });
 
 export const cloudShareSchema = z.object({
@@ -775,8 +897,13 @@ export const draftSchema = z.object({
   to: z.array(addressSchema).default([]),
   cc: z.array(addressSchema).default([]),
   bcc: z.array(addressSchema).default([]),
+  /** Antworten an – fehlt das Feld, gilt der Wert der Identität; [] = kein Reply-To */
+  replyTo: z.array(addressSchema).max(10).optional(),
   subject: z.string().max(1000).default(''),
-  html: z.string().max(10_000_000).default(''),
+  html: z
+    .string()
+    .max(10_000_000, { message: 'Der Text ist zu groß (über 10 MB, meist durch eingefügte Bilder) – große Bilder bitte als Anhang hinzufügen' })
+    .default(''),
   text: z.string().max(10_000_000).optional(),
   inReplyTo: z.string().nullable().optional(),
   references: z.array(z.string()).optional(),
@@ -797,6 +924,10 @@ export const draftSchema = z.object({
   replyToMessageId: z.string().nullable().optional(),
   /** bestehender Entwurf, der ersetzt/gelöscht werden soll */
   draftId: z.string().nullable().optional(),
+  /** Lesebestätigung anfordern (Disposition-Notification-To) */
+  requestReadReceipt: z.boolean().optional(),
+  /** Empfangsbestätigung anfordern (SMTP-DSN) */
+  requestDeliveryReceipt: z.boolean().optional(),
 });
 export type DraftInput = z.infer<typeof draftSchema>;
 
@@ -804,6 +935,12 @@ export const flagsSchema = z.object({
   ids: z.array(z.string()).min(1).max(1000),
   seen: z.boolean().optional(),
   flagged: z.boolean().optional(),
+});
+
+export const mdnSchema = z.object({
+  action: z.enum(['send', 'ignore']),
+  /** ohne Rückfrage gesendet (Einstellung „immer“) – nur bei unverdächtigen Anforderungen erlaubt */
+  automatic: z.boolean().optional(),
 });
 
 export const moveSchema = z.object({
@@ -831,6 +968,10 @@ export interface SnippetDTO {
   id: string;
   name: string;
   html: string;
+  /** Wie oft der Baustein beim Verfassen eingefügt wurde */
+  useCount: number;
+  /** Zeitpunkt der letzten Verwendung (ISO) */
+  lastUsedAt: string | null;
 }
 
 export const snippetSchema = z.object({
@@ -851,6 +992,9 @@ export const prefsSchema = z
     navWidth: z.number().int().min(160).max(600),
     listWidth: z.number().int().min(240).max(900),
     agendaCollapsed: z.boolean(),
+    requestReadReceipt: z.boolean(),
+    requestDeliveryReceipt: z.boolean(),
+    mdnResponse: z.enum(['ask', 'always', 'never']),
   })
   .partial();
 

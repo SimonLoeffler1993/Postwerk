@@ -116,7 +116,7 @@ describe('Team-Postfächer: Zugriffsrechte', () => {
   });
 
   it('Fähigkeiten je Protokoll', () => {
-    expect(accounts.capabilities('imap')).toEqual({ drafts: true, folders: true });
+    expect(accounts.capabilities('imap')).toEqual({ drafts: true, folders: true, dsn: true });
     expect(accounts.capabilities('eas', '14.1').drafts).toBe(false);
     expect(accounts.capabilities('eas', '16.1').drafts).toBe(true);
   });

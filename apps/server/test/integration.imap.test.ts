@@ -5,7 +5,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
-import { ImapSmtpProvider } from '../src/mail/imap.js';
+import { decodeMsgId, ImapSmtpProvider } from '../src/mail/imap.js';
 import type { AccountRecord, ProviderEvent } from '../src/mail/provider.js';
 import { openDb } from '../src/db/index.js';
 import { buildApp } from '../src/app.js';
@@ -122,6 +122,31 @@ describe.skipIf(!enabled)('IMAP/SMTP-Provider (GreenMail)', () => {
     await p.deleteMailbox(target.id);
   });
 
+  it('sortiert nach Betreff und Größe (SORT und eigene Sortierung)', async () => {
+    for (const [subject, body] of [['Sort-Zitrone', 'x'], ['Sort-apfel', 'x'.repeat(5000)], ['Sort-Birne', 'xx']]) {
+      await p.send({ from: { address: user }, to: [{ address: user }], cc: [], bcc: [], subject, html: `<p>${body}</p>`, attachments: [] });
+    }
+    await waitFor(async () => (await p.listMessages('INBOX', { offset: 0, limit: 50, search: 'Sort-' })).total === 3);
+    const subjects = async (opts: Partial<Parameters<typeof p.listMessages>[1]>) =>
+      (await p.listMessages('INBOX', { offset: 0, limit: 50, ...opts })).items.map((i) => i.subject).filter((s) => s.startsWith('Sort-'));
+
+    const expected = ['Sort-apfel', 'Sort-Birne', 'Sort-Zitrone'];
+    // ohne Suche: UID SORT des Servers; mit Suche: eigene Sortierung
+    expect(await subjects({ sort: { field: 'subject', dir: 'asc' } })).toEqual(expected);
+    expect(await subjects({ search: 'Sort-', sort: { field: 'subject', dir: 'asc' } })).toEqual(expected);
+    expect(await subjects({ search: 'Sort-', sort: { field: 'subject', dir: 'desc' } })).toEqual([...expected].reverse());
+    expect((await subjects({ search: 'Sort-', sort: { field: 'size', dir: 'desc' } }))[0]).toBe('Sort-apfel');
+    expect((await subjects({ sort: { field: 'size', dir: 'desc' } }))[0]).toBe('Sort-apfel');
+
+    // Paging setzt die Reihenfolge fort
+    const page = await p.listMessages('INBOX', { offset: 1, limit: 1, search: 'Sort-', sort: { field: 'subject', dir: 'asc' } });
+    expect(page.items.map((i) => i.subject)).toEqual(['Sort-Birne']);
+    expect(page).toMatchObject({ total: 3, hasMore: true });
+
+    // Datum aufsteigend = älteste zuerst
+    expect(await subjects({ search: 'Sort-', sort: { field: 'date', dir: 'asc' } })).toEqual(['Sort-Zitrone', 'Sort-apfel', 'Sort-Birne']);
+  });
+
   it('speichert Entwürfe', async () => {
     await p.createMailbox('Drafts').catch(() => undefined);
     // GreenMail kennt kein SPECIAL-USE → Rolle per Name nicht gesetzt; daher nur Fehlerfall prüfen
@@ -130,7 +155,19 @@ describe.skipIf(!enabled)('IMAP/SMTP-Provider (GreenMail)', () => {
       await expect(
         p.saveDraft({ from: { address: user }, to: [], cc: [], bcc: [], subject: 'x', html: '', attachments: [] }),
       ).rejects.toThrow(/Entwurfsordner/);
+      return;
     }
+    const drafts = boxes.find((b) => b.role === 'drafts')!.id;
+    const base = { from: { address: user }, to: [], cc: [], bcc: [], subject: 'Entwurf-IT', attachments: [] };
+    const id1 = await p.saveDraft({ ...base, html: '<p>v1</p>' });
+    expect(id1).toBeTruthy();
+    const id2 = await p.saveDraft({ ...base, html: '<p>v2</p>' }, id1);
+    expect(id2).toBeTruthy();
+    const list = await p.listMessages(drafts, { offset: 0, limit: 50, search: 'Entwurf-IT' });
+    expect(list.items.map((i) => i.id)).toEqual([id2]);
+    // UID auch ohne APPENDUID über die Message-ID auffindbar
+    const { parsed } = await p.getMessage(id2!);
+    expect(await p.findByMessageId(drafts, parsed.messageId!)).toBe(decodeMsgId(id2!).uid);
   });
 });
 
@@ -193,6 +230,33 @@ describe.skipIf(!enabled)('HTTP-API Ende-zu-Ende (GreenMail)', () => {
     expect(res.body.identities).toHaveLength(1);
     // Passwort darf nie ausgeliefert werden
     expect(JSON.stringify(res.body)).not.toContain('secret');
+  });
+
+  it('Lese- und Empfangsbestätigung anfordern und beantworten', async () => {
+    const send = await req('POST', `/api/accounts/${accountId}/send`, {
+      to: [{ address: email }],
+      subject: 'Bitte bestätigen',
+      html: '<p>x</p>',
+      requestReadReceipt: true,
+      requestDeliveryReceipt: true,
+    });
+    expect(send.status).toBe(200);
+    const msg = await waitFor(async () => {
+      const r = await req('GET', `/api/accounts/${accountId}/messages?mailbox=INBOX`);
+      return r.body.items?.find((m: { subject: string }) => m.subject === 'Bitte bestätigen');
+    });
+    const full = await req('GET', `/api/accounts/${accountId}/messages/${msg.id}`);
+    expect(full.body.mdnRequestedBy).toMatchObject({ address: email });
+    expect(full.body.mdnSent).toBe(false);
+
+    expect((await req('POST', `/api/accounts/${accountId}/messages/${msg.id}/mdn`, { action: 'send' })).status).toBe(200);
+    expect((await req('GET', `/api/accounts/${accountId}/messages/${msg.id}`)).body.mdnSent).toBe(true);
+    const receipt = await waitFor(async () => {
+      const r = await req('GET', `/api/accounts/${accountId}/messages?mailbox=INBOX`);
+      return r.body.items?.find((m: { subject: string }) => m.subject === 'Lesebestätigung: Bitte bestätigen');
+    });
+    expect(receipt).toBeDefined();
+    for (const m of [msg, receipt]) await req('POST', `/api/accounts/${accountId}/messages/delete`, { ids: [m.id], permanent: true });
   });
 
   it('senden, auflisten, lesen, markieren, löschen', async () => {
@@ -320,6 +384,7 @@ describe.skipIf(!enabled)('Team-Postfächer Ende-zu-Ende (GreenMail)', () => {
     expect((await call(bernd, 'POST', `/api/accounts/${accountId}/messages/flags`, { ids: [id], flagged: true })).status).toBe(403);
     expect((await call(bernd, 'POST', `/api/accounts/${accountId}/messages/delete`, { ids: [id] })).status).toBe(403);
     expect((await call(bernd, 'POST', `/api/accounts/${accountId}/send`, { to: [{ address: email }], subject: 'x' })).status).toBe(403);
+    expect((await call(bernd, 'POST', `/api/accounts/${accountId}/messages/${id}/mdn`, { action: 'ignore' })).status).toBe(403);
     expect((await call(bernd, 'POST', `/api/accounts/${accountId}/mailboxes`, { name: 'Neu' })).status).toBe(403);
     // verwalten darf nur der Besitzer
     expect((await call(bernd, 'PUT', `/api/accounts/${accountId}/shares`, { shares: [] })).status).toBe(403);
