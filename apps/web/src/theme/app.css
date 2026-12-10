@@ -902,6 +902,23 @@ a {
   background: var(--accent);
   border-radius: 1px;
 }
+.list-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  padding: 4px 8px;
+  border-radius: var(--radius);
+  cursor: pointer;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+.list-sort:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
 .list-scroll {
   flex: 1;
   overflow-y: auto;
@@ -1285,14 +1302,44 @@ a {
 }
 .compose-toolbar {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
   padding: 10px 14px;
   border-bottom: 1px solid var(--border);
-  flex-wrap: wrap;
 }
-.compose-toolbar .grow {
+/* links: Senden, Anhängen, Entwurf – brechen bei wenig Platz in die nächste Zeile um */
+.compose-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
   flex: 1;
+  min-width: 0;
+}
+/* rechts: Maximieren, Verwerfen, Schließen – bleiben immer oben rechts */
+.compose-window {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  margin-left: auto;
+}
+.compose-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border);
+  flex: none;
+}
+.compose-status.error {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+.compose-status.warning {
+  background: var(--warning-bg);
+  border-bottom-color: var(--warning-border);
 }
 .compose-fields {
   padding: 4px 14px 0;

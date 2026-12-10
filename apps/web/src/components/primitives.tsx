@@ -185,6 +185,11 @@ export function DialogHost() {
           <button className="btn" onClick={() => close(null)}>
             {t('common.cancel')}
           </button>
+          {dialog.altLabel && !dialog.input && (
+            <button className="btn" onClick={() => close('alt')}>
+              {dialog.altLabel}
+            </button>
+          )}
           <button className={`btn ${dialog.danger ? 'danger solid' : 'primary'}`} onClick={confirm} autoFocus={!dialog.input}>
             {dialog.confirmLabel ?? t('common.ok')}
           </button>

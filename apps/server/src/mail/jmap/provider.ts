@@ -1,5 +1,15 @@
 import type { FastifyBaseLogger } from 'fastify';
-import type { AddressDTO, JmapConfig, MailboxDTO, MailboxRole, MessageListDTO, MessageSummaryDTO } from '@postwerk/shared';
+import {
+  DEFAULT_MESSAGE_SORT,
+  type AddressDTO,
+  type JmapConfig,
+  type MailboxDTO,
+  type MailboxRole,
+  type MessageListDTO,
+  type MessageSort,
+  type MessageSortField,
+  type MessageSummaryDTO,
+} from '@postwerk/shared';
 import {
   sortMailboxes,
   type AccountRecord,
@@ -279,7 +289,7 @@ export class JmapProvider implements MailProvider {
             {
               accountId,
               filter,
-              sort: [{ property: 'receivedAt', isAscending: false }],
+              sort: jmapSort(opts.sort),
               position: opts.offset,
               limit: opts.limit,
               calculateTotal: true,
@@ -420,9 +430,7 @@ export class JmapProvider implements MailProvider {
       ['Email/import', { accountId, emails: { e: { blobId, mailboxIds: { [mailboxId]: true }, keywords } } }, 'i'],
     ]);
     const res = r.get('i')!;
-    if (res.notCreated?.e) {
-      throw new HttpError(502, `JMAP Import: ${res.notCreated.e.type} ${res.notCreated.e.description ?? ''}`);
-    }
+    if (res.notCreated?.e) throw jmapImportError(res.notCreated.e as { type?: string; description?: string });
     return res.created.e.id as string;
   }
 
@@ -612,4 +620,31 @@ export class JmapProvider implements MailProvider {
   async close(): Promise<void> {
     /* zustandslos (HTTP) */
   }
+}
+
+const JMAP_SORT_PROPERTY: Record<MessageSortField, string> = {
+  date: 'receivedAt',
+  from: 'from',
+  subject: 'subject',
+  size: 'size',
+};
+
+/** Sortierung für Email/query; bei Gleichstand neueste zuerst */
+export function jmapSort(sort: MessageSort = DEFAULT_MESSAGE_SORT) {
+  const out = [{ property: JMAP_SORT_PROPERTY[sort.field], isAscending: sort.dir === 'asc' }];
+  if (sort.field !== 'date') out.push({ property: 'receivedAt', isAscending: false });
+  return out;
+}
+
+/** Email/import notCreated (RFC 8621) in eine verständliche Meldung übersetzen */
+export function jmapImportError(e: { type?: string; description?: string }): HttpError {
+  const detail = [e.type, e.description].filter(Boolean).join(': ');
+  const known: Record<string, [number, string, string]> = {
+    overQuota: [507, 'Das Postfach ist voll (Speicherkontingent erreicht).', 'mail_quota'],
+    tooLarge: [413, 'Die Nachricht ist für den Mailserver zu groß.', 'mail_too_large'],
+    invalidEmail: [502, 'Der Mailserver hat die Nachricht als ungültig abgelehnt.', 'mail_error'],
+    forbidden: [403, 'Keine Berechtigung für diesen Ordner auf dem Mailserver.', 'mail_perm'],
+  };
+  const k = e.type ? known[e.type] : undefined;
+  return k ? new HttpError(k[0], `${k[1]} (Server: ${detail})`, k[2]) : new HttpError(502, `Mailserver-Fehler beim Speichern: ${detail || 'unbekannt'}`, 'mail_error');
 }

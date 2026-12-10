@@ -211,6 +211,54 @@ export interface MessageListDTO {
   hasMore: boolean;
 }
 
+/* ---------------------------- Sortierung ---------------------------- */
+
+export const MESSAGE_SORT_FIELDS = ['date', 'from', 'subject', 'size'] as const;
+export type MessageSortField = (typeof MESSAGE_SORT_FIELDS)[number];
+export type SortDirection = 'asc' | 'desc';
+export interface MessageSort {
+  field: MessageSortField;
+  dir: SortDirection;
+}
+export const DEFAULT_MESSAGE_SORT: MessageSort = { field: 'date', dir: 'desc' };
+
+/** Sortierschlüssel Absender: Name des ersten Absenders, sonst seine Adresse */
+export function senderSortKey(from: AddressDTO[]): string {
+  const a = from[0];
+  return (a?.name?.trim() || a?.address || '').toLowerCase();
+}
+
+const textCompare = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true });
+const dateValue = (s: string) => {
+  const v = Date.parse(s);
+  return Number.isNaN(v) ? 0 : v;
+};
+
+/** Vergleich zweier Nachrichten für eine Sortierung; bei Gleichstand neueste zuerst */
+export function compareSummaries(
+  a: Pick<MessageSummaryDTO, 'from' | 'subject' | 'date' | 'size'>,
+  b: Pick<MessageSummaryDTO, 'from' | 'subject' | 'date' | 'size'>,
+  sort: MessageSort = DEFAULT_MESSAGE_SORT,
+): number {
+  let r = 0;
+  switch (sort.field) {
+    case 'from':
+      r = textCompare(senderSortKey(a.from), senderSortKey(b.from));
+      break;
+    case 'subject':
+      r = textCompare(a.subject, b.subject);
+      break;
+    case 'size':
+      r = a.size - b.size;
+      break;
+    case 'date':
+      r = dateValue(a.date) - dateValue(b.date);
+      break;
+  }
+  if (sort.dir === 'desc') r = -r;
+  return r || dateValue(b.date) - dateValue(a.date);
+}
+
 /** Gemeinsame Liste über mehrere Postfächer; failed = Postfächer, die nicht geladen werden konnten */
 export interface UnifiedMessageListDTO extends MessageListDTO {
   failed: string[];
@@ -776,7 +824,10 @@ export const draftSchema = z.object({
   cc: z.array(addressSchema).default([]),
   bcc: z.array(addressSchema).default([]),
   subject: z.string().max(1000).default(''),
-  html: z.string().max(10_000_000).default(''),
+  html: z
+    .string()
+    .max(10_000_000, { message: 'Der Text ist zu groß (über 10 MB, meist durch eingefügte Bilder) – große Bilder bitte als Anhang hinzufügen' })
+    .default(''),
   text: z.string().max(10_000_000).optional(),
   inReplyTo: z.string().nullable().optional(),
   references: z.array(z.string()).optional(),
@@ -831,6 +882,10 @@ export interface SnippetDTO {
   id: string;
   name: string;
   html: string;
+  /** Wie oft der Baustein beim Verfassen eingefügt wurde */
+  useCount: number;
+  /** Zeitpunkt der letzten Verwendung (ISO) */
+  lastUsedAt: string | null;
 }
 
 export const snippetSchema = z.object({

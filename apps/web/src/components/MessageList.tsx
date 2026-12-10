@@ -1,6 +1,8 @@
 import { memo, useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  ArrowDown,
+  ArrowUp,
   Flag,
   Forward,
   Mail,
@@ -13,7 +15,7 @@ import {
   CornerUpLeft,
   Inbox,
 } from 'lucide-react';
-import type { AccountDTO, MessageSummaryDTO } from '@postwerk/shared';
+import { MESSAGE_SORT_FIELDS, type AccountDTO, type MessageSortField, type MessageSummaryDTO } from '@postwerk/shared';
 import { useAccounts, useMailboxes, useMessages, useUnifiedInbox } from '../api/hooks';
 import { msgKey, useMailActions, useMailRoute } from '../lib/mail';
 import { displayName, formatListDate, groupMessages, mailboxLabel } from '../lib/format';
@@ -92,11 +94,20 @@ const Row = memo(function Row({ m, rowKey, account, focused, selected, showTo, o
   );
 });
 
+const SORT_LABEL: Record<MessageSortField, string> = {
+  date: 'list.sortDate',
+  from: 'list.sortFrom',
+  subject: 'list.sortSubject',
+  size: 'list.sortSize',
+};
+
 export function MessageList() {
   const { t } = useTranslation();
   const { unified, accountId, mailboxId, messageKey, listKey, openKey } = useMailRoute();
   const filter = useUi((s) => s.filter);
   const setFilter = useUi((s) => s.setFilter);
+  const sort = useUi((s) => s.sort);
+  const setSort = useUi((s) => s.setSort);
   const search = useUi((s) => s.search);
   const selected = useUi((s) => s.selected);
   const anchorId = useUi((s) => s.anchorId);
@@ -104,8 +115,8 @@ export function MessageList() {
   const { data: accounts } = useAccounts();
   const { data: mailboxes } = useMailboxes(unified ? undefined : accountId);
   const mailbox = unified ? undefined : mailboxes?.find((m) => m.id === mailboxId);
-  const single = useMessages(unified ? undefined : accountId, unified ? undefined : mailboxId, filter, search);
-  const all = useUnifiedInbox(unified, filter, search);
+  const single = useMessages(unified ? undefined : accountId, unified ? undefined : mailboxId, filter, search, sort);
+  const all = useUnifiedInbox(unified, filter, search, sort);
   const q = (unified ? all : single) as typeof single;
   const failed = unified ? (all.data?.pages[0]?.failed ?? []) : [];
   const actions = useMailActions();
@@ -125,7 +136,8 @@ export function MessageList() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q.data, unified]);
-  const groups = useMemo(() => groupMessages(items), [items]);
+  // Datums-Gruppen nur bei Sortierung nach Datum, sonst eine flache Liste
+  const groups = useMemo(() => (sort.field === 'date' ? groupMessages(items) : items.length ? [{ group: '', items }] : []), [items, sort.field]);
   const total = q.data?.pages[0]?.total ?? 0;
   const showTo = mailbox?.role === 'sent' || mailbox?.role === 'drafts';
   const accountById = useMemo(() => new Map(accounts?.map((a) => [a.id, a])), [accounts]);
@@ -159,7 +171,7 @@ export function MessageList() {
   // Scroll-Position bei Ordnerwechsel zurücksetzen
   useEffect(() => {
     scroller.current?.scrollTo({ top: 0 });
-  }, [listKey, filter, search]);
+  }, [listKey, filter, search, sort]);
 
   const onClick = (e: React.MouseEvent, m: MessageSummaryDTO) => {
     const key = keyOf(m);
@@ -292,6 +304,28 @@ export function MessageList() {
         ))}
         <span style={{ flex: 1 }} />
         {total > 0 && <span className="muted" style={{ fontSize: 12, paddingRight: 6 }}>{total}</span>}
+        <button
+          className="list-sort"
+          title={t('list.sortBy', { field: t(SORT_LABEL[sort.field]), dir: t(sort.dir === 'asc' ? 'list.sortAsc' : 'list.sortDesc') })}
+          aria-haspopup="menu"
+          onClick={(e) =>
+            menu.open(e.currentTarget, [
+              { header: t('list.sort') },
+              ...MESSAGE_SORT_FIELDS.map((field) => ({
+                label: t(SORT_LABEL[field]),
+                checked: sort.field === field,
+                // neues Feld: Datum/Größe absteigend, Text aufsteigend
+                onClick: () => setSort({ field, dir: field === sort.field ? sort.dir : field === 'date' || field === 'size' ? 'desc' : 'asc' }),
+              })),
+              'sep',
+              { label: t('list.sortAsc'), checked: sort.dir === 'asc', onClick: () => setSort({ ...sort, dir: 'asc' }) },
+              { label: t('list.sortDesc'), checked: sort.dir === 'desc', onClick: () => setSort({ ...sort, dir: 'desc' }) },
+            ])
+          }
+        >
+          {t(SORT_LABEL[sort.field])}
+          {sort.dir === 'asc' ? <ArrowUp size={14} /> : <ArrowDown size={14} />}
+        </button>
       </div>
       <div ref={scroller} className={`list-scroll${selected.size > 0 ? ' multiselect' : ''}`} role="listbox" aria-multiselectable>
         {q.isLoading && (
@@ -324,7 +358,7 @@ export function MessageList() {
         )}
         {groups.map((g) => (
           <div key={g.group + keyOf(g.items[0])}>
-            <div className="list-group">{t(`list.${g.group}`)}</div>
+            {g.group && <div className="list-group">{t(`list.${g.group}`)}</div>}
             {g.items.map((m) => (
               <Row
                 key={keyOf(m)}

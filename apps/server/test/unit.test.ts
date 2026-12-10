@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { SecretBox, hashPassword, verifyPassword } from '../src/lib/crypto.js';
 import { sanitizeEmailHtml, textToHtml } from '../src/lib/sanitize.js';
 import { buildRaw, decodePart, decodeQuotedPrintable, htmlToText, makePreview, parseRaw } from '../src/mail/mime.js';
-import { decodeMsgId, encodeMsgId } from '../src/mail/imap.js';
+import { decodeMsgId, encodeMsgId, sortUidsLocally } from '../src/mail/imap.js';
+import { jmapImportError, jmapSort } from '../src/mail/jmap/provider.js';
+import { mailServerError } from '../src/lib/errors.js';
 import { parseAutoconfigXml } from '../src/mail/autoconfig.js';
 import { isPrivateIp } from '../src/lib/imageProxy.js';
 import { parseAddressList } from '@postwerk/shared';
@@ -144,6 +146,61 @@ describe('IMAP-IDs', () => {
     const id = encodeMsgId('INBOX/Ünterordner', 4711);
     expect(id).toMatch(/^[A-Za-z0-9_-]+$/);
     expect(decodeMsgId(id)).toEqual({ path: 'INBOX/Ünterordner', uid: 4711 });
+  });
+});
+
+describe('Sortierung der Nachrichtenliste', () => {
+  const e = (uid: number, from: string, subject: string, date: string, size: number) => ({
+    uid,
+    from: [{ name: from, address: `${uid}@example.org` }],
+    subject,
+    date,
+    size,
+  });
+  const list = [
+    e(1, 'bernd', 'Zebra', '2026-12-01T10:00:00Z', 10),
+    e(2, 'Anna', 'äpfel', '2026-12-03T10:00:00Z', 30),
+    e(3, 'Anna', 'Birne', '2026-12-02T10:00:00Z', 20),
+  ];
+
+  it('IMAP: sortiert UIDs ohne SORT-Erweiterung, Gleichstand neueste zuerst', () => {
+    expect(sortUidsLocally(list, { field: 'from', dir: 'asc' })).toEqual([2, 3, 1]);
+    expect(sortUidsLocally(list, { field: 'from', dir: 'desc' })).toEqual([1, 2, 3]);
+    expect(sortUidsLocally(list, { field: 'subject', dir: 'asc' })).toEqual([2, 3, 1]);
+    expect(sortUidsLocally(list, { field: 'size', dir: 'asc' })).toEqual([1, 3, 2]);
+  });
+
+  it('JMAP: bildet die Sortierung auf Email/query ab', () => {
+    expect(jmapSort()).toEqual([{ property: 'receivedAt', isAscending: false }]);
+    expect(jmapSort({ field: 'from', dir: 'asc' })).toEqual([
+      { property: 'from', isAscending: true },
+      { property: 'receivedAt', isAscending: false },
+    ]);
+  });
+});
+
+describe('Fehlermeldungen des Mailservers', () => {
+  const imapErr = (responseText: string, serverResponseCode?: string) =>
+    Object.assign(new Error('Command failed'), { responseText, serverResponseCode });
+
+  it('übersetzt IMAP-Antwortcodes und hängt den Servertext an', () => {
+    expect(mailServerError(imapErr('[OVERQUOTA] Quota exceeded (mailbox for user is full)'))).toMatchObject({
+      statusCode: 507,
+      code: 'mail_quota',
+      message: 'Das Postfach ist voll (Speicherkontingent erreicht). (Server: [OVERQUOTA] Quota exceeded (mailbox for user is full))',
+    });
+    expect(mailServerError(imapErr('[TRYCREATE] Mailbox doesn\'t exist: Drafts')).code).toBe('mail_folder');
+    expect(mailServerError(imapErr('[NOPERM] Permission denied')).message).toMatch(/^Keine Berechtigung/);
+    expect(mailServerError(imapErr('', 'APPENDLIMIT'))).toMatchObject({ statusCode: 413, message: 'Die Nachricht ist für den Mailserver zu groß.' });
+    expect(mailServerError(imapErr('[LIMIT] Message too large')).code).toBe('mail_too_large');
+    // unbekannte Codes bleiben beim allgemeinen Text
+    expect(mailServerError(imapErr('[ALERT] irgendwas')).message).toBe('Mailserver-Fehler: [ALERT] irgendwas');
+  });
+
+  it('übersetzt JMAP-Importfehler', () => {
+    expect(jmapImportError({ type: 'overQuota' })).toMatchObject({ statusCode: 507, code: 'mail_quota' });
+    expect(jmapImportError({ type: 'tooLarge', description: 'max 25 MB' }).message).toBe('Die Nachricht ist für den Mailserver zu groß. (Server: tooLarge: max 25 MB)');
+    expect(jmapImportError({ type: 'seltsam' }).message).toBe('Mailserver-Fehler beim Speichern: seltsam');
   });
 });
 

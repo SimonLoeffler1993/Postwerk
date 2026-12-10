@@ -368,10 +368,22 @@ describe('ActiveSync mit Postwerk-Datenbank', () => {
       expect((await accounts.list(uid))[0].capabilities.drafts).toBe(true);
       expect(await db.easItem.count({ where: { accountId: created.id } })).toBe(1);
 
+      // Sortierung im Datenbank-Cache
+      mock.deliver('1', { subject: 'apfel', from: '"Zora Zett" <zora@example.org>', date: '2026-12-01T10:00:00Z' });
+      mock.deliver('1', { subject: 'Birne', from: 'ärger@example.org', date: '2026-12-02T10:00:00Z' });
+      await p.listMessages('1', { offset: 0, limit: 10 });
+      const sorted = async (sort: NonNullable<Parameters<typeof p.listMessages>[1]['sort']>, offset = 0, limit = 10) =>
+        (await p.listMessages('1', { offset, limit, sort })).items.map((i) => i.subject);
+      expect(await sorted({ field: 'subject', dir: 'asc' })).toEqual(['apfel', 'Birne', 'Hallo DB']);
+      expect(await sorted({ field: 'subject', dir: 'asc' }, 1, 1)).toEqual(['Birne']);
+      expect(await sorted({ field: 'from', dir: 'asc' })).toEqual(['Birne', 'Hallo DB', 'apfel']);
+      expect(await sorted({ field: 'date', dir: 'asc' })).toEqual(['apfel', 'Birne', 'Hallo DB']);
+      expect((await p.listMessages('1', { offset: 0, limit: 10, sort: { field: 'size', dir: 'desc' } })).total).toBe(3);
+
       // neue Instanz nutzt den Cache und den PolicyKey weiter
       const before = mock.provisionCount;
       const p2 = createProvider(record, { password: 'geheim' }, log, { db });
-      expect((await p2.listMessages('1', { offset: 0, limit: 10 })).total).toBe(1);
+      expect((await p2.listMessages('1', { offset: 0, limit: 10 })).total).toBe(3);
       expect(mock.provisionCount).toBe(before);
 
       // Postfach löschen räumt den Cache mit auf (ON DELETE CASCADE)
@@ -443,6 +455,59 @@ describe('ActiveSync über die HTTP-API', () => {
       const draft = await req('POST', `/api/accounts/${id}/drafts`, { to: [], subject: 'Entwurf', html: '<p>…</p>' });
       expect(draft.status).toBe(200);
       expect(mock.inFolder('2').map((m) => m.subject)).toEqual(['Entwurf']);
+      expect(draft.body.warning).toBeUndefined();
+
+      // Bestehenden Entwurf mit Anhang wieder öffnen und mehrfach speichern: Das Original bleibt
+      // bis zum Senden liegen, die Anhänge werden jedes Mal aus ihm übernommen
+      const withAtt = await req('POST', `/api/accounts/${id}/drafts`, {
+        subject: 'Mit Anhang',
+        html: '<p>v1</p>',
+        forwardAttachments: { messageId: msgId, attachmentIds: [msg.body.attachments[0].id] },
+      });
+      expect(withAtt.status).toBe(200);
+      const original = withAtt.body.id as string;
+      const opened = await req('GET', `/api/accounts/${id}/messages/${encodeURIComponent(original)}`);
+      expect(opened.body.attachments).toHaveLength(1);
+      const reopen = { subject: 'Mit Anhang', forwardAttachments: { messageId: original, attachmentIds: [opened.body.attachments[0].id] } };
+      const copy1 = await req('POST', `/api/accounts/${id}/drafts`, { ...reopen, html: '<p>v2</p>' });
+      expect(copy1.status).toBe(200);
+      const copy2 = await req('POST', `/api/accounts/${id}/drafts`, { ...reopen, html: '<p>v3</p>', draftId: copy1.body.id });
+      expect(copy2.status).toBe(200);
+      expect(copy2.body.warning).toBeUndefined();
+      expect(mock.inFolder('2').filter((m) => m.subject === 'Mit Anhang')).toHaveLength(2); // Original + neueste Kopie
+      expect(mock.inFolder('2').every((m) => m.hasAttachment || m.subject !== 'Mit Anhang')).toBe(true);
+      const sent = await req('POST', `/api/accounts/${id}/send`, { ...reopen, to: [{ address: 'bernd@example.org' }], html: '<p>v3</p>', draftId: copy2.body.id });
+      expect(sent.status).toBe(200);
+      expect((await req('POST', `/api/accounts/${id}/messages/delete`, { ids: [original], permanent: true })).status).toBe(200);
+      expect(mock.inFolder('2').filter((m) => m.subject === 'Mit Anhang')).toHaveLength(0);
+
+      // Eingebettetes Bild aus einer vorhandenen Nachricht wird als CID-Anhang übernommen,
+      // Bilder über den Proxy bekommen wieder ihre Original-Adresse
+      const imgUrl = `/api/accounts/${id}/messages/${encodeURIComponent(msgId)}/attachments/${msg.body.attachments[0].id}`;
+      const inline = await req('POST', `/api/accounts/${id}/drafts`, {
+        subject: 'Mit Bild',
+        html: `<p><img src="${imgUrl}"><img src="/api/proxy/image?url=${encodeURIComponent('https://example.org/a.png?x=1&y=2')}"></p>`,
+      });
+      expect(inline.status).toBe(200);
+      const stored = mock.inFolder('2').find((m) => m.subject === 'Mit Bild')!;
+      expect(stored.hasAttachment).toBe(true);
+      expect(stored.mime).toMatch(/src=3D"cid:img1\.|src="cid:img1\./);
+      expect(stored.mime).not.toContain('/api/accounts/');
+      expect(stored.mime).toMatch(/https:\/\/example\.org\/a\.png\?x=3D1&(amp;)?y=3D2|https:\/\/example\.org\/a\.png\?x=1&(amp;)?y=2/);
+      const badImg = await req('POST', `/api/accounts/${id}/drafts`, { subject: 'Kaputt', html: `<img src="/api/accounts/${id}/messages/${encodeURIComponent(msgId)}/attachments/99">` });
+      expect(badImg.status).toBeGreaterThanOrEqual(400);
+      expect(badImg.body.error).toMatch(/^Ein eingebettetes Bild konnte nicht übernommen werden: /);
+
+      // Vorversion nicht löschbar → gespeichert, aber mit Warnung
+      const warn = await req('POST', `/api/accounts/${id}/drafts`, { subject: 'Warnung', html: '<p>x</p>', draftId: 'kaputt' });
+      expect(warn.status).toBe(200);
+      expect(warn.body.id).toBeTruthy();
+      expect(warn.body.warning).toMatch(/vorherige Version konnte nicht gelöscht werden/);
+
+      // Zu großer Text: verständliche Meldung statt zod-Rohtext
+      const huge = await req('POST', `/api/accounts/${id}/drafts`, { subject: 'Groß', html: 'x'.repeat(10_000_001) });
+      expect(huge.status).toBe(400);
+      expect(huge.body.error).toContain('Der Text ist zu groß');
 
       expect((await req('POST', `/api/accounts/${id}/messages/delete`, { ids: [msgId] })).status).toBe(200);
       expect(mock.inFolder('3')).toHaveLength(1);

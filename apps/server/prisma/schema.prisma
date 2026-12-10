@@ -249,8 +249,10 @@ model Snippet {
   id        String   @id
   userId    String   @map("user_id")
   name      String
-  html      String
-  createdAt DateTime @default(now()) @map("created_at")
+  html       String
+  useCount   Int       @default(0) @map("use_count")
+  lastUsedAt DateTime? @map("last_used_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
 

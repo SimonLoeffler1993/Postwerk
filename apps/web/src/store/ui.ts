@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { MessageDTO } from '@postwerk/shared';
+import { DEFAULT_MESSAGE_SORT, MESSAGE_SORT_FIELDS, type MessageDTO, type MessageSort } from '@postwerk/shared';
 import type { ListFilter } from '../api/hooks';
 
 export type ComposeMode = 'new' | 'reply' | 'replyAll' | 'forward' | 'draft';
@@ -26,6 +26,8 @@ export interface DialogRequest {
   message?: string;
   input?: { label: string; value?: string };
   confirmLabel?: string;
+  /** optionaler dritter Knopf (z. B. „Nicht speichern“), löst mit 'alt' auf */
+  altLabel?: string;
   danger?: boolean;
   resolve: (value: string | boolean | null) => void;
 }
@@ -34,6 +36,7 @@ interface UiState {
   selected: Set<string>;
   anchorId: string | null;
   filter: ListFilter;
+  sort: MessageSort;
   search: string;
   compose: ComposeState | null;
   toasts: Toast[];
@@ -52,6 +55,7 @@ interface UiState {
   setSelected: (ids: Set<string>, anchor?: string | null) => void;
   clearSelection: () => void;
   setFilter: (f: ListFilter) => void;
+  setSort: (s: MessageSort) => void;
   setSearch: (q: string) => void;
   openCompose: (c: Omit<ComposeState, 'key'>) => void;
   closeCompose: () => void;
@@ -77,12 +81,21 @@ const persisted = <T,>(key: string, fallback: T): T => {
   }
 };
 
+/** Gespeicherte Sortierung prüfen – alte oder kaputte Werte fallen auf den Standard zurück */
+const persistedSort = (): MessageSort => {
+  const v = persisted<Partial<MessageSort>>('pw.sort', DEFAULT_MESSAGE_SORT);
+  return MESSAGE_SORT_FIELDS.includes(v.field as MessageSort['field']) && (v.dir === 'asc' || v.dir === 'desc')
+    ? { field: v.field!, dir: v.dir }
+    : DEFAULT_MESSAGE_SORT;
+};
+
 let toastId = 0;
 
 export const useUi = create<UiState>((set, get) => ({
   selected: new Set(),
   anchorId: null,
   filter: 'all',
+  sort: persistedSort(),
   search: '',
   compose: null,
   toasts: [],
@@ -100,6 +113,10 @@ export const useUi = create<UiState>((set, get) => ({
   setSelected: (ids, anchor) => set({ selected: ids, anchorId: anchor === undefined ? get().anchorId : anchor }),
   clearSelection: () => set({ selected: new Set(), anchorId: null }),
   setFilter: (filter) => set({ filter, selected: new Set() }),
+  setSort: (sort) => {
+    localStorage.setItem('pw.sort', JSON.stringify(sort));
+    set({ sort, selected: new Set() });
+  },
   setSearch: (search) => set({ search, selected: new Set() }),
   openCompose: (c) => set({ compose: { ...c, key: Date.now() }, mobileView: 'message' }),
   closeCompose: () => set({ compose: null }),
@@ -134,6 +151,13 @@ export const useUi = create<UiState>((set, get) => ({
 export function confirmDialog(opts: Omit<DialogRequest, 'resolve' | 'input'>): Promise<boolean> {
   return new Promise((resolve) =>
     useUi.getState().setDialog({ ...opts, resolve: (v) => resolve(v === true) }),
+  );
+}
+
+/** Rückfrage mit drei Antworten: 'confirm', 'alt' oder null (Abbrechen) */
+export function choiceDialog(opts: Omit<DialogRequest, 'resolve' | 'input'> & { altLabel: string }): Promise<'confirm' | 'alt' | null> {
+  return new Promise((resolve) =>
+    useUi.getState().setDialog({ ...opts, resolve: (v) => resolve(v === true ? 'confirm' : v === 'alt' ? 'alt' : null) }),
   );
 }
 

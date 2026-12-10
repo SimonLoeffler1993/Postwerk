@@ -1,4 +1,4 @@
-import type { AddressDTO, MailboxDTO, MessageListDTO, MessageSummaryDTO, Protocol, ImapConfig, JmapConfig, EasConfig } from '@postwerk/shared';
+import type { AddressDTO, MailboxDTO, MessageListDTO, MessageSort, MessageSummaryDTO, Protocol, ImapConfig, JmapConfig, EasConfig } from '@postwerk/shared';
 import type { ParsedMessage } from './mime.js';
 import { mailServerError } from '../lib/errors.js';
 
@@ -25,6 +25,8 @@ export interface ListOptions {
   search?: string;
   unreadOnly?: boolean;
   flaggedOnly?: boolean;
+  /** Standard: Datum absteigend */
+  sort?: MessageSort;
 }
 
 export interface OutgoingAttachment {

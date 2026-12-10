@@ -1,4 +1,4 @@
-import type { AddressDTO } from '@postwerk/shared';
+import { compareSummaries, DEFAULT_MESSAGE_SORT, type AddressDTO, type MessageSort } from '@postwerk/shared';
 import type { Db } from '../../db/index.js';
 import type { EasItem as EasItemRow } from '../../generated/prisma/client';
 
@@ -42,6 +42,8 @@ export interface ItemQuery {
   search?: string;
   unreadOnly?: boolean;
   flaggedOnly?: boolean;
+  /** Standard: Datum absteigend */
+  sort?: MessageSort;
 }
 
 const DEFAULT_STATE: EasState = { policyKey: null, folderSyncKey: '0', protocolVersion: null };
@@ -244,14 +246,31 @@ export class PrismaEasStore implements EasStore {
           }
         : {}),
     };
+    const sort = q.sort ?? DEFAULT_MESSAGE_SORT;
+    if (sort.field === 'from' || sort.field === 'subject') {
+      // SQLite sortiert Text binär (Groß vor Klein, Umlaute hinten) – daher die Reihenfolge
+      // aus den schlanken Spalten in JS bestimmen und nur die Seite vollständig laden
+      const keys = await this.db.easItem.findMany({
+        where,
+        select: { serverId: true, subject: true, fromJson: true, date: true, size: true },
+      });
+      const ordered = keys
+        .map((k) => ({ serverId: k.serverId, subject: k.subject, from: JSON.parse(k.fromJson) as AddressDTO[], date: k.date, size: k.size }))
+        .sort((a, b) => compareSummaries(a, b, sort));
+      const ids = ordered.slice(q.offset, q.offset + q.limit).map((k) => k.serverId);
+      const [rows, draft] = await Promise.all([
+        ids.length ? this.db.easItem.findMany({ where: { accountId: this.accountId, serverId: { in: ids } } }) : [],
+        this.draftFolder(),
+      ]);
+      const pos = new Map(ids.map((id, i) => [id, i]));
+      rows.sort((a, b) => pos.get(a.serverId)! - pos.get(b.serverId)!);
+      return { items: rows.map((r) => toItem(r, draft)), total: keys.length };
+    }
+    const dir = sort.dir;
+    const orderBy = sort.field === 'size' ? [{ size: dir }, { date: 'desc' as const }, { serverId: 'desc' as const }] : [{ date: dir }, { serverId: dir }];
     const [total, rows, draft] = await Promise.all([
       this.db.easItem.count({ where }),
-      this.db.easItem.findMany({
-        where,
-        orderBy: [{ date: 'desc' }, { serverId: 'desc' }],
-        skip: q.offset,
-        take: q.limit,
-      }),
+      this.db.easItem.findMany({ where, orderBy, skip: q.offset, take: q.limit }),
       this.draftFolder(),
     ]);
     return { items: rows.map((r) => toItem(r, draft)), total };
@@ -356,6 +375,10 @@ class MemoryEasStore implements EasStore {
     const all = [...this.items.values()]
       .filter((i) => i.folderId === folderId && (!q.unreadOnly || !i.seen) && (!q.flaggedOnly || i.flagged) && hit(i))
       .sort((a, b) => {
+        if (q.sort && (q.sort.field !== 'date' || q.sort.dir !== 'desc')) {
+          const r = compareSummaries(a, b, q.sort);
+          if (r) return r;
+        }
         const [x, y] = a.date === b.date ? [a.serverId, b.serverId] : [a.date, b.date];
         return x < y ? 1 : x > y ? -1 : 0;
       });

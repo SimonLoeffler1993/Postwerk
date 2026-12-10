@@ -5,6 +5,7 @@ import {
   deleteSchema,
   draftSchema,
   flagsSchema,
+  MESSAGE_SORT_FIELDS,
   moveSchema,
   UNIFIED_MAX,
   type AccountAccess,
@@ -95,6 +96,8 @@ export default async function mailRoutes(
     q: z.string().trim().max(200).optional(),
     unread: z.enum(['0', '1']).optional(),
     flagged: z.enum(['0', '1']).optional(),
+    sort: z.enum(MESSAGE_SORT_FIELDS).default('date'),
+    dir: z.enum(['asc', 'desc']).default('desc'),
   });
 
   app.get<P>('/api/accounts/:accountId/messages', async (req) => {
@@ -106,6 +109,7 @@ export default async function mailRoutes(
         search: q.q || undefined,
         unreadOnly: q.unread === '1',
         flaggedOnly: q.flagged === '1',
+        sort: { field: q.sort, dir: q.dir },
       }),
     );
   });
@@ -135,6 +139,7 @@ export default async function mailRoutes(
           search: q.q || undefined,
           unreadOnly: q.unread === '1',
           flaggedOnly: q.flagged === '1',
+          sort: { field: q.sort, dir: q.dir },
         }),
       ),
     );
@@ -145,6 +150,7 @@ export default async function mailRoutes(
       sources.map((s, i) => ({ accountId: s.accountId, result: results[i] })),
       q.offset,
       q.limit,
+      { field: q.sort, dir: q.dir },
     );
   });
 
@@ -292,6 +298,41 @@ export default async function mailRoutes(
       });
       return `src="cid:${cid}"`;
     });
+    // Bilder aus vorhandenen Nachrichten (wieder geöffneter Entwurf, Zitat beim Antworten/Weiterleiten)
+    // stehen als Postwerk-URL im Text – Empfänger und andere Programme können die nicht laden
+    const ownPrefix = `/api/accounts/${encodeURIComponent(req.params.accountId)}/messages/`;
+    const inlineRe = /src="(\/api\/accounts\/[^"/]+\/messages\/([^"/]+)\/attachments\/([^"/?]+))"/g;
+    const refs = new Map<string, { messageId: string; attachmentId: string }>();
+    for (const m of html.matchAll(inlineRe)) {
+      if (!m[1].startsWith(ownPrefix)) continue;
+      refs.set(m[1], { messageId: decodeURIComponent(m[2]), attachmentId: decodeURIComponent(m[3]) });
+    }
+    if (refs.size) {
+      const p = await provider(req, 'full');
+      const cids = new Map<string, string>();
+      for (const [url, ref] of refs) {
+        let a: Awaited<ReturnType<MailProvider['getAttachment']>>;
+        try {
+          a = await run(async () => p.getAttachment(ref.messageId, ref.attachmentId));
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : String(err);
+          throw new HttpError((err as HttpError).statusCode ?? 502, `Ein eingebettetes Bild konnte nicht übernommen werden: ${reason}`, 'inline_image');
+        }
+        const cid = `img${++n}.${Date.now()}@postwerk`;
+        attachments.push({ filename: a.filename || `bild-${n}`, contentType: a.contentType, content: a.content, cid, inline: true });
+        cids.set(url, cid);
+      }
+      html = html.replace(inlineRe, (all, url: string) => (cids.has(url) ? `src="cid:${cids.get(url)}"` : all));
+    }
+    // Über den Bild-Proxy geladene externe Bilder wieder auf die Original-Adresse setzen
+    html = html.replace(/src="\/api\/proxy\/image\?url=([^"]+)"/g, (all, enc: string) => {
+      try {
+        const url = decodeURIComponent(enc.replace(/&amp;/g, '&'));
+        return /^https?:\/\//i.test(url) ? `src="${url.replace(/"/g, '%22')}"` : all;
+      } catch {
+        return all;
+      }
+    });
 
     let rollback = async () => {};
     if (d.cloudUploads.length || d.cloudFiles.length) {
@@ -357,9 +398,21 @@ export default async function mailRoutes(
   app.post<P>('/api/accounts/:accountId/drafts', { bodyLimit: 60 * 1024 * 1024 }, async (req) => {
     const d = parse(draftSchema, req.body);
     const { msg } = await buildOutgoing(req, d, 'draft');
-    const id = await run(async () => (await provider(req, 'full')).saveDraft(msg, d.draftId));
+    const p = await provider(req, 'full');
+    const id = await run(async () => p.saveDraft(msg));
+    const warnings: string[] = [];
+    // Vorversion erst nach erfolgreichem Speichern entfernen; scheitert das, nicht still schlucken
+    if (d.draftId && d.draftId !== id) {
+      try {
+        await run(async () => p.delete([d.draftId!], true));
+      } catch (err) {
+        req.log.warn({ err, accountId: req.params.accountId }, 'Entwurf: Vorversion nicht gelöscht');
+        warnings.push(`Die vorherige Version konnte nicht gelöscht werden (${err instanceof Error ? err.message : String(err)}) – im Entwurfsordner liegt jetzt eine Kopie.`);
+      }
+    }
+    if (!id) warnings.push('Der Mailserver meldet keine ID für den Entwurf – weiteres Speichern legt jeweils eine neue Kopie an.');
     await notifyChanged(req);
-    return { id };
+    return { id, ...(warnings.length ? { warning: warnings.join(' ') } : {}) };
   });
 }
 
