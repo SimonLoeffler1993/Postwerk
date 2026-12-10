@@ -445,6 +445,14 @@ describe('ActiveSync über die HTTP-API', () => {
       const att = await app.inject({ method: 'GET', url: `/api/accounts/${id}/messages/${encodeURIComponent(msgId)}/attachments/${msg.body.attachments[0].id}`, headers: { cookie } });
       expect(att.body).toBe('AAA');
 
+      // Header-Ansicht: roher Block + Gruppen + Analyse
+      const hdr = await req('GET', `/api/accounts/${id}/messages/${encodeURIComponent(msgId)}/headers`);
+      expect(hdr.status).toBe(200);
+      expect(hdr.body.raw).toMatch(/^Subject: Willkommen/im);
+      expect(hdr.body.raw).not.toContain('Hallo aus Exchange');
+      expect(hdr.body.headers.some((h: { name: string }) => h.name === 'Subject')).toBe(true);
+      expect(['ok', 'suspicious', 'spam']).toContain(hdr.body.verdict);
+
       expect((await req('POST', `/api/accounts/${id}/messages/flags`, { ids: [msgId], seen: true })).status).toBe(200);
       expect(mock.inFolder('1')[0].read).toBe(true);
 

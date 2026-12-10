@@ -10,6 +10,7 @@ import {
   UNIFIED_MAX,
   type AccountAccess,
   type DraftInput,
+  type HeaderAnalysisDTO,
   type MessageDTO,
 } from '@postwerk/shared';
 import { authGuard, requireUser, type AppContext } from '../context.js';
@@ -23,6 +24,7 @@ import { findCalendarPart } from '../services/nextcloud/invitations.js';
 import { cloudLinksHtml, cloudPlaceholderHtml, insertCloudBlock } from '../services/nextcloud/linkBlock.js';
 import { config } from '../config.js';
 import { wrapHtml } from '../mail/mime.js';
+import { analyzeHeaders } from '../mail/header-analysis.js';
 import { mergeLists } from '../mail/unified.js';
 
 const SAFE_INLINE = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', 'application/pdf', 'text/plain']);
@@ -205,6 +207,17 @@ export default async function mailRoutes(
           .map(({ content: _c, ...a }) => a),
         calendarPartId: findCalendarPart(parsed.attachments)?.id ?? null,
       };
+    },
+  );
+
+  // Header-Ansicht: roher Header-Block, gruppiert und mit einfacher Spam-/Phishing-Analyse
+  app.get<{ Params: { accountId: string; messageId: string } }>(
+    '/api/accounts/:accountId/messages/:messageId/headers',
+    async (req): Promise<HeaderAnalysisDTO> => {
+      const user = requireUser(req);
+      const { accountId, messageId } = req.params;
+      const { parsed } = await run(async () => (await ctx.manager.get(user.id, accountId)).getMessage(messageId));
+      return analyzeHeaders(parsed.headers, parsed);
     },
   );
 

@@ -20,6 +20,7 @@ import type {
   PimSettings,
   MailboxDTO,
   MeDTO,
+  HeaderAnalysisDTO,
   MessageDTO,
   MessageListDTO,
   MessageSummaryDTO,
@@ -47,6 +48,7 @@ export const keys = {
   messages: (accountId: string, mailboxId?: string, filter?: ListFilter, q?: string, sort?: MessageSort) =>
     ['messages', accountId, mailboxId, filter, q, sort && `${sort.field}:${sort.dir}`].filter((x) => x !== undefined),
   message: (accountId: string, messageId: string) => ['message', accountId, messageId] as const,
+  messageHeaders: (accountId: string, messageId: string) => ['messageHeaders', accountId, messageId] as const,
   nextcloud: ['nextcloud'] as const,
   ncFiles: (path: string) => ['nextcloud', 'files', path] as const,
   calendars: ['calendars'] as const,
@@ -161,6 +163,17 @@ export function useMessage(accountId?: string, messageId?: string, remote = fals
       api.get<MessageDTO>(`${acc(accountId!)}/messages/${encodeURIComponent(messageId!)}${remote ? '?remote=1' : ''}`),
     enabled: !!accountId && !!messageId,
     staleTime: 5 * 60_000,
+    retry: 1,
+  });
+}
+
+/** Header einer Nachricht samt Analyse – wird erst geladen, wenn der Dialog offen ist */
+export function useMessageHeaders(accountId: string, messageId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: keys.messageHeaders(accountId, messageId),
+    queryFn: () => api.get<HeaderAnalysisDTO>(`${acc(accountId)}/messages/${encodeURIComponent(messageId)}/headers`),
+    enabled,
+    staleTime: 10 * 60_000,
     retry: 1,
   });
 }

@@ -22,6 +22,8 @@ export interface ParsedMessage {
   html: string | null;
   text: string | null;
   attachments: ParsedAttachment[];
+  /** unveränderter Header-Block der Rohnachricht (für Header-Ansicht und Spam-Analyse) */
+  headers: string;
 }
 
 function flattenAddresses(input: AddressObject | AddressObject[] | undefined): AddressDTO[] {
@@ -36,6 +38,15 @@ function flattenAddresses(input: AddressObject | AddressObject[] | undefined): A
   };
   for (const obj of list) walk(obj.value);
   return out;
+}
+
+/** Header-Block bis zur ersten Leerzeile */
+export function extractHeaderBlock(raw: Buffer): string {
+  const crlf = raw.indexOf('\r\n\r\n');
+  const lf = raw.indexOf('\n\n');
+  const ends = [crlf, lf].filter((i) => i >= 0);
+  const end = ends.length ? Math.min(...ends) : raw.length;
+  return raw.subarray(0, end).toString('utf8');
 }
 
 export async function parseRaw(raw: Buffer): Promise<ParsedMessage> {
@@ -63,6 +74,7 @@ export async function parseRaw(raw: Buffer): Promise<ParsedMessage> {
       cid: a.cid ? a.cid.replace(/^<|>$/g, '') : null,
       content: a.content,
     })),
+    headers: extractHeaderBlock(raw),
   };
 }
 

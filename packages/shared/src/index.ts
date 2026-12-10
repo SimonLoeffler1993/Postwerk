@@ -206,6 +206,58 @@ export interface MessageDTO extends MessageSummaryDTO {
   calendarPartId?: string | null;
 }
 
+/* ---------------------------- Header-Analyse ---------------------------- */
+
+export type HeaderCategory = 'sender' | 'auth' | 'route' | 'spam' | 'list' | 'technical' | 'other';
+
+export interface HeaderLineDTO {
+  name: string;
+  value: string;
+}
+
+export type AuthResult = 'pass' | 'fail' | 'softfail' | 'neutral' | 'none' | 'temperror' | 'permerror' | 'policy';
+
+export interface AuthCheckDTO {
+  result: AuthResult | null;
+  /** geprüfte Domain (smtp.mailfrom, header.d bzw. header.from) */
+  domain?: string;
+}
+
+export interface ReceivedHopDTO {
+  from?: string;
+  by?: string;
+  with?: string;
+  /** ISO-Datum */
+  date?: string;
+  /** Sekunden seit dem vorherigen Hop */
+  delaySec?: number;
+}
+
+export type FindingLevel = 'ok' | 'info' | 'warn' | 'bad';
+
+export interface HeaderFindingDTO {
+  level: FindingLevel;
+  /** Übersetzungsschlüssel unter headers.finding.* */
+  code: string;
+  params?: Record<string, string | number>;
+}
+
+export type HeaderVerdict = 'ok' | 'suspicious' | 'spam';
+
+export interface HeaderAnalysisDTO {
+  /** unveränderter Header-Block */
+  raw: string;
+  /** entfaltete Header in Originalreihenfolge */
+  headers: HeaderLineDTO[];
+  groups: { category: HeaderCategory; headers: HeaderLineDTO[] }[];
+  auth: { spf: AuthCheckDTO; dkim: AuthCheckDTO; dmarc: AuthCheckDTO };
+  spam: { score: number | null; threshold: number | null; flagged: boolean | null; source: string | null };
+  /** Zustellweg, ältester Hop zuerst */
+  hops: ReceivedHopDTO[];
+  findings: HeaderFindingDTO[];
+  verdict: HeaderVerdict;
+}
+
 export interface MessageListDTO {
   items: MessageSummaryDTO[];
   total: number;

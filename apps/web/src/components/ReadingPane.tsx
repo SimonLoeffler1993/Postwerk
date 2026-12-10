@@ -5,6 +5,7 @@ import {
   Download,
   File,
   FileImage,
+  FileSearch,
   FileText,
   Flag,
   Forward,
@@ -34,6 +35,7 @@ import { Avatar, Spinner, useMenu } from './primitives';
 import { MessageFrame, printMessage } from './MessageFrame';
 import { Compose } from './Compose';
 import { InvitationBanner } from './InvitationBanner';
+import { HeaderDialog } from './HeaderDialog';
 
 function addrList(list: AddressDTO[]) {
   return list.map((a) => (a.name ? `${a.name} <${a.address}>` : a.address)).join(', ');
@@ -80,6 +82,7 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
   const { t } = useTranslation();
   const { data: me } = useMe();
   const [remote, setRemote] = useState(false);
+  const [showHeaders, setShowHeaders] = useState(false);
   const q = useMessage(accountId, messageId, remote);
   const flag = useFlagMutation();
   const actions = useMailActions();
@@ -93,7 +96,10 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
   const sender = m?.from[0];
   const known = useContactByEmail(sender?.address, connected);
 
-  useEffect(() => setRemote(false), [messageId]);
+  useEffect(() => {
+    setRemote(false);
+    setShowHeaders(false);
+  }, [messageId]);
 
   // Als gelesen markieren (kurz verzögert, wie in Desktop-Clients)
   useEffect(() => {
@@ -229,6 +235,7 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
                   },
                   ...(contactEntry.length ? ['sep' as const, ...contactEntry] : []),
                   'sep',
+                  { label: t('headers.show'), icon: <FileSearch size={16} />, onClick: () => setShowHeaders(true) },
                   { label: t('reader.print'), icon: <Printer size={16} />, onClick: print },
                 ])
               }
@@ -263,6 +270,7 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
         {m.html ? <MessageFrame html={m.html} plain={plain} onMailto={onMailto} /> : <p className="muted">—</p>}
       </div>
       {menu.element}
+      {showHeaders && <HeaderDialog accountId={accountId} messageId={m.id} subject={m.subject} onClose={() => setShowHeaders(false)} />}
     </div>
   );
 }
