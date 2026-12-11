@@ -130,6 +130,15 @@ export async function resolveSender(ctx: AppContext, userId: string, accountId: 
 }
 
 /** Alle eigenen Adressen (Konten und Identitäten) */
+/** Postfach mit Schreibrecht, zu dem diese Adresse gehört (Hauptadresse oder Identität) */
+export async function accountForAddress(ctx: AppContext, userId: string, address: string): Promise<string | null> {
+  const needle = address.toLowerCase();
+  const hit = (await ctx.accounts.list(userId)).find(
+    (a) => a.access !== 'read' && (a.email.toLowerCase() === needle || a.identities.some((i) => i.email.toLowerCase() === needle)),
+  );
+  return hit?.id ?? null;
+}
+
 export async function myAddresses(ctx: AppContext, userId: string, accountId?: string): Promise<Set<string>> {
   const out = new Set<string>();
   for (const a of await ctx.accounts.list(userId)) {

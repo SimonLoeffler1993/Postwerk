@@ -886,6 +886,26 @@ export const eventSaveSchema = z.object({
   invite: z.object({ accountId: z.string(), identityId: z.string().optional() }).nullable().optional(),
 });
 
+/**
+ * Nur Beginn/Ende eines Termins ändern (Ziehen im Kalender) – alles andere bleibt.
+ * Bei Serien mit scope 'all' wird der Serienbeginn um dieselbe Differenz verschoben.
+ */
+export const eventTimeSchema = z
+  .object({
+    allDay: z.boolean(),
+    start: z.string(),
+    end: z.string(),
+    timezone: z.string().max(100).default('UTC'),
+    scope: z.enum(['all', 'this']).default('all'),
+    recurrenceId: z.string().max(100).nullable().optional(),
+    etag: z.string().optional(),
+    /** Teilnehmer über die Änderung informieren (nur als Organisator) */
+    notify: z.boolean().default(false),
+  })
+  .refine((e) => (e.allDay ? dateRe.test(e.start) && dateRe.test(e.end) : localDateTimeRe.test(e.start) && localDateTimeRe.test(e.end)), 'Ungültige Zeitangabe')
+  .refine((e) => e.end >= e.start, 'Das Ende liegt vor dem Beginn');
+export type EventTimeInput = z.input<typeof eventTimeSchema>;
+
 export const contactInputSchema = z.object({
   fn: z.string().trim().max(500).default(''),
   name: z

@@ -16,7 +16,10 @@ import {
   startOfMonth,
   startOfWeek,
   weekdayNames,
+  parseYmd,
+  ymd,
 } from '../../lib/date';
+import { eventKey, useEventDrag, type DragCompute, type DragPreview, type EventChange } from './useEventDrag';
 
 const HOUR_PX = 48;
 
@@ -24,6 +27,29 @@ export interface ViewProps {
   events: EventInstanceDTO[];
   onEventClick: (e: EventInstanceDTO) => void;
   onCreate: (start: Date, end: Date, allDay: boolean) => void;
+  /** Termin per Ziehen verschoben bzw. in der Länge geändert */
+  onEventChange?: EventChange;
+}
+
+/** Raster beim Ziehen (Minuten) */
+const SNAP_MIN = 15;
+const MIN_PX = 60_000;
+
+/** Ziehen auf eine andere Tageszelle (Monat, Ganztagsleiste): Datum ändern, Uhrzeit und Dauer bleiben */
+function dayCompute(e: EventInstanceDTO, cell: Date): DragCompute {
+  const b = eventBounds(e);
+  const utc = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  return (pe) => {
+    const el = document.elementFromPoint(pe.clientX, pe.clientY)?.closest<HTMLElement>('[data-date]');
+    if (!el?.dataset.date) return null;
+    const delta = Math.round((utc(parseYmd(el.dataset.date)) - utc(cell)) / DAY_MS);
+    return { start: addDays(b.start, delta), end: addDays(b.end, delta), over: el.dataset.date };
+  };
+}
+
+/** CSS-Klassen eines ziehbaren Termins */
+function dragClass(e: EventInstanceDTO, preview: DragPreview | null, enabled: boolean) {
+  return `${enabled && !e.readOnly ? ' draggable' : ''}${preview?.key === eventKey(e) ? ' drag-source' : ''}`;
 }
 
 const sortEvents = (a: EventInstanceDTO, b: EventInstanceDTO) =>
@@ -49,8 +75,9 @@ function EventTitle({ e }: { e: EventInstanceDTO }) {
 
 /* --------------------------------- Monat --------------------------------- */
 
-export function MonthView({ anchor, events, onEventClick, onCreate, onDayClick }: ViewProps & { anchor: Date; onDayClick: (d: Date) => void }) {
+export function MonthView({ anchor, events, onEventClick, onCreate, onEventChange, onDayClick }: ViewProps & { anchor: Date; onDayClick: (d: Date) => void }) {
   const { t } = useTranslation();
+  const drag = useEventDrag(onEventChange);
   const today = new Date();
   const start = startOfWeek(startOfMonth(anchor));
   const days = Array.from({ length: 42 }, (_, i) => addDays(start, i));
@@ -75,7 +102,8 @@ export function MonthView({ anchor, events, onEventClick, onCreate, onDayClick }
               return (
                 <div
                   key={d.toISOString()}
-                  className={`cal-cell${out ? ' out' : ''}${sameDay(d, today) ? ' today' : ''}`}
+                  data-date={ymd(d)}
+                  className={`cal-cell${out ? ' out' : ''}${sameDay(d, today) ? ' today' : ''}${drag.preview?.over === ymd(d) ? ' drop-target' : ''}`}
                   onDoubleClick={(ev) => {
                     if (ev.target !== ev.currentTarget) return;
                     const s = new Date(d);
@@ -89,9 +117,10 @@ export function MonthView({ anchor, events, onEventClick, onCreate, onDayClick }
                   {list.slice(0, MAX).map((e) => (
                     <button
                       key={`${e.id}-${e.recurrenceId ?? ''}`}
-                      className={`${eventClass(e)} chip-${e.allDay ? 'allday' : 'timed'}`}
+                      className={`${eventClass(e)} chip-${e.allDay ? 'allday' : 'timed'}${dragClass(e, drag.preview, drag.enabled)}`}
                       style={{ '--ev-color': e.color } as React.CSSProperties}
-                      onClick={() => onEventClick(e)}
+                      onPointerDown={(pe) => drag.begin(pe, e, 'day', dayCompute(e, d))}
+                      onClick={() => !drag.suppressClick() && onEventClick(e)}
                       title={e.title}
                     >
                       {!e.allDay && <span className="ev-time">{fmtTime(eventBounds(e).start)}</span>}
@@ -169,10 +198,44 @@ const inAllDayRow = (e: EventInstanceDTO) => {
   return b.end.getTime() - b.start.getTime() >= DAY_MS;
 };
 
-export function TimeGrid({ days, events, onEventClick, onCreate, onDayClick }: ViewProps & { days: Date[]; onDayClick?: (d: Date) => void }) {
+export function TimeGrid({ days, events, onEventClick, onCreate, onEventChange, onDayClick }: ViewProps & { days: Date[]; onDayClick?: (d: Date) => void }) {
   const { t } = useTranslation();
   const now = useNow();
   const scroller = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const drag = useEventDrag(onEventChange);
+  const preview = drag.preview && drag.preview.mode !== 'day' ? drag.preview : null;
+
+  /** Ziehen im Zeitraster: verschieben (auch auf andere Tage) oder Beginn/Ende ändern, Raster 15 min */
+  const timeCompute = (e: EventInstanceDTO, col: number, mode: 'move' | 'resize-start' | 'resize-end', down: React.PointerEvent): DragCompute => {
+    const b = eventBounds(e);
+    const duration = b.end.getTime() - b.start.getTime();
+    const y0 = down.clientY - (body.current?.getBoundingClientRect().top ?? 0);
+    let target = col;
+    return (pe) => {
+      const sc = scroller.current;
+      const el = body.current;
+      if (!sc || !el) return null;
+      // am Rand automatisch scrollen
+      const sr = sc.getBoundingClientRect();
+      if (pe.clientY < sr.top + 32) sc.scrollTop -= 16;
+      else if (pe.clientY > sr.bottom - 32) sc.scrollTop += 16;
+      const dy = pe.clientY - el.getBoundingClientRect().top - y0;
+      const dm = Math.round(((dy / HOUR_PX) * 60) / SNAP_MIN) * SNAP_MIN;
+      if (mode === 'resize-start') {
+        const start = Math.min(b.start.getTime() + dm * MIN_PX, b.end.getTime() - SNAP_MIN * MIN_PX);
+        return { start: new Date(start), end: b.end };
+      }
+      if (mode === 'resize-end') {
+        const end = Math.max(b.end.getTime() + dm * MIN_PX, b.start.getTime() + SNAP_MIN * MIN_PX);
+        return { start: b.start, end: new Date(end) };
+      }
+      const over = document.elementFromPoint(pe.clientX, pe.clientY)?.closest<HTMLElement>('[data-col]');
+      if (over?.dataset.col) target = Number(over.dataset.col);
+      const start = new Date(addDays(b.start, target - col).getTime() + dm * MIN_PX);
+      return { start, end: new Date(start.getTime() + duration) };
+    };
+  };
   const hours = Array.from({ length: 24 }, (_, h) => h);
 
   useEffect(() => {
@@ -199,15 +262,17 @@ export function TimeGrid({ days, events, onEventClick, onCreate, onDayClick }: V
         {allDay.map((list, i) => (
           <div
             key={i}
-            className="cal-allday-cell"
+            data-date={ymd(days[i])}
+            className={`cal-allday-cell${drag.preview?.over === ymd(days[i]) ? ' drop-target' : ''}`}
             onDoubleClick={(ev) => ev.target === ev.currentTarget && onCreate(days[i], addDays(days[i], 1), true)}
           >
             {list.map((e) => (
               <button
                 key={`${e.id}-${e.recurrenceId ?? ''}`}
-                className={`${eventClass(e)} chip-allday`}
+                className={`${eventClass(e)} chip-allday${dragClass(e, drag.preview, drag.enabled)}`}
                 style={{ '--ev-color': e.color } as React.CSSProperties}
-                onClick={() => onEventClick(e)}
+                onPointerDown={(pe) => drag.begin(pe, e, 'day', dayCompute(e, days[i]))}
+                onClick={() => !drag.suppressClick() && onEventClick(e)}
                 title={e.title}
               >
                 <span className="ev-title">
@@ -219,7 +284,7 @@ export function TimeGrid({ days, events, onEventClick, onCreate, onDayClick }: V
         ))}
       </div>
       <div className="cal-grid-scroll" ref={scroller}>
-        <div className="cal-grid-body" style={{ ...cols, height: 24 * HOUR_PX }}>
+        <div className="cal-grid-body" ref={body} style={{ ...cols, height: 24 * HOUR_PX }}>
           <div className="cal-hours">
             {hours.map((h) => (
               <span key={h} style={{ top: h * HOUR_PX }}>
@@ -230,9 +295,10 @@ export function TimeGrid({ days, events, onEventClick, onCreate, onDayClick }: V
           {days.map((d, i) => (
             <div
               key={d.toISOString()}
+              data-col={i}
               className="cal-col"
               onClick={(ev) => {
-                if (ev.target !== ev.currentTarget) return;
+                if (ev.target !== ev.currentTarget || drag.suppressClick()) return;
                 const rect = ev.currentTarget.getBoundingClientRect();
                 const minutes = Math.floor(((ev.clientY - rect.top) / HOUR_PX) * 2) * 30;
                 const s = new Date(startOfDay(d).getTime() + minutes * 60_000);
@@ -242,7 +308,7 @@ export function TimeGrid({ days, events, onEventClick, onCreate, onDayClick }: V
               {timed[i].map((p) => (
                 <button
                   key={`${p.e.id}-${p.e.recurrenceId ?? ''}`}
-                  className={`${eventClass(p.e)} cal-block`}
+                  className={`${eventClass(p.e)} cal-block${dragClass(p.e, drag.preview, drag.enabled)}`}
                   style={
                     {
                       '--ev-color': p.e.color,
@@ -252,9 +318,21 @@ export function TimeGrid({ days, events, onEventClick, onCreate, onDayClick }: V
                       width: `calc(${100 / p.cols}% - 4px)`,
                     } as React.CSSProperties
                   }
-                  onClick={() => onEventClick(p.e)}
+                  onPointerDown={(pe) => drag.begin(pe, p.e, 'move', timeCompute(p.e, i, 'move', pe))}
+                  onClick={() => !drag.suppressClick() && onEventClick(p.e)}
                   title={`${fmtTime(p.start)} – ${fmtTime(p.end)} ${p.e.title}`}
                 >
+                  {drag.enabled && !p.e.readOnly && (
+                    <>
+                      {/* Griffe zum Ändern von Beginn bzw. Ende (nur dort, wo der Termin auch beginnt/endet) */}
+                      {sameDay(p.start, d) && (
+                        <span className="ev-resize top" aria-hidden onPointerDown={(pe) => drag.begin(pe, p.e, 'resize-start', timeCompute(p.e, i, 'resize-start', pe))} />
+                      )}
+                      {p.end.getTime() <= addDays(startOfDay(d), 1).getTime() && (
+                        <span className="ev-resize bottom" aria-hidden onPointerDown={(pe) => drag.begin(pe, p.e, 'resize-end', timeCompute(p.e, i, 'resize-end', pe))} />
+                      )}
+                    </>
+                  )}
                   <span className="ev-title">
                     <EventTitle e={p.e} />
                   </span>
@@ -266,11 +344,32 @@ export function TimeGrid({ days, events, onEventClick, onCreate, onDayClick }: V
                   {p.height > 54 && p.e.location && <span className="ev-loc">{p.e.location}</span>}
                 </button>
               ))}
+              {preview && <DragGhost preview={preview} day={d} />}
               {sameDay(d, now) && <span className="cal-now" style={{ top: ((now.getHours() * 60 + now.getMinutes()) * HOUR_PX) / 60 }} />}
             </div>
           ))}
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Vorschau eines gezogenen Termins im Zeitraster (Abschnitt dieses Tages) */
+function DragGhost({ preview, day }: { preview: DragPreview; day: Date }) {
+  const s0 = startOfDay(day).getTime();
+  const from = Math.max(preview.start.getTime(), s0);
+  const to = Math.min(preview.end.getTime(), s0 + DAY_MS);
+  if (to <= from && !(preview.start.getTime() === preview.end.getTime() && sameDay(preview.start, day))) return null;
+  const top = ((from - s0) / MIN_PX) * (HOUR_PX / 60);
+  const height = Math.max(((to - from) / MIN_PX) * (HOUR_PX / 60), 20);
+  return (
+    <div className="cal-event cal-block drag-preview" style={{ '--ev-color': preview.event.color, top, height: height - 2, left: 2, width: 'calc(100% - 4px)' } as React.CSSProperties}>
+      <span className="ev-time">
+        {fmtTime(preview.start)} – {fmtTime(preview.end)}
+      </span>
+      <span className="ev-title">
+        <EventTitle e={preview.event} />
+      </span>
     </div>
   );
 }

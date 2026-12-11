@@ -208,7 +208,7 @@ describe('Kalender & Kontakte über die HTTP-API', () => {
   let personal = '';
   let shared = '';
 
-  const req = async (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, payload?: unknown) => {
+  const req = async (method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, payload?: unknown) => {
     const res = await app.inject({ method, url, payload: payload as never, headers: { cookie, ...(method !== 'GET' ? { 'x-csrf-token': csrf } : {}) } });
     return { status: res.statusCode, body: res.body ? JSON.parse(res.body) : null };
   };
@@ -301,6 +301,98 @@ describe('Kalender & Kontakte über die HTTP-API', () => {
     expect((await req('GET', '/api/calendars/events?from=2026-06-01T00:00:00Z&to=2026-06-08T00:00:00Z')).body).toHaveLength(0);
   });
 
+  it('Ziehen im Kalender: nur die Zeit ändern, alles andere bleibt', async () => {
+    const range = '?from=2026-08-01T00:00:00Z&to=2026-08-31T00:00:00Z';
+    const sentBefore = eas.sent.length;
+    const created = await req('POST', `/api/calendars/${personal}/events`, {
+      event: {
+        title: 'Workshop',
+        allDay: false,
+        start: '2026-08-03T10:00',
+        end: '2026-08-03T11:00',
+        timezone: 'Europe/Berlin',
+        location: 'Raum 1',
+        description: 'Agenda folgt',
+        reminderMinutes: 30,
+        attendees: [{ address: 'bernd@example.org', name: 'Bernd' }],
+      },
+      invite: { accountId },
+    });
+    const id = created.body.event.id;
+    expect(eas.sent.length).toBe(sentBefore + 1);
+
+    // verschieben ohne Benachrichtigung
+    const moved = await req('PATCH', `/api/calendars/${personal}/events/${id}/time`, {
+      allDay: false,
+      start: '2026-08-04T14:15',
+      end: '2026-08-04T16:00',
+      timezone: 'Europe/Berlin',
+    });
+    expect(moved.status).toBe(200);
+    expect(moved.body.event).toMatchObject({
+      start: '2026-08-04T12:15:00.000Z',
+      end: '2026-08-04T14:00:00.000Z',
+      title: 'Workshop',
+      location: 'Raum 1',
+      description: 'Agenda folgt',
+      reminderMinutes: 30,
+      attendees: [{ address: 'bernd@example.org', name: 'Bernd' }],
+    });
+    expect(eas.sent.length).toBe(sentBefore + 1);
+    // mit Benachrichtigung: Update an die Teilnehmer über das Postfach des Organisators
+    const again = await req('PATCH', `/api/calendars/${personal}/events/${id}/time`, {
+      allDay: false,
+      start: '2026-08-05T09:00',
+      end: '2026-08-05T10:00',
+      timezone: 'Europe/Berlin',
+      notify: true,
+    });
+    expect(again.body.inviteError).toBeUndefined();
+    expect(eas.sent.length).toBe(sentBefore + 2);
+    expect(eas.sent.at(-1)!.mime).toMatch(/method=REQUEST/);
+    expect((await req('PATCH', `/api/calendars/${personal}/events/${id}/time`, { allDay: false, start: '2026-08-05T11:00', end: '2026-08-05T10:00' })).status).toBe(400);
+    await req('DELETE', `/api/calendars/${personal}/events/${id}`);
+
+    // Serie: nur dieser Termin bzw. alle (Serienbeginn um dieselbe Differenz verschoben)
+    const series = await req('POST', `/api/calendars/${personal}/events`, {
+      event: { title: 'Daily', allDay: false, start: '2026-08-10T09:00', end: '2026-08-10T09:15', timezone: 'Europe/Berlin', recurrence: { freq: 'DAILY', interval: 1, count: 3 } },
+    });
+    const sid = series.body.event.id;
+    const one = await req('PATCH', `/api/calendars/${personal}/events/${sid}/time`, {
+      allDay: false,
+      start: '2026-08-11T13:00',
+      end: '2026-08-11T13:30',
+      timezone: 'Europe/Berlin',
+      scope: 'this',
+      recurrenceId: '2026-08-11T09:00:00',
+    });
+    expect(one.status).toBe(200);
+    const starts = async () => (await req('GET', `/api/calendars/events${range}`)).body.map((e: { start: string; end: string }) => [e.start, e.end]);
+    expect(await starts()).toEqual([
+      ['2026-08-10T07:00:00.000Z', '2026-08-10T07:15:00.000Z'],
+      ['2026-08-11T11:00:00.000Z', '2026-08-11T11:30:00.000Z'],
+      ['2026-08-12T07:00:00.000Z', '2026-08-12T07:15:00.000Z'],
+    ]);
+    const all = await req('PATCH', `/api/calendars/${personal}/events/${sid}/time`, {
+      allDay: false,
+      start: '2026-08-13T10:00',
+      end: '2026-08-13T10:30',
+      timezone: 'Europe/Berlin',
+      scope: 'all',
+      recurrenceId: '2026-08-12T09:00:00',
+    });
+    expect(all.status).toBe(200);
+    // dritter Termin 12.8. 09:00 → 13.8. 10:00: +1 Tag +1 h, Dauer 30 min
+    expect(all.body.event).toMatchObject({ start: '2026-08-11T08:00:00.000Z', end: '2026-08-11T08:30:00.000Z', title: 'Daily', recurrence: { freq: 'DAILY', count: 3 } });
+    await req('DELETE', `/api/calendars/${personal}/events/${sid}`);
+
+    // ganztägig auf einen anderen Tag
+    const day = await req('POST', `/api/calendars/${personal}/events`, { event: { title: 'Urlaub', allDay: true, start: '2026-08-20', end: '2026-08-22' } });
+    const dmoved = await req('PATCH', `/api/calendars/${personal}/events/${day.body.event.id}/time`, { allDay: true, start: '2026-08-24', end: '2026-08-26' });
+    expect(dmoved.body.event).toMatchObject({ allDay: true, start: '2026-08-24', end: '2026-08-26', title: 'Urlaub' });
+    await req('DELETE', `/api/calendars/${personal}/events/${day.body.event.id}`);
+  });
+
   it('unveränderte Kalender werden nicht erneut abgefragt (ctag)', async () => {
     const before = nc.reports;
     await req('GET', '/api/calendars/events?from=2026-07-01T00:00:00Z&to=2026-07-08T00:00:00Z');
@@ -313,6 +405,14 @@ describe('Kalender & Kontakte über die HTTP-API', () => {
   it('schreibgeschützte Kalender und ungültige IDs', async () => {
     const r = await req('POST', `/api/calendars/${shared}/events`, { event: { title: 'X', allDay: true, start: '2026-06-01', end: '2026-06-02' } });
     expect(r.status).toBe(403);
+    // Termin in Bobs geteiltem Kalender lässt sich nicht verschieben
+    nc.calendars.get('shared_by_bob')!.objects.set('bob.ics', {
+      etag: '"b1"',
+      data: ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:bob', 'DTSTAMP:20260101T000000Z', 'DTSTART;VALUE=DATE:20260601', 'DTEND;VALUE=DATE:20260602', 'SUMMARY:Bob', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n'),
+    });
+    const bobId = Buffer.from(nc.davHref('cal', 'shared_by_bob', 'bob.ics')).toString('base64url');
+    expect((await req('PATCH', `/api/calendars/${shared}/events/${bobId}/time`, { allDay: true, start: '2026-06-03', end: '2026-06-04' })).status).toBe(403);
+    nc.calendars.get('shared_by_bob')!.objects.delete('bob.ics');
     const foreign = Buffer.from('/remote.php/dav/calendars/someone-else/personal/').toString('base64url');
     expect((await req('GET', `/api/calendars/${foreign}/events/xyz`)).status).toBe(404);
   });

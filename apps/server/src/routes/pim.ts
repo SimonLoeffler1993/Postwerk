@@ -5,18 +5,22 @@ import {
   davAccountInputSchema,
   davAccountUpdateSchema,
   eventSaveSchema,
+  eventTimeSchema,
   invitationRespondSchema,
   pimSettingsSchema,
   type AddressDTO,
+  type EventDTO,
+  type EventInput,
 } from '@postwerk/shared';
 import { authGuard, requireUser, type AppContext } from '../context.js';
 import { parse } from '../lib/validate.js';
-import { badRequest } from '../lib/errors.js';
+import { badRequest, HttpError } from '../lib/errors.js';
 import type { PimSources } from '../services/dav/sources.js';
 import type { DavAccountService } from '../services/dav/accounts.js';
 import type { CalendarService } from '../services/nextcloud/calendar.js';
 import type { ContactsService } from '../services/nextcloud/contacts.js';
-import { myAddresses, resolveSender, type InvitationService } from '../services/nextcloud/invitations.js';
+import { accountForAddress, myAddresses, resolveSender, type InvitationService } from '../services/nextcloud/invitations.js';
+import { shiftSeries } from '../services/nextcloud/shift.js';
 import { attendeesOf, organizerOf } from '../services/nextcloud/ical.js';
 
 interface Deps {
@@ -99,15 +103,19 @@ export default async function pimRoutes(app: FastifyInstance, { ctx, pim, davAcc
     return { event, inviteError };
   });
 
-  app.put<EventParams>('/api/calendars/:cal/events/:id', async (req) => {
-    const user = requireUser(req);
-    const body = parse(eventSaveSchema.and(z.object({ etag: z.string().optional() })), req.body);
-    const mine = await myAddresses(ctx, user.id);
-    const current = await calendar.get(user.id, req.params.cal, req.params.id);
+  /** Termin ändern und – als Organisator – Teilnehmer benachrichtigen (PUT und Ziehen im Kalender) */
+  const updateWithInvites = async (
+    userId: string,
+    calId: string,
+    id: string,
+    body: Omit<z.infer<typeof eventSaveSchema>, 'event'> & { event: EventInput; etag?: string },
+    current: EventDTO,
+  ) => {
+    const mine = await myAddresses(ctx, userId);
     // Termine anderer Organisatoren: Organisator nicht ersetzen, keine Einladungen senden
     const foreign = !!current.organizer && !mine.has(current.organizer.address.toLowerCase());
-    const sender = body.invite && !foreign ? await resolveSender(ctx, user.id, body.invite.accountId, body.invite.identityId, current.organizer?.address) : null;
-    const { event, result } = await calendar.update(user.id, req.params.cal, req.params.id, body.event, {
+    const sender = body.invite && !foreign ? await resolveSender(ctx, userId, body.invite.accountId, body.invite.identityId, current.organizer?.address) : null;
+    const { event, result } = await calendar.update(userId, calId, id, body.event, {
       scope: body.scope,
       recurrenceId: body.recurrenceId,
       organizer: sender,
@@ -118,11 +126,52 @@ export default async function pimRoutes(app: FastifyInstance, { ctx, pim, davAcc
     if (sender && body.invite && (result.needsInvite || result.removedAttendees.length)) {
       inviteError = await trySend(() =>
         result.needsInvite
-          ? invitations.sendInvites(user.id, { accountId: body.invite!.accountId, from: sender }, result.cal, { isUpdate: true, removed: result.removedAttendees })
-          : invitations.sendCancel(user.id, { accountId: body.invite!.accountId, from: sender }, result.cal, result.removedAttendees),
+          ? invitations.sendInvites(userId, { accountId: body.invite!.accountId, from: sender }, result.cal, { isUpdate: true, removed: result.removedAttendees })
+          : invitations.sendCancel(userId, { accountId: body.invite!.accountId, from: sender }, result.cal, result.removedAttendees),
       );
     }
     return { event, inviteError };
+  };
+
+  app.put<EventParams>('/api/calendars/:cal/events/:id', async (req) => {
+    const user = requireUser(req);
+    const body = parse(eventSaveSchema.and(z.object({ etag: z.string().optional() })), req.body);
+    const current = await calendar.get(user.id, req.params.cal, req.params.id);
+    return updateWithInvites(user.id, req.params.cal, req.params.id, body, current);
+  });
+
+  /** Nur Beginn/Ende ändern (Verschieben bzw. Länge ändern per Ziehen) – alle übrigen Angaben bleiben */
+  app.patch<EventParams>('/api/calendars/:cal/events/:id/time', async (req) => {
+    const user = requireUser(req);
+    const t = parse(eventTimeSchema, req.body);
+    const series = await calendar.get(user.id, req.params.cal, req.params.id);
+    const isSeries = !!series.recurrence || !!series.recurrenceCustom;
+    const occurrenceRid = isSeries ? (t.recurrenceId ?? null) : null;
+    const current = occurrenceRid ? await calendar.get(user.id, req.params.cal, req.params.id, occurrenceRid) : series;
+    if (current.readOnly) throw new HttpError(403, 'Dieser Kalender ist schreibgeschützt', 'forbidden');
+
+    let time = { allDay: t.allDay, start: t.start, end: t.end, timezone: t.timezone };
+    // ganze Serie: Serienbeginn um dieselbe (Wanduhr-)Differenz verschieben wie den gezogenen Einzeltermin
+    if (isSeries && t.scope === 'all' && occurrenceRid) time = shiftSeries(series, current, time);
+
+    const scope = isSeries && t.scope === 'this' && occurrenceRid ? 'this' : 'all';
+    const event: EventInput = {
+      title: current.title,
+      location: current.location,
+      description: current.description,
+      reminderMinutes: current.reminderMinutes,
+      attendees: current.attendees.map((a) => ({ address: a.address, name: a.name, role: a.role })),
+      ...time,
+    };
+    // Absender für Benachrichtigungen: Postfach mit der Adresse des Organisators
+    const accountId = t.notify && current.organizer && current.attendees.length ? await accountForAddress(ctx, user.id, current.organizer.address) : null;
+    return updateWithInvites(
+      user.id,
+      req.params.cal,
+      req.params.id,
+      { event, scope, recurrenceId: scope === 'this' ? occurrenceRid : null, etag: t.etag, invite: accountId ? { accountId } : null },
+      current,
+    );
   });
 
   app.delete<EventParams & { Querystring: { scope?: string; recurrenceId?: string; notify?: string } }>('/api/calendars/:cal/events/:id', async (req) => {

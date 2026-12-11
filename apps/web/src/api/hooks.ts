@@ -21,6 +21,7 @@ import type {
   PimStatusDTO,
   DavAccountDTO,
   DavAccountUpdate,
+  EventTimeInput,
   MailboxDTO,
   MeDTO,
   HeaderAnalysisDTO,
@@ -445,6 +446,32 @@ export function useSaveEvent() {
       id
         ? api.put<{ event: EventDTO; inviteError?: string }>(`${calUrl(calId)}/${encodeURIComponent(id)}`, body)
         : api.post<{ event: EventDTO; inviteError?: string }>(calUrl(calId), body),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['events'] });
+      void qc.invalidateQueries({ queryKey: ['event'] });
+    },
+  });
+}
+
+/** Nur Beginn/Ende eines Termins ändern (Ziehen im Kalender), sofort in der Ansicht übernommen */
+export function useMoveEvent() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ calId, id, body }: { calId: string; id: string; recurrenceId: string | null; body: EventTimeInput }) =>
+      api.patch<{ event: EventDTO; inviteError?: string }>(`${calUrl(calId)}/${encodeURIComponent(id)}/time`, body),
+    onMutate: async ({ calId, id, recurrenceId, body }) => {
+      await qc.cancelQueries({ queryKey: ['events'] });
+      const before = qc.getQueriesData<EventInstanceDTO[]>({ queryKey: ['events'] });
+      // Ganztägig: Datumsangaben, sonst ISO-Zeitpunkte (wie vom Server geliefert)
+      const iso = (v: string) => (body.allDay ? v : new Date(v).toISOString());
+      qc.setQueriesData<EventInstanceDTO[]>({ queryKey: ['events'] }, (list) =>
+        list?.map((e) => (e.calendarId === calId && e.id === id && e.recurrenceId === recurrenceId ? { ...e, start: iso(body.start), end: iso(body.end) } : e)),
+      );
+      return { before };
+    },
+    onError: (_e, _v, ctx) => {
+      for (const [key, data] of ctx?.before ?? []) qc.setQueryData(key, data);
+    },
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: ['events'] });
       void qc.invalidateQueries({ queryKey: ['event'] });
