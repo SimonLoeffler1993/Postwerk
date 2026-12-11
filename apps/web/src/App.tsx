@@ -7,6 +7,8 @@ import { AuthPage } from './pages/AuthPage';
 import { MailPage } from './pages/MailPage';
 import { ContactsPage } from './pages/ContactsPage';
 import { CalendarPage } from './pages/CalendarPage';
+import { MessageWindowPage } from './pages/MessageWindowPage';
+import { isMessageWindow } from './lib/mail';
 import { DialogHost, Spinner, Toasts } from './components/primitives';
 import { RealtimeConnection } from './lib/realtime';
 import { applyTheme } from './lib/theme';
@@ -71,9 +73,7 @@ export function App() {
         <Route
           path="/mail/:accountId?/:mailbox?/:messageId?"
           element={
-            <Authed>
-              <MailPage />
-            </Authed>
+            <Authed>{isMessageWindow() ? <MessageWindowPage /> : <MailPage />}</Authed>
           }
         />
         <Route

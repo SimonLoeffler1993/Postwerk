@@ -22,7 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ContactDTO, ContactInput } from '@postwerk/shared';
-import { useAddressbooks, useContact, useContacts, useDeleteContact, useNextcloud, useSaveContact } from '../api/hooks';
+import { useAddressbooks, useContact, useContacts, useDeleteContact, usePim, useSaveContact } from '../api/hooks';
 import { TitleBar } from '../components/TitleBar';
 import { AppSwitcher } from '../components/AppSwitcher';
 import { SettingsDialog } from '../components/SettingsDialog';
@@ -30,7 +30,7 @@ import { PimNotConnected } from '../components/PimNotConnected';
 import { Avatar, Spinner } from '../components/primitives';
 import { confirmDialog, toast } from '../store/ui';
 import { useIsMobile } from '../lib/useIsMobile';
-import { useComposeTo } from '../lib/pim';
+import { useComposeTo, groupBySource } from '../lib/pim';
 import { locale } from '../lib/format';
 
 const ALL = 'all';
@@ -58,8 +58,8 @@ export function ContactsPage() {
   const navigate = useNavigate();
   const { book = ALL, contactId } = useParams();
   const isMobile = useIsMobile();
-  const nc = useNextcloud();
-  const connected = !!nc.data?.connected;
+  const pim = usePim();
+  const connected = !!pim.data?.contacts;
   const books = useAddressbooks(connected);
   const contacts = useContacts(connected);
   const [q, setQ] = useState('');
@@ -71,8 +71,8 @@ export function ContactsPage() {
 
   const defaultBook = useMemo(() => {
     const writable = books.data?.filter((b) => !b.readOnly) ?? [];
-    return writable.find((b) => b.id === nc.data?.settings.pim.defaultAddressbook) ?? writable[0];
-  }, [books.data, nc.data]);
+    return writable.find((b) => b.id === pim.data?.settings.defaultAddressbook) ?? writable[0];
+  }, [books.data, pim.data]);
 
   const visible = useMemo(() => {
     const needle = q.trim().toLocaleLowerCase();
@@ -101,7 +101,7 @@ export function ContactsPage() {
   return (
     <div className="app">
       <TitleBar section="contacts" sideSwitch={connected} />
-      {!nc.data ? (
+      {!pim.data ? (
         <div className="center-fill">
           <Spinner large />
         </div>
@@ -135,7 +135,9 @@ export function ContactsPage() {
                 <span className="f-name">{t('contacts.all')}</span>
                 <span className="f-count muted">{contacts.data?.length ?? ''}</span>
               </div>
-              {books.data?.map((b) => (
+              {groupBySource(books.data ?? []).flatMap(([source, list], _i, all) => [
+                ...(all.length > 1 ? [<div key={`src:${source}`} className="nav-section-title">{source}</div>] : []),
+                ...list.map((b) => (
                 <div
                   key={b.id}
                   className={`folder${book === b.id ? ' selected' : ''}`}
@@ -155,7 +157,8 @@ export function ContactsPage() {
                     </span>
                   )}
                 </div>
-              ))}
+                )),
+              ])}
             </nav>
           <AppSwitcher section="contacts" variant="rail" />
           </aside>

@@ -80,7 +80,7 @@ describe('„Alle Posteingänge“ über die HTTP-API', () => {
         expect(res.statusCode).toBe(200);
         return { cookie: String(res.headers['set-cookie']).split(';')[0], csrf: JSON.parse(res.body).csrfToken };
       };
-      const call = async (s: Session, method: 'GET' | 'POST', url: string, payload?: unknown) => {
+      const call = async (s: Session, method: 'GET' | 'POST' | 'PUT', url: string, payload?: unknown) => {
         const res = await app.inject({ method, url, payload: payload as never, headers: { cookie: s.cookie, ...(method !== 'GET' ? { 'x-csrf-token': s.csrf } : {}) } });
         return { status: res.statusCode, body: res.body ? JSON.parse(res.body) : null };
       };
@@ -121,6 +121,13 @@ describe('„Alle Posteingänge“ über die HTTP-API', () => {
       expect(single.body.items.map((m: { subject: string }) => m.subject)).toEqual(['Älter', 'Neuester']);
       expect((await call(admin, 'GET', `/api/accounts/${a1}/messages?mailbox=1&sort=groesse`)).status).toBe(400);
       expect((await call(admin, 'GET', `/api/accounts/${a1}/messages?mailbox=1&dir=hoch`)).status).toBe(400);
+
+      // Reihenfolge der Postfächer: pro Benutzer, fremde/unbekannte IDs werden ignoriert
+      const ordered = await call(admin, 'PUT', '/api/accounts/order', { ids: ['unbekannt', a2, a1] });
+      expect(ordered.body.map((a: { id: string }) => a.id)).toEqual([a2, a1]);
+      expect((await call(admin, 'GET', '/api/accounts')).body.map((a: { id: string }) => a.id)).toEqual([a2, a1]);
+      expect((await call(admin, 'GET', '/api/auth/me')).body.prefs.accountOrder).toEqual([a2, a1]);
+      expect((await call(bernd, 'PUT', '/api/accounts/order', { ids: [a1] })).body).toEqual([]);
 
       // Bernd hat keinen Zugriff auf Annas Postfächer
       const foreign = await call(bernd, 'GET', `/api/messages/unified?${src([a1, a2])}`);

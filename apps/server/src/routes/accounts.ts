@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { randomBytes } from 'node:crypto';
-import { accountColorSchema, accountInputSchema, accountSharesSchema, identityInputSchema, type AccountInput, type EasConfig } from '@postwerk/shared';
+import { accountColorSchema, accountInputSchema, accountOrderSchema, accountSharesSchema, identityInputSchema, type AccountInput, type EasConfig } from '@postwerk/shared';
 import { authGuard, requireUser, type AppContext } from '../context.js';
 import { parse } from '../lib/validate.js';
 import { badRequest, mailServerError } from '../lib/errors.js';
@@ -48,6 +48,18 @@ export default async function accountRoutes(app: FastifyInstance, { ctx }: { ctx
   };
 
   app.get('/api/accounts', async (req) => ctx.accounts.list(requireUser(req).id));
+
+  /** Reihenfolge der Postfächer festlegen (pro Benutzer, auch für freigegebene Postfächer) */
+  app.put('/api/accounts/order', async (req) => {
+    const user = requireUser(req);
+    const { ids } = parse(accountOrderSchema, req.body);
+    const allowed = new Set((await ctx.accounts.listRecords(user.id)).map((a) => a.id));
+    const order = [...new Set(ids)].filter((id) => allowed.has(id));
+    await ctx.users.setPrefs(user.id, { accountOrder: order });
+    // eigene Postfächer zusätzlich in sort_order (Vorgabe, solange keine eigene Reihenfolge gespeichert ist)
+    await ctx.accounts.reorder(user.id, order);
+    return ctx.accounts.list(user.id);
+  });
 
   /** Gruppen zur Auswahl beim Freigeben (ohne Mitgliederlisten) */
   app.get('/api/groups', async () =>
@@ -100,13 +112,6 @@ export default async function accountRoutes(app: FastifyInstance, { ctx }: { ctx
     await ctx.accounts.delete(user.id, req.params.id);
     for (const uid of affected) ctx.hub.send(uid, { type: 'accounts.changed' });
     return { ok: true };
-  });
-
-  app.put('/api/accounts/order', async (req) => {
-    const user = requireUser(req);
-    const { ids } = parse(z.object({ ids: z.array(z.string()) }), req.body);
-    await ctx.accounts.reorder(user.id, ids);
-    return ctx.accounts.list(user.id);
   });
 
   app.patch<{ Params: { id: string } }>('/api/accounts/:id/color', async (req) => {

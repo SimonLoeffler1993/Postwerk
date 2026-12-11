@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import type { AddressDTO, AttachmentDTO, MessageDTO } from '@postwerk/shared';
-import { accountUrl, useAddressbooks, useContactByEmail, useMe, useMessage, useFlagMutation, useNextcloud } from '../api/hooks';
+import { accountUrl, useAddressbooks, useContactByEmail, useMe, useMessage, useFlagMutation, usePim } from '../api/hooks';
 import { useMailActions, useMailRoute } from '../lib/mail';
 import { displayName, escapeHtml, formatFullDate, formatSize } from '../lib/format';
 import { toast, useUi } from '../store/ui';
@@ -91,8 +91,8 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
   const menu = useMenu();
   const m = q.data;
   const navigate = useNavigate();
-  const nc = useNextcloud();
-  const connected = !!nc.data?.connected;
+  const pim = usePim();
+  const connected = !!pim.data?.contacts;
   const books = useAddressbooks(connected);
   const sender = m?.from[0];
   const known = useContactByEmail(sender?.address, connected);
@@ -136,7 +136,7 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
 
   const from = m.from[0];
   const defaultBook =
-    books.data?.find((b) => b.id === nc.data?.settings.pim.defaultAddressbook && !b.readOnly) ?? books.data?.find((b) => !b.readOnly);
+    books.data?.find((b) => b.id === pim.data?.settings.defaultAddressbook && !b.readOnly) ?? books.data?.find((b) => !b.readOnly);
   const contact = known.data?.contact ?? null;
   const contactEntry: MenuEntry[] =
     connected && from

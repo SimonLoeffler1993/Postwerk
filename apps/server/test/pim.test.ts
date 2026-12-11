@@ -407,7 +407,7 @@ describe('Kalender & Kontakte über die HTTP-API', () => {
 
   it('Kontakte: anlegen, suchen, ändern, löschen', async () => {
     const books = await req('GET', '/api/addressbooks');
-    expect(books.body).toEqual([{ id: expect.any(String), name: 'Kontakte', readOnly: false }]);
+    expect(books.body).toEqual([{ id: expect.any(String), name: 'Kontakte', readOnly: false, source: 'Nextcloud' }]);
     const book = books.body[0].id;
 
     const created = await req('POST', `/api/addressbooks/${book}/contacts`, {
@@ -438,13 +438,17 @@ describe('Kalender & Kontakte über die HTTP-API', () => {
   });
 
   it('Kalender-Einstellungen teilweise speichern', async () => {
-    const r = await req('PUT', '/api/nextcloud/pim', { hiddenCalendars: [shared], defaultCalendar: personal });
+    const r = await req('PUT', '/api/pim/settings', { hiddenCalendars: [shared], defaultCalendar: personal });
     expect(r.body).toMatchObject({ hiddenCalendars: [shared], defaultCalendar: personal, defaultReminder: 15 });
-    const st = await req('GET', '/api/nextcloud');
-    expect(st.body.settings.pim.hiddenCalendars).toEqual([shared]);
-    // Speichern der allgemeinen Einstellungen ohne pim behält die Kalender-Einstellungen
-    const { pim: _p, ...rest } = st.body.settings;
+    const st = await req('GET', '/api/pim');
+    expect(st.body).toMatchObject({ available: true, calendars: true, contacts: true, nextcloud: true, accounts: [] });
+    expect(st.body.settings.hiddenCalendars).toEqual([shared]);
+    // frühere Adresse funktioniert weiter
+    await req('PUT', '/api/nextcloud/pim', { defaultReminder: 30 });
+    expect((await req('GET', '/api/pim')).body.settings).toMatchObject({ defaultCalendar: personal, defaultReminder: 30 });
+    // Speichern der Nextcloud-Einstellungen lässt die Kalender-Einstellungen unberührt
+    const { pim: _p, ...rest } = (await req('GET', '/api/nextcloud')).body.settings;
     await req('PUT', '/api/nextcloud/settings', rest);
-    expect((await req('GET', '/api/nextcloud')).body.settings.pim.defaultCalendar).toBe(personal);
+    expect((await req('GET', '/api/pim')).body.settings.defaultCalendar).toBe(personal);
   });
 });

@@ -28,7 +28,7 @@ Die Oberfläche orientiert sich an bekannten Office-Programmen (Menüband, Ordne
   - Große Anhänge als Nextcloud-Freigabelink, mit Ablaufdatum, Passwort und Leserechten ([mehr](#nextcloud-freigaben))
   - Identitäten und Signaturen
   - Antworten, Allen antworten, Weiterleiten (inkl. Anhänge)
-- **Kalender & Kontakte** aus der eigenen Nextcloud (CalDAV/CardDAV) ([mehr](#kalender--kontakte)):
+- **Kalender & Kontakte** aus der eigenen Nextcloud und beliebigen CalDAV-/CardDAV-Servern ([mehr](#kalender--kontakte)):
   - Monats-, Wochen-, Tages- und Listenansicht, Serientermine, Erinnerungen
   - Teilnehmer einladen und Einladungen direkt in der Mail annehmen oder ablehnen
   - Adressbuch mit Autovervollständigung im Empfängerfeld, Absender als Kontakt speichern
@@ -220,10 +220,19 @@ gespeichert und beim Trennen wieder widerrufen wird. Das eigene Nextcloud-Passwo
 
 ## Kalender & Kontakte
 
-Mit verbundener Nextcloud erscheinen oben links neben dem Logo die Bereiche **Kalender** und **Kontakte**. Postwerk
-liest und schreibt direkt per CalDAV/CardDAV, es gibt keine eigene Kopie der Daten. Änderungen sind sofort in der
-Nextcloud und auf allen anderen synchronisierten Geräten zu sehen. Eine zusätzliche Anmeldung ist nicht nötig; das
-App-Passwort aus dem Nextcloud-Login gilt auch für Kalender und Kontakte.
+Oben links neben dem Logo liegen die Bereiche **Kalender** und **Kontakte**. Postwerk liest und schreibt direkt per
+CalDAV/CardDAV, es gibt keine eigene Kopie der Daten. Änderungen sind sofort auf dem Server und allen anderen
+synchronisierten Geräten zu sehen.
+
+- **Nextcloud:** Nach dem Verbinden (Einstellungen → Nextcloud) stehen Kalender und Kontakte automatisch zur
+  Verfügung. Eine zusätzliche Anmeldung ist nicht nötig; das App-Passwort aus dem Nextcloud-Login gilt auch hier.
+- **Weitere CalDAV-/CardDAV-Konten:** Unter **Einstellungen → Kalender & Kontakte** lassen sich beliebig viele
+  weitere Server hinzufügen, z.B. Radicale, Baïkal, mailbox.org, iCloud oder Fastmail. Nötig sind nur Server-Adresse,
+  Benutzername und (App-)Passwort; Kalender und Adressbücher findet Postwerk selbst (`/.well-known/caldav`,
+  `current-user-principal`, Home-Sets). Die direkte Adresse eines einzelnen Kalenders oder Adressbuchs funktioniert
+  ebenfalls. Das Passwort wird verschlüsselt gespeichert.
+- Alle Quellen erscheinen zusammen und sind in der Seitenleiste nach Quelle gruppiert. Termine lassen sich auch in
+  einen Kalender eines anderen Servers verschieben. Ist ein Server nicht erreichbar, bleiben die übrigen nutzbar.
 
 - **Kalender:**
   - Alle eigenen und geteilten Kalender mit Termin-Komponente werden angezeigt. Geteilte Kalender ohne Schreibrecht
@@ -244,8 +253,8 @@ App-Passwort aus dem Nextcloud-Login gilt auch für Kalender und Kontakte.
     Telefonnummern, Anschriften, Geburtstag, Website und Notiz.
   - Das Empfängerfeld schlägt Kontakte aus allen Adressbüchern vor.
   - Ein Klick auf den Absender einer Mail bietet *Als Kontakt speichern* bzw. *Kontakt anzeigen*.
-- Standardkalender, Standard-Adressbuch und Standard-Erinnerung lassen sich unter **Einstellungen → Nextcloud**
-  festlegen.
+- Standardkalender, Standard-Adressbuch und Standard-Erinnerung lassen sich unter **Einstellungen → Kalender &
+  Kontakte** festlegen.
 
 ## Exchange ActiveSync
 

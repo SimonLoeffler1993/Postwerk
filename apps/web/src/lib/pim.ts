@@ -36,3 +36,10 @@ export function contactNewUrl(book: string, prefill: { name?: string; email?: st
   const qs = q.toString();
   return `/contacts/${encodeURIComponent(book)}/new${qs ? `?${qs}` : ''}`;
 }
+
+/** Kalender bzw. Adressbücher nach Quelle gruppieren (Reihenfolge der Quellen bleibt erhalten) */
+export function groupBySource<T extends { source: string }>(list: T[]): [string, T[]][] {
+  const groups = new Map<string, T[]>();
+  for (const x of list) groups.set(x.source, [...(groups.get(x.source) ?? []), x]);
+  return [...groups];
+}

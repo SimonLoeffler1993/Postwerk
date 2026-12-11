@@ -56,6 +56,8 @@ export interface UserPrefs {
   requestDeliveryReceipt: boolean;
   /** Umgang mit angeforderten Lesebestätigungen eingehender Mails */
   mdnResponse: MdnResponse;
+  /** Reihenfolge der Postfächer (IDs); nicht enthaltene folgen dahinter */
+  accountOrder: string[];
 }
 
 export type MdnResponse = 'ask' | 'always' | 'never';
@@ -75,6 +77,7 @@ export const DEFAULT_PREFS: UserPrefs = {
   requestReadReceipt: false,
   requestDeliveryReceipt: false,
   mdnResponse: 'ask',
+  accountOrder: [],
 };
 
 export interface ImapConfig {
@@ -456,6 +459,8 @@ export interface CalendarDTO {
   color: string;
   /** geteilter Kalender ohne Schreibrecht */
   readOnly: boolean;
+  /** Herkunft (Nextcloud oder Name des CalDAV-Kontos) */
+  source: string;
 }
 
 export type PartStat = 'NEEDS-ACTION' | 'ACCEPTED' | 'TENTATIVE' | 'DECLINED' | 'DELEGATED';
@@ -530,6 +535,34 @@ export interface AddressbookDTO {
   id: string;
   name: string;
   readOnly: boolean;
+  /** Herkunft (Nextcloud oder Name des CardDAV-Kontos) */
+  source: string;
+}
+
+/** Fremdes CalDAV-/CardDAV-Konto (zusätzlich zur Nextcloud) */
+export interface DavAccountDTO {
+  id: string;
+  name: string;
+  serverUrl: string;
+  username: string;
+  allowSelfSigned: boolean;
+  /** CalDAV gefunden */
+  hasCalendars: boolean;
+  /** CardDAV gefunden */
+  hasContacts: boolean;
+}
+
+/** Kalender & Kontakte: verfügbare Quellen und Einstellungen */
+export interface PimStatusDTO {
+  /** mindestens eine Quelle (Nextcloud oder DAV-Konto) vorhanden */
+  available: boolean;
+  /** mindestens eine Quelle mit Kalendern */
+  calendars: boolean;
+  /** mindestens eine Quelle mit Adressbüchern */
+  contacts: boolean;
+  nextcloud: boolean;
+  accounts: DavAccountDTO[];
+  settings: PimSettings;
 }
 
 export interface TypedValue {
@@ -790,6 +823,19 @@ export const pimSettingsSchema = z.object({
   defaultReminder: z.number().int().min(0).max(40_320).nullable(),
 });
 
+export const davAccountInputSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  serverUrl: z.string().trim().url().max(500),
+  username: z.string().trim().min(1).max(200),
+  password: z.string().min(1).max(500),
+  allowSelfSigned: z.boolean().default(false),
+});
+export type DavAccountInput = z.input<typeof davAccountInputSchema>;
+
+/** Ändern: Passwort leer/fehlend = bisheriges behalten */
+export const davAccountUpdateSchema = davAccountInputSchema.extend({ password: z.string().max(500).optional() });
+export type DavAccountUpdate = z.input<typeof davAccountUpdateSchema>;
+
 const dateRe = /^\d{4}-\d{2}-\d{2}$/;
 const localDateTimeRe = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/;
 
@@ -995,8 +1041,12 @@ export const prefsSchema = z
     requestReadReceipt: z.boolean(),
     requestDeliveryReceipt: z.boolean(),
     mdnResponse: z.enum(['ask', 'always', 'never']),
+    accountOrder: z.array(z.string().max(100)).max(500),
   })
   .partial();
+
+/** Postfächer umsortieren */
+export const accountOrderSchema = z.object({ ids: z.array(z.string().max(100)).max(500) });
 
 /* ------------------------------------------------------------------ */
 /* Hilfsfunktionen                                                     */

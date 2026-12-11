@@ -2055,6 +2055,47 @@ a {
   flex: 1;
   min-width: 0;
 }
+/* sortierbare Karten (Postfächer in den Einstellungen) */
+.card.sortable {
+  padding: 6px 8px 6px 6px;
+  gap: 6px;
+}
+.card .card-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 4px;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.card .drag-handle {
+  flex: none;
+  cursor: grab;
+}
+.card .sort-btns {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+}
+.card .sort-btns .icon-btn {
+  width: 26px;
+  height: 22px;
+}
+.card.dragging {
+  opacity: 0.5;
+}
+.card.drop-before {
+  box-shadow: 0 -3px 0 0 var(--accent);
+}
+.card.drop-after {
+  box-shadow: 0 3px 0 0 var(--accent);
+}
 .card .title {
   font-weight: 600;
 }
@@ -2508,6 +2549,17 @@ table.simple th {
 .bottom-nav,
 .mobile-back {
   display: none;
+}
+/* Nachricht in eigenem Fenster */
+.message-window {
+  height: 100vh;
+}
+.message-window .reader-panel {
+  flex: 1;
+  min-height: 0;
+}
+.message-window .mobile-back {
+  display: none !important;
 }
 @media (max-width: 760px) {
   .titlebar .brand span,

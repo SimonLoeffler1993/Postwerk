@@ -20,7 +20,7 @@ import {
   setPartstat,
   type ParsedCalendar,
 } from './ical.js';
-import type { NextcloudService } from './index.js';
+import type { PimSources } from '../dav/sources.js';
 
 type Lang = 'de' | 'en';
 
@@ -143,7 +143,7 @@ export async function myAddresses(ctx: AppContext, userId: string, accountId?: s
 export class InvitationService {
   constructor(
     private ctx: AppContext,
-    private nc: NextcloudService,
+    private pim: PimSources,
     private calendar: CalendarService,
   ) {}
 
@@ -217,7 +217,7 @@ export class InvitationService {
     const mine = await myAddresses(this.ctx, userId, accountId);
     const attendees = attendeesOf(ev);
     const me = attendees.find((a) => mine.has(a.address.toLowerCase())) ?? null;
-    const connected = await this.nc.isConnected(userId);
+    const connected = (await this.pim.status(userId)).calendars;
     const dto: InvitationDTO = {
       method,
       uid: f.uid,

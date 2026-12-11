@@ -24,6 +24,7 @@ const imapInput = (name: string): AccountInput => ({
 
 describe('Team-Postfächer: Zugriffsrechte', () => {
   let db: Db;
+  let users: UserService;
   let accounts: AccountService;
   let groups: GroupService;
   let anna: string, bernd: string, clara: string;
@@ -31,13 +32,30 @@ describe('Team-Postfächer: Zugriffsrechte', () => {
 
   beforeEach(async () => {
     db = openDb(':memory:');
-    const users = new UserService(db);
+    users = new UserService(db);
     accounts = new AccountService(db, new SecretBox('test-secret-0123456789-abcdefghij'));
     groups = new GroupService(db);
     anna = (await users.create({ username: 'anna', password: 'geheim123', displayName: 'Anna' })).id;
     bernd = (await users.create({ username: 'bernd', password: 'geheim123' })).id;
     clara = (await users.create({ username: 'clara', password: 'geheim123' })).id;
     infoId = (await accounts.create(anna, imapInput('Info'), { password: 'pw' })).id;
+  });
+
+  it('Reihenfolge der Postfächer pro Benutzer, auch mit freigegebenen', async () => {
+    const team = await groups.create('Team', [bernd]);
+    await accounts.setShares(anna, infoId, [{ groupId: team.id, permission: 'read' }]);
+    const privat = (await accounts.create(bernd, imapInput('Privat'), { password: 'pw' })).id;
+    const zeta = (await accounts.create(bernd, imapInput('Zeta'), { password: 'pw' })).id;
+    const names = async (u: string) => (await accounts.list(u)).map((a) => a.name);
+    // ohne Festlegung: eigene vor freigegebenen
+    expect(await names(bernd)).toEqual(['Privat', 'Zeta', 'Info']);
+    await users.setPrefs(bernd, { accountOrder: [infoId, zeta, 'unbekannt', privat] });
+    expect(await names(bernd)).toEqual(['Info', 'Zeta', 'Privat']);
+    // neue Postfächer erscheinen hinten
+    await accounts.create(bernd, imapInput('Alpha'), { password: 'pw' });
+    expect(await names(bernd)).toEqual(['Info', 'Zeta', 'Privat', 'Alpha']);
+    // Reihenfolge gilt nur für bernd
+    expect(await names(anna)).toEqual(['Info']);
   });
 
   it('Rangfolge der Rechte', () => {

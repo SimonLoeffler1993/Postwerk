@@ -1,10 +1,19 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { contactInputSchema, eventSaveSchema, invitationRespondSchema, pimSettingsSchema, type AddressDTO } from '@postwerk/shared';
+import {
+  contactInputSchema,
+  davAccountInputSchema,
+  davAccountUpdateSchema,
+  eventSaveSchema,
+  invitationRespondSchema,
+  pimSettingsSchema,
+  type AddressDTO,
+} from '@postwerk/shared';
 import { authGuard, requireUser, type AppContext } from '../context.js';
 import { parse } from '../lib/validate.js';
 import { badRequest } from '../lib/errors.js';
-import type { NextcloudService } from '../services/nextcloud/index.js';
+import type { PimSources } from '../services/dav/sources.js';
+import type { DavAccountService } from '../services/dav/accounts.js';
 import type { CalendarService } from '../services/nextcloud/calendar.js';
 import type { ContactsService } from '../services/nextcloud/contacts.js';
 import { myAddresses, resolveSender, type InvitationService } from '../services/nextcloud/invitations.js';
@@ -12,7 +21,8 @@ import { attendeesOf, organizerOf } from '../services/nextcloud/ical.js';
 
 interface Deps {
   ctx: AppContext;
-  nextcloud: NextcloudService;
+  pim: PimSources;
+  davAccounts: DavAccountService;
   calendar: CalendarService;
   contacts: ContactsService;
   invitations: InvitationService;
@@ -26,8 +36,8 @@ type MsgParams = { Params: { accountId: string; messageId: string } };
 
 const contactUpdateSchema = contactInputSchema.and(z.object({ etag: z.string().optional() }));
 
-/** Kalender, Kontakte und Einladungen über die verbundene Nextcloud */
-export default async function pimRoutes(app: FastifyInstance, { ctx, nextcloud, calendar, contacts, invitations }: Deps) {
+/** Kalender, Kontakte und Einladungen über die Nextcloud und fremde CalDAV-/CardDAV-Konten */
+export default async function pimRoutes(app: FastifyInstance, { ctx, pim, davAccounts, calendar, contacts, invitations }: Deps) {
   app.addHook('preHandler', authGuard);
 
   /** Fehler beim Versand der Einladungen melden, ohne das Speichern rückgängig zu machen */
@@ -41,7 +51,25 @@ export default async function pimRoutes(app: FastifyInstance, { ctx, nextcloud, 
     }
   };
 
-  app.put('/api/nextcloud/pim', async (req) => nextcloud.savePim(requireUser(req).id, parse(pimSettingsSchema.partial(), req.body)));
+  /* --------------------------- Quellen & Einstellungen --------------------------- */
+
+  app.get('/api/pim', async (req) => pim.status(requireUser(req).id));
+
+  const saveSettings = async (req: FastifyRequest) => pim.saveSettings(requireUser(req).id, parse(pimSettingsSchema.partial(), req.body));
+  app.put('/api/pim/settings', saveSettings);
+  // frühere Adresse (die Einstellungen lagen bei der Nextcloud)
+  app.put('/api/nextcloud/pim', saveSettings);
+
+  app.get('/api/dav-accounts', async (req) => davAccounts.list(requireUser(req).id));
+  app.post('/api/dav-accounts', async (req) => davAccounts.create(requireUser(req).id, parse(davAccountInputSchema, req.body)));
+  app.put<{ Params: { id: string } }>('/api/dav-accounts/:id', async (req) =>
+    davAccounts.update(requireUser(req).id, req.params.id, parse(davAccountUpdateSchema, req.body)),
+  );
+  app.post<{ Params: { id: string } }>('/api/dav-accounts/:id/rediscover', async (req) => davAccounts.rediscover(requireUser(req).id, req.params.id));
+  app.delete<{ Params: { id: string } }>('/api/dav-accounts/:id', async (req) => {
+    await davAccounts.remove(requireUser(req).id, req.params.id);
+    return { ok: true };
+  });
 
   /* -------------------------------- Kalender -------------------------------- */
 
@@ -127,14 +155,14 @@ export default async function pimRoutes(app: FastifyInstance, { ctx, nextcloud, 
 
   app.get<{ Querystring: { q?: string } }>('/api/contacts/search', async (req) => {
     const user = requireUser(req);
-    // ohne Nextcloud einfach keine Vorschläge
-    if (!(await nextcloud.isConnected(user.id))) return [];
+    // ohne Adressbücher einfach keine Vorschläge
+    if (!(await pim.hasContacts(user.id))) return [];
     return contacts.search(user.id, (req.query.q ?? '').slice(0, 200));
   });
 
   app.get<{ Querystring: { address?: string } }>('/api/contacts/by-email', async (req) => {
     const user = requireUser(req);
-    if (!req.query.address || !(await nextcloud.isConnected(user.id))) return { contact: null };
+    if (!req.query.address || !(await pim.hasContacts(user.id))) return { contact: null };
     return { contact: await contacts.findByEmail(user.id, req.query.address) };
   });
 

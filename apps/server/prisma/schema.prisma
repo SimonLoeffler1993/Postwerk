@@ -27,6 +27,8 @@ model User {
   isAdmin      Boolean  @default(false) @map("is_admin")
   /// JSON (UserPrefs)
   prefs        String   @default("{}")
+  /// JSON (PimSettings) – Kalender-/Kontakt-Einstellungen, unabhängig von der Nextcloud
+  pimSettings  String   @default("{}") @map("pim_settings")
   createdAt    DateTime @default(now()) @map("created_at")
 
   sessions          Session[]
@@ -36,6 +38,7 @@ model User {
   groupMemberships  GroupMember[]
   nextcloud         NextcloudLink?
   snippets          Snippet[]
+  davAccounts       DavAccount[]
 
   @@map("users")
 }
@@ -262,4 +265,26 @@ model Snippet {
 
   @@index([userId])
   @@map("snippets")
+}
+
+/// Fremdes CalDAV-/CardDAV-Konto eines Benutzers (zusätzlich zur Nextcloud)
+model DavAccount {
+  id              String   @id
+  userId          String   @map("user_id")
+  name            String
+  /// eingegebene Server-Adresse
+  serverUrl       String   @map("server_url")
+  username        String
+  /// SecretBox-verschlüsselt ({ password })
+  secret          String
+  allowSelfSigned Boolean  @default(false) @map("allow_self_signed")
+  /// per Discovery ermittelte Pfade (null = Dienst nicht vorhanden)
+  calendarHome    String?  @map("calendar_home")
+  addressbookHome String?  @map("addressbook_home")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([userId])
+  @@map("dav_accounts")
 }

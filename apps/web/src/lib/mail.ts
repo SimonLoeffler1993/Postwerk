@@ -49,13 +49,7 @@ export function useMailRoute() {
   const listKey = `${params.accountId ?? ''}/${params.mailbox ?? ''}`;
 
   const go = useCallback(
-    (acc?: string, mbox?: string, msg?: string, opts?: { replace?: boolean }) => {
-      let url = '/mail';
-      if (acc) url += `/${encodeURIComponent(acc)}`;
-      if (acc && mbox) url += `/${encodeSeg(mbox)}`;
-      if (acc && mbox && msg) url += `/${encodeURIComponent(msg)}`;
-      navigate(url, { replace: opts?.replace });
-    },
+    (acc?: string, mbox?: string, msg?: string, opts?: { replace?: boolean }) => navigate(mailUrl(acc, mbox, msg), { replace: opts?.replace }),
     [navigate],
   );
 
@@ -67,8 +61,32 @@ export function useMailRoute() {
     [go, listAccount, listMailbox],
   );
   const goList = useCallback(() => openKey(undefined), [openKey]);
+  /** URL einer Nachricht der aktuellen Liste (z. B. für ein eigenes Fenster) */
+  const urlFor = useCallback((key: string) => mailUrl(listAccount, listMailbox, key), [listAccount, listMailbox]);
 
-  return { unified, accountId, mailboxId, messageId, messageKey: rawMessage, listKey, go, openKey, goList };
+  return { unified, accountId, mailboxId, messageId, messageKey: rawMessage, listKey, go, openKey, goList, urlFor };
+}
+
+function mailUrl(acc?: string, mbox?: string, msg?: string) {
+  let url = '/mail';
+  if (acc) url += `/${encodeURIComponent(acc)}`;
+  if (acc && mbox) url += `/${encodeSeg(mbox)}`;
+  if (acc && mbox && msg) url += `/${encodeURIComponent(msg)}`;
+  return url;
+}
+
+/** Fenstername eines Nachrichtenfensters – bleibt über Navigationen im Popup erhalten */
+const WINDOW_PREFIX = 'pw-msg:';
+
+/** Öffnet eine Nachricht in einem eigenen Fenster (dieselbe Nachricht → dasselbe Fenster) */
+export function openMessageWindow(url: string, key: string) {
+  const w = window.open(url, WINDOW_PREFIX + key, 'width=900,height=750');
+  w?.focus();
+}
+
+/** Läuft die App gerade in einem Nachrichtenfenster? */
+export function isMessageWindow() {
+  return window.name.startsWith(WINDOW_PREFIX);
 }
 
 export function roleMailbox(list: MailboxDTO[] | undefined, role: MailboxDTO['role']) {

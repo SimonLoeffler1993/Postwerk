@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import { ArrowLeft, FolderTree, Inbox, SquarePen } from 'lucide-react';
-import { useAccounts, useMailboxes, useMe, useNextcloud, usePrefsMutation } from '../api/hooks';
+import { useAccounts, useMailboxes, useMe, usePim, usePrefsMutation } from '../api/hooks';
 import { useMailActions, useMailRoute } from '../lib/mail';
 import { useUi } from '../store/ui';
 import { TitleBar } from '../components/TitleBar';
@@ -117,7 +117,7 @@ export function MailPage() {
   const setMobileView = useUi((s) => s.setMobileView);
   const { messageId, accountId, mailboxId, go, goList } = useMailRoute();
   const isMobile = useIsMobile();
-  const ncConnected = !!useNextcloud().data?.connected;
+  const hasCalendars = !!usePim().data?.calendars;
   const [params, setParams] = useSearchParams();
   const actions = useMailActions();
   useDefaultSelection();
@@ -222,7 +222,7 @@ export function MailPage() {
             </>
           )}
         </div>
-        {!isMobile && ncConnected && <AgendaPane />}
+        {!isMobile && hasCalendars && <AgendaPane />}
       </div>
 
       {isMobile && (
