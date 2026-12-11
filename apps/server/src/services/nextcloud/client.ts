@@ -25,8 +25,9 @@ export interface RequestOptions {
 }
 
 export class NextcloudError extends HttpError {
-  constructor(message: string, status = 502) {
-    super(status, `Nextcloud: ${message}`, 'nextcloud');
+  /** `label`: Herkunft in der Meldung, z.B. „CalDAV (Fastmail)“ */
+  constructor(message: string, status = 502, label = 'Nextcloud') {
+    super(status, `${label}: ${message}`, 'nextcloud');
   }
 }
 
@@ -80,6 +81,8 @@ export class NextcloudClient {
     readonly baseUrl: string,
     private creds: { loginName: string; appPassword: string; userId: string } | null,
     private allowSelfSigned = false,
+    /** Herkunft in Fehlermeldungen (für fremde CalDAV-/CardDAV-Server) */
+    readonly label = 'Nextcloud',
   ) {}
 
   static forCredentials(c: NextcloudCredentials, allowSelfSigned: boolean) {
@@ -109,8 +112,8 @@ export class NextcloudClient {
         res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }));
         res.on('error', reject);
       });
-      req.setTimeout(opts.timeoutMs ?? TIMEOUT_MS, () => req.destroy(new NextcloudError('Zeitüberschreitung bei der Verbindung')));
-      req.on('error', (e) => reject(e instanceof HttpError ? e : connectionError(e)));
+      req.setTimeout(opts.timeoutMs ?? TIMEOUT_MS, () => req.destroy(new NextcloudError('Zeitüberschreitung bei der Verbindung', 502, this.label)));
+      req.on('error', (e) => reject(e instanceof HttpError ? e : connectionError(e, this.label)));
       if (body && typeof body !== 'string' && !Buffer.isBuffer(body)) {
         body.on('error', (e) => req.destroy(e));
         body.pipe(req);
@@ -243,7 +246,7 @@ export class NextcloudClient {
       });
       // Abbruch erst, wenn so lange keine Daten fließen
       req.setTimeout(UPLOAD_IDLE_MS, () => req.destroy(new NextcloudError('Zeitüberschreitung beim Herunterladen')));
-      req.on('error', (e) => reject(e instanceof HttpError ? e : connectionError(e)));
+      req.on('error', (e) => reject(e instanceof HttpError ? e : connectionError(e, this.label)));
       req.end();
     });
   }
@@ -318,18 +321,23 @@ function parseJson(b: Buffer): unknown {
   }
 }
 
-export function davError(res: RawResponse, what: string): NextcloudError {
-  if (res.status === 401) return new NextcloudError('Anmeldung fehlgeschlagen – bitte die Nextcloud neu verbinden');
-  if (res.status === 403) return new NextcloudError(`${what} (keine Berechtigung)`);
+export function davError(res: RawResponse, what: string, label = 'Nextcloud'): NextcloudError {
+  if (res.status === 401)
+    return new NextcloudError(
+      label === 'Nextcloud' ? 'Anmeldung fehlgeschlagen – bitte die Nextcloud neu verbinden' : 'Anmeldung fehlgeschlagen – bitte Benutzername und Passwort prüfen',
+      502,
+      label,
+    );
+  if (res.status === 403) return new NextcloudError(`${what} (keine Berechtigung)`, 502, label);
   const msg = /<s:message>([^<]*)<\/s:message>/.exec(res.body.toString('utf8'))?.[1];
-  return new NextcloudError(`${what}${msg ? `: ${msg}` : ` (HTTP ${res.status})`}`);
+  return new NextcloudError(`${what}${msg ? `: ${msg}` : ` (HTTP ${res.status})`}`, 502, label);
 }
 
-function connectionError(e: Error & { code?: string }): NextcloudError {
-  if (e.code === 'ENOTFOUND' || e.code === 'EAI_AGAIN') return new NextcloudError('Server nicht gefunden (DNS)');
-  if (e.code === 'ECONNREFUSED') return new NextcloudError('Verbindung abgelehnt');
+function connectionError(e: Error & { code?: string }, label: string): NextcloudError {
+  if (e.code === 'ENOTFOUND' || e.code === 'EAI_AGAIN') return new NextcloudError('Server nicht gefunden (DNS)', 502, label);
+  if (e.code === 'ECONNREFUSED') return new NextcloudError('Verbindung abgelehnt', 502, label);
   if (/certificate|self[- ]signed|CERT_/i.test(e.message ?? '') || e.code?.startsWith('CERT_') || e.code === 'DEPTH_ZERO_SELF_SIGNED_CERT') {
-    return new NextcloudError('TLS-Zertifikat ungültig – bei selbstsignierten Zertifikaten die Option „Selbstsigniertes Zertifikat erlauben“ setzen');
+    return new NextcloudError('TLS-Zertifikat ungültig – bei selbstsignierten Zertifikaten die Option „Selbstsigniertes Zertifikat erlauben“ setzen', 502, label);
   }
-  return new NextcloudError(`Verbindung fehlgeschlagen (${e.message})`);
+  return new NextcloudError(`Verbindung fehlgeschlagen (${e.message})`, 502, label);
 }

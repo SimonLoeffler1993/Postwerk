@@ -18,6 +18,10 @@ import type {
   EventInstanceDTO,
   InvitationDTO,
   PimSettings,
+  PimStatusDTO,
+  DavAccountDTO,
+  DavAccountUpdate,
+  EventTimeInput,
   MailboxDTO,
   MeDTO,
   HeaderAnalysisDTO,
@@ -50,6 +54,7 @@ export const keys = {
   message: (accountId: string, messageId: string) => ['message', accountId, messageId] as const,
   messageHeaders: (accountId: string, messageId: string) => ['messageHeaders', accountId, messageId] as const,
   nextcloud: ['nextcloud'] as const,
+  pim: ['pim'] as const,
   ncFiles: (path: string) => ['nextcloud', 'files', path] as const,
   calendars: ['calendars'] as const,
   events: (from: string, to: string) => ['events', from, to] as const,
@@ -79,6 +84,19 @@ export function useMe(enabled = true) {
 
 export function useAccounts(enabled = true) {
   return useQuery({ queryKey: keys.accounts, queryFn: () => api.get<AccountDTO[]>('/api/accounts'), enabled });
+}
+
+/** Reihenfolge der Postfächer speichern (sofort in der Oberfläche übernommen) */
+export function useAccountOrder() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (ids: string[]) => api.put<AccountDTO[]>('/api/accounts/order', { ids }),
+    onMutate: (ids) =>
+      qc.setQueryData<AccountDTO[]>(keys.accounts, (list) => list && [...list].sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id))),
+    onSuccess: (list) => qc.setQueryData(keys.accounts, list),
+    onError: () => void qc.invalidateQueries({ queryKey: keys.accounts }),
+    onSettled: () => void qc.invalidateQueries({ queryKey: ['messages', ALL_ACCOUNTS] }),
+  });
 }
 
 const mailboxesQuery = (accountId: string) => ({
@@ -328,18 +346,59 @@ export function useNextcloudDisconnect() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: () => api.del('/api/nextcloud'),
-    onSuccess: () => qc.invalidateQueries({ queryKey: keys.nextcloud }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: keys.nextcloud });
+      invalidatePim(qc);
+    },
   });
+}
+
+/* ------------------------- Kalender & Kontakte: Quellen ------------------------- */
+
+/** Verfügbare Quellen (Nextcloud, CalDAV-/CardDAV-Konten) und Einstellungen */
+export function usePim(enabled = true) {
+  return useQuery({ queryKey: keys.pim, queryFn: () => api.get<PimStatusDTO>('/api/pim'), enabled, staleTime: 60_000 });
 }
 
 /** Kalender-/Kontakt-Einstellungen teilweise speichern */
 export function usePimSettings() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (patch: Partial<PimSettings>) => api.put<PimSettings>('/api/nextcloud/pim', patch),
-    onMutate: (patch) =>
-      qc.setQueryData<NextcloudStatusDTO>(keys.nextcloud, (st) => (st ? { ...st, settings: { ...st.settings, pim: { ...st.settings.pim, ...patch } } } : st)),
-    onSettled: () => qc.invalidateQueries({ queryKey: keys.nextcloud }),
+    mutationFn: (patch: Partial<PimSettings>) => api.put<PimSettings>('/api/pim/settings', patch),
+    onMutate: (patch) => qc.setQueryData<PimStatusDTO>(keys.pim, (st) => (st ? { ...st, settings: { ...st.settings, ...patch } } : st)),
+    onSettled: () => qc.invalidateQueries({ queryKey: keys.pim }),
+  });
+}
+
+/** Nach Änderungen an den Quellen: alles rund um Kalender und Kontakte neu laden */
+function invalidatePim(qc: ReturnType<typeof useQueryClient>) {
+  for (const key of [keys.pim, keys.calendars, ['events'], ['event'], keys.addressbooks, ['contacts'], ['contact'], ['contactByEmail']]) {
+    void qc.invalidateQueries({ queryKey: key });
+  }
+}
+
+export function useDavAccountSave() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, ...input }: DavAccountUpdate & { id?: string }) =>
+      id ? api.put<DavAccountDTO>(`/api/dav-accounts/${encodeURIComponent(id)}`, input) : api.post<DavAccountDTO>('/api/dav-accounts', input),
+    onSuccess: () => invalidatePim(qc),
+  });
+}
+
+export function useDavAccountRediscover() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.post<DavAccountDTO>(`/api/dav-accounts/${encodeURIComponent(id)}/rediscover`),
+    onSuccess: () => invalidatePim(qc),
+  });
+}
+
+export function useDavAccountDelete() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.del(`/api/dav-accounts/${encodeURIComponent(id)}`),
+    onSuccess: () => invalidatePim(qc),
   });
 }
 
@@ -387,6 +446,32 @@ export function useSaveEvent() {
       id
         ? api.put<{ event: EventDTO; inviteError?: string }>(`${calUrl(calId)}/${encodeURIComponent(id)}`, body)
         : api.post<{ event: EventDTO; inviteError?: string }>(calUrl(calId), body),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['events'] });
+      void qc.invalidateQueries({ queryKey: ['event'] });
+    },
+  });
+}
+
+/** Nur Beginn/Ende eines Termins ändern (Ziehen im Kalender), sofort in der Ansicht übernommen */
+export function useMoveEvent() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ calId, id, body }: { calId: string; id: string; recurrenceId: string | null; body: EventTimeInput }) =>
+      api.patch<{ event: EventDTO; inviteError?: string }>(`${calUrl(calId)}/${encodeURIComponent(id)}/time`, body),
+    onMutate: async ({ calId, id, recurrenceId, body }) => {
+      await qc.cancelQueries({ queryKey: ['events'] });
+      const before = qc.getQueriesData<EventInstanceDTO[]>({ queryKey: ['events'] });
+      // Ganztägig: Datumsangaben, sonst ISO-Zeitpunkte (wie vom Server geliefert)
+      const iso = (v: string) => (body.allDay ? v : new Date(v).toISOString());
+      qc.setQueriesData<EventInstanceDTO[]>({ queryKey: ['events'] }, (list) =>
+        list?.map((e) => (e.calendarId === calId && e.id === id && e.recurrenceId === recurrenceId ? { ...e, start: iso(body.start), end: iso(body.end) } : e)),
+      );
+      return { before };
+    },
+    onError: (_e, _v, ctx) => {
+      for (const [key, data] of ctx?.before ?? []) qc.setQueryData(key, data);
+    },
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: ['events'] });
       void qc.invalidateQueries({ queryKey: ['event'] });

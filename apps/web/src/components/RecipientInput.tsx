@@ -4,7 +4,7 @@ import { useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-que
 import { BookUser } from 'lucide-react';
 import { parseAddressList, type AddressDTO, type MessageListDTO } from '@postwerk/shared';
 import { isValidEmail } from '../lib/format';
-import { searchContacts, useNextcloud } from '../api/hooks';
+import { searchContacts, usePim } from '../api/hooks';
 
 const RECENT_KEY = 'pw.recentRecipients';
 
@@ -42,9 +42,9 @@ function useAddressBook(): AddressDTO[] {
   }, []);
 }
 
-/** Treffer aus dem Nextcloud-Adressbuch (verzögert, nur mit verbundener Nextcloud) */
+/** Treffer aus den Adressbüchern (verzögert, nur wenn Adressbücher verbunden sind) */
 function useContactSuggestions(text: string) {
-  const { data: nc } = useNextcloud();
+  const { data: pim } = usePim();
   const [q, setQ] = useState('');
   useEffect(() => {
     const h = setTimeout(() => setQ(text.trim()), 200);
@@ -53,7 +53,7 @@ function useContactSuggestions(text: string) {
   const { data } = useQuery({
     queryKey: ['contactSearch', q.toLowerCase()],
     queryFn: ({ signal }) => searchContacts(q, signal),
-    enabled: !!nc?.connected && q.length >= 1,
+    enabled: !!pim?.contacts && q.length >= 1,
     staleTime: 60_000,
     placeholderData: (prev) => prev,
   });

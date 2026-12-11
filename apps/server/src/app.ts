@@ -25,6 +25,8 @@ import pimRoutes from './routes/pim.js';
 import snippetRoutes from './routes/snippets.js';
 import { CalendarService } from './services/nextcloud/calendar.js';
 import { ContactsService } from './services/nextcloud/contacts.js';
+import { DavAccountService } from './services/dav/accounts.js';
+import { PimSources } from './services/dav/sources.js';
 import { InvitationService } from './services/nextcloud/invitations.js';
 
 const CSRF_EXEMPT = new Set(['/api/auth/login', '/api/auth/register', '/api/setup']);
@@ -51,14 +53,18 @@ export async function buildApp(db: Db, opts: { logger?: boolean } = {}): Promise
   const ctx = await createContext(db, app.log);
   const uploads = new UploadStore(db, config.dataDir);
   const nextcloud = new NextcloudService(db, ctx.box, uploads);
-  const calendar = new CalendarService(nextcloud);
-  const contacts = new ContactsService(nextcloud);
-  const invitations = new InvitationService(ctx, nextcloud, calendar);
-  // nach Trennen/Neuverbinden keine alten Daten aus dem Zwischenspeicher liefern
-  nextcloud.onReset((userId) => {
+  const davAccounts = new DavAccountService(db, ctx.box);
+  const pim = new PimSources(db, nextcloud, davAccounts);
+  const calendar = new CalendarService(pim, app.log);
+  const contacts = new ContactsService(pim, app.log);
+  const invitations = new InvitationService(ctx, pim, calendar);
+  // nach Trennen/Neuverbinden bzw. Ändern eines DAV-Kontos keine alten Daten aus dem Zwischenspeicher liefern
+  const forget = (userId: string) => {
     calendar.forget(userId);
     contacts.forget(userId);
-  });
+  };
+  nextcloud.onReset(forget);
+  davAccounts.onReset(forget);
 
   app.decorateRequest('user', null);
   app.decorateRequest('session', null);
@@ -144,7 +150,7 @@ export async function buildApp(db: Db, opts: { logger?: boolean } = {}): Promise
   await app.register(mailRoutes, { ctx, uploads, nextcloud });
   await app.register(miscRoutes, { ctx, uploads, nextcloud });
   await app.register(nextcloudRoutes, { nextcloud });
-  await app.register(pimRoutes, { ctx, nextcloud, calendar, contacts, invitations });
+  await app.register(pimRoutes, { ctx, pim, davAccounts, calendar, contacts, invitations });
   await app.register(snippetRoutes, { ctx });
   await app.register(wsRoutes, { ctx });
 

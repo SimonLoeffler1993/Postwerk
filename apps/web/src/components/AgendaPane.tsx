@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { CalendarDays, PanelRightClose, PanelRightOpen, Plus } from 'lucide-react';
 import type { EventInstanceDTO } from '@postwerk/shared';
-import { useCalendars, useEvents, useMe, useNextcloud, usePrefsMutation } from '../api/hooks';
+import { useCalendars, useEvents, useMe, usePim, usePrefsMutation } from '../api/hooks';
 import { addDays, eventBounds, onDay, startOfDay, ymd } from '../lib/date';
 import { AgendaView, MiniMonth } from './calendar/views';
 import { EventDialog, type EventTarget } from './calendar/EventDialog';
@@ -17,18 +17,18 @@ export function AgendaPane() {
   const navigate = useNavigate();
   const { data: me } = useMe();
   const prefs = usePrefsMutation();
-  const nc = useNextcloud();
+  const pim = usePim();
   const collapsed = !!me?.prefs.agendaCollapsed;
   const [day, setDay] = useState(() => startOfDay(new Date()));
 
   const from = day.toISOString();
   const to = addDays(day, DAYS).toISOString();
-  const connected = !!nc.data?.connected;
+  const connected = !!pim.data?.calendars;
   const events = useEvents(from, to, connected);
   const calendars = useCalendars(connected);
   const canCreate = !!calendars.data?.some((c) => !c.readOnly);
   const [target, setTarget] = useState<EventTarget | null>(null);
-  const hidden = useMemo(() => new Set(nc.data?.settings.pim.hiddenCalendars ?? []), [nc.data]);
+  const hidden = useMemo(() => new Set(pim.data?.settings.hiddenCalendars ?? []), [pim.data]);
   const visible = useMemo(
     () => (events.data ?? []).filter((e) => !hidden.has(e.calendarId)),
     [events.data, hidden],

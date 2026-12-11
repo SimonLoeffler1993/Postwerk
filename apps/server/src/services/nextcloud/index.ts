@@ -110,7 +110,7 @@ export class NextcloudService {
     return l;
   }
 
-  private async link(userId: string) {
+  async link(userId: string) {
     const row = await this.db.nextcloudLink.findUnique({ where: { userId } });
     if (!row) return null;
     const { appPassword } = this.box.decryptJson<{ appPassword: string }>(row.secret);

@@ -1,7 +1,7 @@
 import type { AddressDTO, CalendarDTO, EventDTO, EventInput, EventInstanceDTO } from '@postwerk/shared';
 import { badRequest, HttpError } from '../../lib/errors.js';
 import { readOnlyFrom } from './contacts.js';
-import { DavClient, decodeId, encodeId, text, xmlEscape } from './dav.js';
+import { decodeId, decodeSourceId, encodeId, encodeSourceId, text, xmlEscape, type DavClient } from './dav.js';
 import {
   attendeesOf,
   createEvent,
@@ -18,7 +18,7 @@ import {
   type ApplyResult,
   type ParsedCalendar,
 } from './ical.js';
-import type { NextcloudService } from './index.js';
+import type { PimSources } from '../dav/sources.js';
 
 const LIST_TTL_MS = 15_000;
 const MAX_RANGE_MS = 400 * 86_400_000;
@@ -28,7 +28,12 @@ interface Cal {
   dto: CalendarDTO;
   href: string;
   ctag: string;
+  /** Quelle ('nc' oder ID des DAV-Kontos) */
+  source: string;
+  dav: DavClient;
 }
+
+type Log = { warn: (obj: object, msg: string) => void };
 
 export interface CalObject {
   href: string;
@@ -48,35 +53,52 @@ function normalizeColor(c: string): string {
   return m ? `#${m[1].toUpperCase()}` : DEFAULT_COLOR;
 }
 
-/** Kalender und Termine aus CalDAV der Nextcloud */
+/** Kalender und Termine aus CalDAV – Nextcloud und fremde CalDAV-Konten zusammen */
 export class CalendarService {
   private lists = new Map<string, { at: number; cals: Cal[] }>();
   /** Termine pro Kalender und Zeitraum, gültig solange sich der ctag nicht ändert */
   private ranges = new Map<string, { ctag: string; entries: Map<string, CalObject[]> }>();
 
-  constructor(private nc: NextcloudService) {}
-
-  private async dav(userId: string) {
-    const l = await this.nc.requireLink(userId);
-    return { dav: new DavClient(l.client), settings: l.settings };
-  }
+  constructor(
+    private pim: PimSources,
+    private log?: Log,
+  ) {}
 
   forget(userId: string) {
     this.lists.delete(userId);
     for (const k of this.ranges.keys()) if (k.startsWith(`${userId}|`)) this.ranges.delete(k);
   }
 
-  private invalidate(userId: string, calHref: string) {
+  private rangeKey(userId: string, c: Cal) {
+    return `${userId}|${c.source}|${c.href}`;
+  }
+
+  private invalidate(userId: string, c: Cal) {
     this.lists.delete(userId);
-    this.ranges.delete(`${userId}|${calHref}`);
+    this.ranges.delete(this.rangeKey(userId, c));
   }
 
   private async list(userId: string, force = false): Promise<Cal[]> {
     const hit = this.lists.get(userId);
     if (hit && !force && Date.now() - hit.at < LIST_TTL_MS) return hit.cals;
-    const { dav } = await this.dav(userId);
+    const sources = (await this.pim.sources(userId)).filter((s) => s.cal?.calendarHome);
+    if (!sources.length) throw badRequest('Keine Kalender verbunden');
+    // eine nicht erreichbare Quelle blockiert die anderen nicht
+    const results = await Promise.allSettled(sources.map((s) => this.listSource(s.key, s.name, s.cal!)));
+    const cals: Cal[] = [];
+    results.forEach((r, i) => {
+      if (r.status === 'fulfilled') cals.push(...r.value);
+      else this.log?.warn({ err: r.reason, source: sources[i].name }, 'Kalender konnten nicht geladen werden');
+    });
+    // alle Quellen fehlgeschlagen: Fehler melden statt leerer Liste
+    if (!cals.length && results.every((r) => r.status === 'rejected')) throw (results[0] as PromiseRejectedResult).reason;
+    this.lists.set(userId, { at: Date.now(), cals });
+    return cals;
+  }
+
+  private async listSource(source: string, sourceName: string, dav: DavClient): Promise<Cal[]> {
     const res = await dav.propfind(
-      dav.calendarHome,
+      dav.calendarHome!,
       '1',
       '<d:resourcetype/><d:displayname/><cs:getctag/><d:sync-token/><x1:calendar-color/><c:supported-calendar-component-set/><d:current-user-privilege-set/>',
     );
@@ -90,16 +112,18 @@ export class CalendarService {
       const href = r.href.endsWith('/') ? r.href : `${r.href}/`;
       cals.push({
         href,
+        source,
+        dav,
         ctag: text(r.props.getctag) || text(r.props['sync-token']),
         dto: {
-          id: encodeId(href),
+          id: encodeSourceId(source, href),
           name: text(r.props.displayname) || decodeURIComponent(href.split('/').filter(Boolean).pop() ?? ''),
           color: normalizeColor(text(r.props['calendar-color'])),
           readOnly: readOnlyFrom(r.props),
+          source: sourceName,
         },
       });
     }
-    this.lists.set(userId, { at: Date.now(), cals });
     return cals;
   }
 
@@ -108,9 +132,10 @@ export class CalendarService {
   }
 
   private async cal(userId: string, calId: string): Promise<Cal> {
-    const href = decodeId(calId, '/');
-    let c = (await this.list(userId)).find((x) => x.href === href);
-    if (!c) c = (await this.list(userId, true)).find((x) => x.href === href);
+    const { source, href } = decodeSourceId(calId);
+    const match = (x: Cal) => x.href === href && x.source === source;
+    let c = (await this.list(userId)).find(match);
+    if (!c) c = (await this.list(userId, true)).find(match);
     if (!c) throw new HttpError(404, 'Kalender nicht gefunden', 'not_found');
     return c;
   }
@@ -139,8 +164,8 @@ export class CalendarService {
     return out;
   }
 
-  private async objectsInRange(userId: string, dav: DavClient, c: Cal, from: number, to: number): Promise<CalObject[]> {
-    const key = `${userId}|${c.href}`;
+  private async objectsInRange(userId: string, c: Cal, from: number, to: number): Promise<CalObject[]> {
+    const key = this.rangeKey(userId, c);
     let entry = this.ranges.get(key);
     if (!entry || !c.ctag || entry.ctag !== c.ctag) {
       entry = { ctag: c.ctag, entries: new Map() };
@@ -149,7 +174,7 @@ export class CalendarService {
     const rk = `${from}|${to}`;
     const hit = entry.entries.get(rk);
     if (hit) return hit;
-    const objs = await this.query(dav, c.href, `<c:time-range start="${icalUtc(from)}" end="${icalUtc(to)}"/>`);
+    const objs = await this.query(c.dav, c.href, `<c:time-range start="${icalUtc(from)}" end="${icalUtc(to)}"/>`);
     entry.entries.set(rk, objs);
     if (entry.entries.size > RANGE_CACHE) entry.entries.delete(entry.entries.keys().next().value!);
     return objs;
@@ -159,12 +184,14 @@ export class CalendarService {
   async events(userId: string, from: number, to: number, myAddresses: Set<string>): Promise<EventInstanceDTO[]> {
     if (!(to > from)) throw badRequest('Ungültiger Zeitraum');
     if (to - from > MAX_RANGE_MS) throw badRequest('Zeitraum zu groß (max. 1 Jahr)');
-    const { dav } = await this.dav(userId);
     const cals = await this.list(userId, true);
     const out: EventInstanceDTO[] = [];
     await Promise.all(
       cals.map(async (c) => {
-        const objs = await this.objectsInRange(userId, dav, c, from, to);
+        const objs = await this.objectsInRange(userId, c, from, to).catch((err: unknown) => {
+          this.log?.warn({ err, calendar: c.dto.name }, 'Termine konnten nicht geladen werden');
+          return [] as CalObject[];
+        });
         for (const o of objs) out.push(...this.instances(c, o, from, to, myAddresses));
       }),
     );
@@ -193,11 +220,10 @@ export class CalendarService {
     });
   }
 
-  private async load(userId: string, c: Cal, id: string): Promise<{ dav: DavClient; href: string; etag: string; parsed: ParsedCalendar }> {
-    const { dav } = await this.dav(userId);
+  private async load(c: Cal, id: string): Promise<{ dav: DavClient; href: string; etag: string; parsed: ParsedCalendar }> {
     const href = decodeId(id, c.href);
-    const res = await dav.get(href);
-    return { dav, href, etag: res.etag, parsed: parseCalendar(res.body) };
+    const res = await c.dav.get(href);
+    return { dav: c.dav, href, etag: res.etag, parsed: parseCalendar(res.body) };
   }
 
   toDTO(c: Cal, o: { href: string; etag: string; parsed: ParsedCalendar }, recurrenceId?: string | null): EventDTO {
@@ -239,16 +265,15 @@ export class CalendarService {
 
   async get(userId: string, calId: string, id: string, recurrenceId?: string | null): Promise<EventDTO> {
     const c = await this.cal(userId, calId);
-    return this.toDTO(c, await this.load(userId, c, id), recurrenceId);
+    return this.toDTO(c, await this.load(c, id), recurrenceId);
   }
 
   async create(userId: string, calId: string, input: EventInput, organizer: AddressDTO | null): Promise<{ event: EventDTO; result: ApplyResult }> {
     const c = await this.writable(userId, calId);
-    const { dav } = await this.dav(userId);
     const result = createEvent(input, organizer);
     const href = `${c.href}${result.uid}.ics`;
-    const etag = await dav.put(href, result.ics, 'text/calendar', null);
-    this.invalidate(userId, c.href);
+    const etag = await c.dav.put(href, result.ics, 'text/calendar', null);
+    this.invalidate(userId, c);
     return { event: this.toDTO(c, { href, etag, parsed: parseCalendar(result.ics) }), result };
   }
 
@@ -260,7 +285,7 @@ export class CalendarService {
     opts: { scope: 'all' | 'this'; recurrenceId?: string | null; organizer: AddressDTO | null; targetCalId?: string; etag?: string },
   ): Promise<{ event: EventDTO; result: ApplyResult; previousOrganizer: AddressDTO | null }> {
     const c = await this.writable(userId, calId);
-    const cur = await this.load(userId, c, id);
+    const cur = await this.load(c, id);
     if (opts.etag && cur.etag && opts.etag !== cur.etag) throw new HttpError(409, 'Der Termin wurde inzwischen geändert – bitte neu laden', 'conflict');
     const base = cur.parsed.master ?? cur.parsed.overrides[0];
     const previousOrganizer = base ? organizerOf(base) : null;
@@ -271,12 +296,18 @@ export class CalendarService {
     if (opts.targetCalId && opts.targetCalId !== calId) {
       target = await this.writable(userId, opts.targetCalId);
       const dest = `${target.href}${href.split('/').pop()}`;
-      await cur.dav.move(href, dest);
+      if (target.source === c.source) {
+        await cur.dav.move(href, dest);
+        etag = '';
+      } else {
+        // anderer Server: im Ziel anlegen, dann im Ursprung löschen
+        etag = await target.dav.put(dest, result.ics, 'text/calendar', null);
+        await cur.dav.delete(href, null);
+      }
       href = dest;
-      etag = '';
-      this.invalidate(userId, target.href);
+      this.invalidate(userId, target);
     }
-    this.invalidate(userId, c.href);
+    this.invalidate(userId, c);
     const event = this.toDTO(target, { href, etag, parsed: parseCalendar(result.ics) }, opts.scope === 'this' ? opts.recurrenceId : null);
     return { event, result, previousOrganizer };
   }
@@ -284,16 +315,16 @@ export class CalendarService {
   /** Löschen; bei Serien mit scope 'this' nur den Einzeltermin. Liefert das Objekt vor dem Löschen (für Absagen). */
   async remove(userId: string, calId: string, id: string, scope: 'all' | 'this', recurrenceId?: string | null): Promise<{ before: ParsedCalendar; after: ParsedCalendar | null }> {
     const c = await this.writable(userId, calId);
-    const cur = await this.load(userId, c, id);
+    const cur = await this.load(c, id);
     const before = parseCalendar(cur.parsed.cal.toString());
     if (scope === 'this' && recurrenceId && cur.parsed.master?.hasProperty('rrule')) {
       const ics = deleteOccurrence(cur.parsed, recurrenceId);
       await cur.dav.put(cur.href, ics, 'text/calendar', cur.etag || '*');
-      this.invalidate(userId, c.href);
+      this.invalidate(userId, c);
       return { before, after: parseCalendar(ics) };
     }
     await cur.dav.delete(cur.href, cur.etag || null);
-    this.invalidate(userId, c.href);
+    this.invalidate(userId, c);
     return { before, after: null };
   }
 
@@ -301,10 +332,9 @@ export class CalendarService {
 
   /** Termin mit dieser UID in einem der Kalender suchen */
   async findByUid(userId: string, uid: string): Promise<(CalObject & { cal: Cal }) | null> {
-    const { dav } = await this.dav(userId);
     for (const c of await this.list(userId)) {
       const objs = await this.query(
-        dav,
+        c.dav,
         c.href,
         `<c:prop-filter name="UID"><c:text-match collation="i;octet">${xmlEscape(uid)}</c:text-match></c:prop-filter>`,
       );
@@ -317,27 +347,25 @@ export class CalendarService {
   /** Kalenderobjekt unverändert speichern (Einladung annehmen, Antwort übernehmen) */
   async putObject(userId: string, calId: string, href: string | null, ics: string, uid: string, etag: string | null): Promise<string> {
     const c = await this.writable(userId, calId);
-    const { dav } = await this.dav(userId);
     const target = href ?? `${c.href}${encodeURIComponent(uid).replace(/%/g, '')}.ics`;
     if (!target.startsWith(c.href)) throw badRequest('Ungültiger Kalender');
-    await dav.put(target, ics, 'text/calendar', etag);
-    this.invalidate(userId, c.href);
+    await c.dav.put(target, ics, 'text/calendar', etag);
+    this.invalidate(userId, c);
     return encodeId(target);
   }
 
   async deleteObject(userId: string, calId: string, href: string, etag: string | null) {
     const c = await this.writable(userId, calId);
-    const { dav } = await this.dav(userId);
     if (!href.startsWith(c.href)) throw badRequest('Ungültiger Kalender');
-    await dav.delete(href, etag);
-    this.invalidate(userId, c.href);
+    await c.dav.delete(href, etag);
+    this.invalidate(userId, c);
   }
 
   /** Kalender für neue Termine: Einstellung oder erster beschreibbarer */
   async defaultCalendarId(userId: string): Promise<string> {
-    const { settings } = await this.dav(userId);
+    const settings = await this.pim.settings(userId);
     const cals = await this.list(userId);
-    const pref = cals.find((c) => c.dto.id === settings.pim.defaultCalendar && !c.dto.readOnly);
+    const pref = cals.find((c) => c.dto.id === settings.defaultCalendar && !c.dto.readOnly);
     const first = pref ?? cals.find((c) => !c.dto.readOnly);
     if (!first) throw badRequest('Kein beschreibbarer Kalender vorhanden');
     return first.dto.id;

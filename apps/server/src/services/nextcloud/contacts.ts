@@ -1,7 +1,7 @@
 import type { AddressbookDTO, ContactDTO, ContactHitDTO, ContactInput } from '@postwerk/shared';
-import { HttpError } from '../../lib/errors.js';
-import { DavClient, decodeId, encodeId, text, type DavResource } from './dav.js';
-import type { NextcloudService } from './index.js';
+import { badRequest, HttpError } from '../../lib/errors.js';
+import { decodeId, decodeSourceId, encodeId, encodeSourceId, text, type DavClient, type DavResource } from './dav.js';
+import type { PimSources } from '../dav/sources.js';
 import { applyContact, contactFields, parseVcard, type ParsedContact } from './vcard.js';
 
 const REFRESH_MS = 60_000;
@@ -10,7 +10,15 @@ interface Book {
   dto: AddressbookDTO;
   href: string;
   ctag: string;
+  /** Quelle ('nc' oder ID des DAV-Kontos) */
+  source: string;
+  dav: DavClient;
 }
+
+type Log = { warn: (obj: object, msg: string) => void };
+
+/** Schlüssel eines Adressbuchs im Zwischenspeicher (Pfade sind nur je Quelle eindeutig) */
+const bookKey = (b: { source: string; href: string }) => `${b.source}|${b.href}`;
 
 interface CachedContact {
   href: string;
@@ -34,18 +42,16 @@ export function readOnlyFrom(props: Record<string, unknown>): boolean {
 
 const SYSTEM_BOOK = /z-server-generated--system/;
 
-/** Kontakte aus den CardDAV-Adressbüchern der Nextcloud, mit Zwischenspeicher pro Benutzer */
+/** Kontakte aus CardDAV – Nextcloud und fremde CardDAV-Konten –, mit Zwischenspeicher pro Benutzer */
 export class ContactsService {
   private cache = new Map<string, UserCache>();
   /** laufende Aktualisierungen (verhindert parallele Abrufe) */
   private loading = new Map<string, Promise<UserCache>>();
 
-  constructor(private nc: NextcloudService) {}
-
-  private async dav(userId: string) {
-    const l = await this.nc.requireLink(userId);
-    return { dav: new DavClient(l.client), settings: l.settings };
-  }
+  constructor(
+    private pim: PimSources,
+    private log?: Log,
+  ) {}
 
   invalidate(userId: string) {
     const c = this.cache.get(userId);
@@ -67,36 +73,65 @@ export class ContactsService {
   }
 
   private async refresh(userId: string, cur: UserCache | undefined): Promise<UserCache> {
-    const { dav } = await this.dav(userId);
+    const sources = (await this.pim.sources(userId)).filter((s) => s.card?.addressbookHome);
+    if (!sources.length) throw badRequest('Keine Adressbücher verbunden');
+    const books: Book[] = [];
+    const contacts = new Map<string, { ctag: string; items: CachedContact[] }>();
+    const results = await Promise.allSettled(sources.map((s) => this.refreshSource(s.key, s.name, s.card!, cur)));
+    results.forEach((r, i) => {
+      if (r.status === 'fulfilled') {
+        books.push(...r.value.books);
+        for (const [k, v] of r.value.contacts) contacts.set(k, v);
+        return;
+      }
+      this.log?.warn({ err: r.reason, source: sources[i].name }, 'Adressbücher konnten nicht geladen werden');
+      // nicht erreichbar: bisherigen Stand dieser Quelle behalten
+      for (const b of cur?.books ?? []) {
+        if (b.source !== sources[i].key) continue;
+        books.push(b);
+        const old = cur?.contacts.get(bookKey(b));
+        if (old) contacts.set(bookKey(b), old);
+      }
+    });
+    if (!books.length && results.every((r) => r.status === 'rejected')) throw (results[0] as PromiseRejectedResult).reason;
+    const next: UserCache = { at: Date.now(), books, contacts };
+    this.cache.set(userId, next);
+    return next;
+  }
+
+  private async refreshSource(source: string, sourceName: string, dav: DavClient, cur: UserCache | undefined) {
     const res = await dav.propfind(
-      dav.addressbookHome,
+      dav.addressbookHome!,
       '1',
       '<d:resourcetype/><d:displayname/><cs:getctag/><d:sync-token/><d:current-user-privilege-set/>',
     );
     const books: Book[] = res
       .filter((r) => r.props.resourcetype && typeof r.props.resourcetype === 'object' && 'addressbook' in (r.props.resourcetype as object))
-      .map((r) => ({
-        href: r.href.endsWith('/') ? r.href : `${r.href}/`,
-        ctag: text(r.props.getctag) || text(r.props['sync-token']),
-        dto: {
-          id: encodeId(r.href.endsWith('/') ? r.href : `${r.href}/`),
-          name: text(r.props.displayname) || (SYSTEM_BOOK.test(r.href) ? 'System' : decodeURIComponent(r.href.split('/').filter(Boolean).pop() ?? '')),
-          readOnly: SYSTEM_BOOK.test(r.href) || readOnlyFrom(r.props),
-        },
-      }));
+      .map((r) => {
+        const href = r.href.endsWith('/') ? r.href : `${r.href}/`;
+        return {
+          href,
+          source,
+          dav,
+          ctag: text(r.props.getctag) || text(r.props['sync-token']),
+          dto: {
+            id: encodeSourceId(source, href),
+            name: text(r.props.displayname) || (SYSTEM_BOOK.test(r.href) ? 'System' : decodeURIComponent(r.href.split('/').filter(Boolean).pop() ?? '')),
+            readOnly: SYSTEM_BOOK.test(r.href) || readOnlyFrom(r.props),
+            source: sourceName,
+          },
+        };
+      });
     const contacts = new Map<string, { ctag: string; items: CachedContact[] }>();
     for (const b of books) {
-      const old = cur?.contacts.get(b.href);
+      const old = cur?.contacts.get(bookKey(b));
       if (old && old.ctag && old.ctag === b.ctag) {
-        contacts.set(b.href, old);
+        contacts.set(bookKey(b), old);
         continue;
       }
-      const items = await this.fetchBook(dav, b.href);
-      contacts.set(b.href, { ctag: b.ctag, items });
+      contacts.set(bookKey(b), { ctag: b.ctag, items: await this.fetchBook(dav, b.href) });
     }
-    const next: UserCache = { at: Date.now(), books, contacts };
-    this.cache.set(userId, next);
-    return next;
+    return { books, contacts };
   }
 
   private async fetchBook(dav: DavClient, href: string): Promise<CachedContact[]> {
@@ -128,8 +163,8 @@ export class ContactsService {
   }
 
   private book(c: UserCache, bookId: string): Book {
-    const href = decodeId(bookId, '/');
-    const b = c.books.find((x) => x.href === href);
+    const { source, href } = decodeSourceId(bookId);
+    const b = c.books.find((x) => x.href === href && x.source === source);
     if (!b) throw new HttpError(404, 'Adressbuch nicht gefunden', 'not_found');
     return b;
   }
@@ -139,7 +174,7 @@ export class ContactsService {
     const books = bookId ? [this.book(c, bookId)] : c.books;
     const out: ContactDTO[] = [];
     for (const b of books) {
-      for (const item of c.contacts.get(b.href)?.items ?? []) if (!item.fields.isGroup) out.push(this.toDTO(b, item, false));
+      for (const item of c.contacts.get(bookKey(b))?.items ?? []) if (!item.fields.isGroup) out.push(this.toDTO(b, item, false));
     }
     return out.sort((a, b) => a.fn.localeCompare(b.fn, 'de', { sensitivity: 'base' }));
   }
@@ -148,7 +183,7 @@ export class ContactsService {
     const c = await this.load(userId);
     const b = this.book(c, bookId);
     const href = decodeId(id, b.href);
-    const item = c.contacts.get(b.href)?.items.find((x) => x.href === href);
+    const item = c.contacts.get(bookKey(b))?.items.find((x) => x.href === href);
     if (!item) throw new HttpError(404, 'Kontakt nicht gefunden', 'not_found');
     return this.toDTO(b, item, true);
   }
@@ -161,7 +196,7 @@ export class ContactsService {
     const hits: (ContactHitDTO & { score: number })[] = [];
     const seen = new Set<string>();
     for (const b of c.books) {
-      for (const item of c.contacts.get(b.href)?.items ?? []) {
+      for (const item of c.contacts.get(bookKey(b))?.items ?? []) {
         const f = item.fields;
         if (f.isGroup) continue;
         const nameMatch = f.fn.toLowerCase().includes(needle) || f.org.toLowerCase().includes(needle);
@@ -185,7 +220,7 @@ export class ContactsService {
     const c = await this.load(userId);
     const needle = address.toLowerCase();
     for (const b of c.books) {
-      for (const item of c.contacts.get(b.href)?.items ?? []) {
+      for (const item of c.contacts.get(bookKey(b))?.items ?? []) {
         if (item.fields.emails.some((e) => e.value.toLowerCase() === needle)) return this.toDTO(b, item, false);
       }
     }
@@ -199,34 +234,31 @@ export class ContactsService {
   }
 
   async create(userId: string, bookId: string, input: ContactInput): Promise<ContactDTO> {
-    const { dav } = await this.dav(userId);
     const c = await this.load(userId);
     const b = this.writableBook(c, bookId);
     const { vcard, uid } = applyContact(null, input);
     const href = `${b.href}${uid}.vcf`;
-    await dav.put(href, vcard, 'text/vcard', null);
+    await b.dav.put(href, vcard, 'text/vcard', null);
     this.invalidate(userId);
     return this.get(userId, bookId, encodeId(href));
   }
 
   async update(userId: string, bookId: string, id: string, input: ContactInput, etag?: string): Promise<ContactDTO> {
-    const { dav } = await this.dav(userId);
     const c = await this.load(userId);
     const b = this.writableBook(c, bookId);
     const href = decodeId(id, b.href);
-    const cur = await dav.get(href);
+    const cur = await b.dav.get(href);
     if (etag && cur.etag && etag !== cur.etag) throw new HttpError(409, 'Der Kontakt wurde inzwischen geändert – bitte neu laden', 'conflict');
     const { vcard } = applyContact(parseVcard(cur.body), input);
-    await dav.put(href, vcard, 'text/vcard', cur.etag || '*');
+    await b.dav.put(href, vcard, 'text/vcard', cur.etag || '*');
     this.invalidate(userId);
     return this.get(userId, bookId, id);
   }
 
   async remove(userId: string, bookId: string, id: string): Promise<void> {
-    const { dav } = await this.dav(userId);
     const c = await this.load(userId);
     const b = this.writableBook(c, bookId);
-    await dav.delete(decodeId(id, b.href));
+    await b.dav.delete(decodeId(id, b.href));
     this.invalidate(userId);
   }
 }

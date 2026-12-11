@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CalendarDays, Clock, Lock, MapPin, Repeat, Trash2, Users } from 'lucide-react';
 import type { AddressDTO, AttendeeDTO, CalendarDTO, EventDTO, RecurrenceDTO } from '@postwerk/shared';
-import { useAccounts, useDeleteEvent, useEvent, useNextcloud, useSaveEvent } from '../../api/hooks';
+import { useAccounts, useDeleteEvent, useEvent, usePim, useSaveEvent } from '../../api/hooks';
 import { addDays, browserTimezone, hm, parseYmd, ymd } from '../../lib/date';
 import { toast } from '../../store/ui';
 import { Dialog, Spinner } from '../primitives';
@@ -100,7 +100,7 @@ function reminderLabel(n: number, t: (k: string, o?: Record<string, unknown>) =>
 
 export function EventDialog({ target, calendars, onClose }: { target: EventTarget; calendars: CalendarDTO[]; onClose: () => void }) {
   const { t } = useTranslation();
-  const nc = useNextcloud();
+  const pimStatus = usePim();
   const { data: accounts } = useAccounts();
   const existing = useEvent(
     target.kind === 'existing' ? target.calendarId : undefined,
@@ -110,7 +110,7 @@ export function EventDialog({ target, calendars, onClose }: { target: EventTarge
   const save = useSaveEvent();
   const del = useDeleteEvent();
   const writable = calendars.filter((c) => !c.readOnly);
-  const pim = nc.data?.settings.pim;
+  const pim = pimStatus.data?.settings;
   const defaultCal = writable.find((c) => c.id === pim?.defaultCalendar) ?? writable[0];
 
   const [form, setForm] = useState<Form | null>(() =>

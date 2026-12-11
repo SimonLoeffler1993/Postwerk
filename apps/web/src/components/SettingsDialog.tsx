@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, Cloud, Info, Mail, Palette, Plus, Shield, Users, Download, ChevronRight, Trash2, UsersRound, Pencil, TextQuote } from 'lucide-react';
+import { ArrowDown, ArrowUp, GripVertical, Bell, CalendarDays, Cloud, Info, Mail, Palette, Plus, Shield, Users, Download, ChevronRight, Trash2, UsersRound, Pencil, TextQuote } from 'lucide-react';
 import type { GroupDTO, Protocol, UserDTO } from '@postwerk/shared';
 import { api } from '../api/client';
-import { useAccounts, useMe, usePrefsMutation, useSetupStatus } from '../api/hooks';
+import { useAccountOrder, useAccounts, useMe, usePrefsMutation, useSetupStatus } from '../api/hooks';
 import { confirmDialog, promptDialog, toast, useUi } from '../store/ui';
 import { ACCENTS } from '../lib/theme';
 import { disablePush, enablePush, isPushActive, pushSupported } from '../lib/push';
@@ -12,10 +12,11 @@ import { setLanguage } from '../i18n';
 import { Dialog, Spinner } from './primitives';
 import { AccountEditor } from './AccountEditor';
 import { NextcloudSection } from './NextcloudSettings';
+import { PimSection } from './PimSettings';
 import { SnippetsSection } from './SnippetSettings';
 import { getInstallPrompt, isStandalone } from '../lib/install';
 
-type Section = 'accounts' | 'snippets' | 'nextcloud' | 'appearance' | 'notifications' | 'install' | 'security' | 'users' | 'groups' | 'about';
+type Section = 'accounts' | 'snippets' | 'nextcloud' | 'pim' | 'appearance' | 'notifications' | 'install' | 'security' | 'users' | 'groups' | 'about';
 
 export const PROTOCOL_LABEL: Record<Protocol, string> = { imap: 'IMAP/SMTP', jmap: 'JMAP', eas: 'ActiveSync' };
 
@@ -32,6 +33,7 @@ export function SettingsDialog() {
     { key: 'accounts', icon: <Mail size={18} />, label: t('settings.accounts') },
     { key: 'snippets', icon: <TextQuote size={18} />, label: t('snippets.title') },
     { key: 'nextcloud', icon: <Cloud size={18} />, label: t('nextcloud.title') },
+    { key: 'pim', icon: <CalendarDays size={18} />, label: t('pim.title') },
     { key: 'appearance', icon: <Palette size={18} />, label: t('settings.appearance') },
     { key: 'notifications', icon: <Bell size={18} />, label: t('settings.notifications') },
     { key: 'install', icon: <Download size={18} />, label: t('settings.installNav') },
@@ -57,6 +59,7 @@ export function SettingsDialog() {
           {section === 'accounts' && <AccountsSection sub={sub} go={go} />}
           {section === 'snippets' && <SnippetsSection />}
           {section === 'nextcloud' && <NextcloudSection />}
+          {section === 'pim' && <PimSection />}
           {section === 'appearance' && <AppearanceSection />}
           {section === 'notifications' && <NotificationsSection />}
           {section === 'install' && <InstallSection />}
@@ -73,6 +76,16 @@ export function SettingsDialog() {
 function AccountsSection({ sub, go }: { sub: string | null; go: (s: string) => void }) {
   const { t } = useTranslation();
   const { data: accounts, isLoading } = useAccounts();
+  const order = useAccountOrder();
+  /** gezogenes Postfach und Ziel (vor/nach welcher Karte) */
+  const [drag, setDrag] = useState<{ id: string; over: string | null; after: boolean } | null>(null);
+  const saveOrder = (ids: string[]) => order.mutate(ids, { onError: (e) => toast((e as Error).message, { kind: 'error' }) });
+  const move = (i: number, dir: -1 | 1) => {
+    if (!accounts) return;
+    const ids = accounts.map((a) => a.id);
+    [ids[i], ids[i + dir]] = [ids[i + dir], ids[i]];
+    saveOrder(ids);
+  };
   if (sub) {
     const account = sub === 'new' ? undefined : accounts?.find((a) => a.id === sub);
     if (sub !== 'new' && !account) return isLoading ? <Spinner /> : null;
@@ -81,10 +94,43 @@ function AccountsSection({ sub, go }: { sub: string | null; go: (s: string) => v
   return (
     <>
       <h3>{t('settings.accounts')}</h3>
+      {(accounts?.length ?? 0) > 1 && (
+        <p className="muted" style={{ marginTop: 0 }}>
+          {t('settings.accountOrderHint')}
+        </p>
+      )}
       {isLoading && <Spinner />}
       <div className="card-list">
-        {accounts?.map((a) => (
-          <button key={a.id} className="card" style={{ cursor: 'pointer', textAlign: 'left' }} onClick={() => go(`account:${a.id}`)}>
+        {accounts?.map((a, i) => (
+          <div
+            key={a.id}
+            className={`card sortable${drag?.id === a.id ? ' dragging' : ''}${drag?.over === a.id ? ` drop-${drag.after ? 'after' : 'before'}` : ''}`}
+            draggable={accounts.length > 1}
+            onDragStart={(e) => {
+              e.dataTransfer.effectAllowed = 'move';
+              e.dataTransfer.setData('text/plain', a.id);
+              setDrag({ id: a.id, over: null, after: false });
+            }}
+            onDragOver={(e) => {
+              if (!drag || drag.id === a.id) return;
+              e.preventDefault();
+              const r = e.currentTarget.getBoundingClientRect();
+              const after = e.clientY > r.top + r.height / 2;
+              if (drag.over !== a.id || drag.after !== after) setDrag({ ...drag, over: a.id, after });
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              if (drag?.over) {
+                const ids = accounts.map((x) => x.id).filter((id) => id !== drag.id);
+                ids.splice(ids.indexOf(drag.over) + (drag.after ? 1 : 0), 0, drag.id);
+                saveOrder(ids);
+              }
+              setDrag(null);
+            }}
+            onDragEnd={() => setDrag(null)}
+          >
+            {accounts.length > 1 && <GripVertical size={16} className="muted drag-handle" aria-label={t('settings.dragToSort')} />}
+            <button type="button" className="card-main" onClick={() => go(`account:${a.id}`)}>
             <span style={{ width: 12, height: 36, borderRadius: 4, background: a.color, flex: 'none' }} />
             <div className="grow">
               <div className="title">{a.name}</div>
@@ -100,7 +146,25 @@ function AccountsSection({ sub, go }: { sub: string | null; go: (s: string) => v
               </div>
             </div>
             <ChevronRight size={18} className="muted" />
-          </button>
+            </button>
+            {accounts.length > 1 && (
+              <div className="sort-btns">
+                <button type="button" className="icon-btn" title={t('settings.moveUp')} aria-label={t('settings.moveUp')} disabled={i === 0} onClick={() => move(i, -1)}>
+                  <ArrowUp size={15} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title={t('settings.moveDown')}
+                  aria-label={t('settings.moveDown')}
+                  disabled={i === accounts.length - 1}
+                  onClick={() => move(i, 1)}
+                >
+                  <ArrowDown size={15} />
+                </button>
+              </div>
+            )}
+          </div>
         ))}
       </div>
       <button className="btn primary" style={{ marginTop: 12 }} onClick={() => go('account:new')}>

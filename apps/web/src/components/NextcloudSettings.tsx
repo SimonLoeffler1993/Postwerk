@@ -6,13 +6,10 @@ import type { CloudShareSettings, NextcloudPolicyDTO, NextcloudSettings as Setti
 import {
   keys,
   pollNextcloudLogin,
-  useAddressbooks,
-  useCalendars,
   useNextcloud,
   useNextcloudConnect,
   useNextcloudDisconnect,
   useNextcloudSettings,
-  usePimSettings,
 } from '../api/hooks';
 import { confirmDialog, toast } from '../store/ui';
 import { Spinner } from './primitives';
@@ -75,7 +72,10 @@ function ConnectForm({ initialUrl = '', onDone }: { initialUrl?: string; onDone?
         flow.current.win?.close();
         stop();
         toast(t('nextcloud.connectedToast'));
-        await qc.invalidateQueries({ queryKey: keys.nextcloud });
+        // Kalender & Kontakte der Nextcloud sind ab jetzt automatisch verbunden
+        for (const key of [keys.nextcloud, keys.pim, keys.calendars, keys.addressbooks, ['contacts'], ['events']]) {
+          void qc.invalidateQueries({ queryKey: key });
+        }
         onDone?.();
         return;
       }
@@ -251,75 +251,6 @@ function ConnectedView({
       <button className="btn primary" disabled={!dirty || save.isPending} onClick={() => void submit()}>
         {save.isPending && <Spinner />} {t('common.save')}
       </button>
-
-      <PimDefaults settings={settings} />
-    </>
-  );
-}
-
-/** Kalender & Kontakte: Standardkalender, -adressbuch und -erinnerung (sofort gespeichert) */
-function PimDefaults({ settings }: { settings: Settings }) {
-  const { t } = useTranslation();
-  const calendars = useCalendars();
-  const books = useAddressbooks();
-  const save = usePimSettings();
-  const pim = settings.pim;
-  const reminders = [0, 5, 10, 15, 30, 60, 1440];
-  const label = (n: number) =>
-    n === 0 ? t('calendar.reminderAtStart') : n % 1440 === 0 ? t('calendar.reminderDays', { n: n / 1440 }) : n % 60 === 0 ? t('calendar.reminderHours', { n: n / 60 }) : t('calendar.reminderMinutes', { n });
-  const change = (patch: Partial<Settings['pim']>) =>
-    save.mutate(patch, { onSuccess: () => toast(t('nextcloud.saved')), onError: (e) => toast((e as Error).message, { kind: 'error' }) });
-
-  return (
-    <>
-      <h4 style={{ marginTop: 28 }}>{t('nextcloud.pimTitle')}</h4>
-      <div className="settings-section" style={{ maxWidth: 520 }}>
-        <div className="field">
-          <label htmlFor="pim-cal">{t('nextcloud.defaultCalendar')}</label>
-          <select id="pim-cal" className="select" value={pim.defaultCalendar ?? ''} onChange={(e) => change({ defaultCalendar: e.target.value || null })}>
-            <option value="">{t('nextcloud.automatic')}</option>
-            {calendars.data
-              ?.filter((c) => !c.readOnly)
-              .map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-          </select>
-        </div>
-        <div className="field">
-          <label htmlFor="pim-book">{t('nextcloud.defaultAddressbook')}</label>
-          <select id="pim-book" className="select" value={pim.defaultAddressbook ?? ''} onChange={(e) => change({ defaultAddressbook: e.target.value || null })}>
-            <option value="">{t('nextcloud.automatic')}</option>
-            {books.data
-              ?.filter((b) => !b.readOnly)
-              .map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-          </select>
-        </div>
-        <div className="field">
-          <label htmlFor="pim-rem">{t('nextcloud.defaultReminder')}</label>
-          <select
-            id="pim-rem"
-            className="select"
-            value={pim.defaultReminder ?? ''}
-            onChange={(e) => change({ defaultReminder: e.target.value === '' ? null : Number(e.target.value) })}
-          >
-            <option value="">{t('calendar.reminderNone')}</option>
-            {[...new Set([...reminders, ...(pim.defaultReminder !== null ? [pim.defaultReminder] : [])])]
-              .sort((a, b) => a - b)
-              .map((n) => (
-                <option key={n} value={n}>
-                  {label(n)}
-                </option>
-              ))}
-          </select>
-        </div>
-        {(calendars.error || books.error) && <div className="alert">{((calendars.error ?? books.error) as Error).message}</div>}
-      </div>
     </>
   );
 }

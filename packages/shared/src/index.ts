@@ -56,6 +56,8 @@ export interface UserPrefs {
   requestDeliveryReceipt: boolean;
   /** Umgang mit angeforderten Lesebestätigungen eingehender Mails */
   mdnResponse: MdnResponse;
+  /** Reihenfolge der Postfächer (IDs); nicht enthaltene folgen dahinter */
+  accountOrder: string[];
 }
 
 export type MdnResponse = 'ask' | 'always' | 'never';
@@ -75,6 +77,7 @@ export const DEFAULT_PREFS: UserPrefs = {
   requestReadReceipt: false,
   requestDeliveryReceipt: false,
   mdnResponse: 'ask',
+  accountOrder: [],
 };
 
 export interface ImapConfig {
@@ -456,6 +459,8 @@ export interface CalendarDTO {
   color: string;
   /** geteilter Kalender ohne Schreibrecht */
   readOnly: boolean;
+  /** Herkunft (Nextcloud oder Name des CalDAV-Kontos) */
+  source: string;
 }
 
 export type PartStat = 'NEEDS-ACTION' | 'ACCEPTED' | 'TENTATIVE' | 'DECLINED' | 'DELEGATED';
@@ -530,6 +535,34 @@ export interface AddressbookDTO {
   id: string;
   name: string;
   readOnly: boolean;
+  /** Herkunft (Nextcloud oder Name des CardDAV-Kontos) */
+  source: string;
+}
+
+/** Fremdes CalDAV-/CardDAV-Konto (zusätzlich zur Nextcloud) */
+export interface DavAccountDTO {
+  id: string;
+  name: string;
+  serverUrl: string;
+  username: string;
+  allowSelfSigned: boolean;
+  /** CalDAV gefunden */
+  hasCalendars: boolean;
+  /** CardDAV gefunden */
+  hasContacts: boolean;
+}
+
+/** Kalender & Kontakte: verfügbare Quellen und Einstellungen */
+export interface PimStatusDTO {
+  /** mindestens eine Quelle (Nextcloud oder DAV-Konto) vorhanden */
+  available: boolean;
+  /** mindestens eine Quelle mit Kalendern */
+  calendars: boolean;
+  /** mindestens eine Quelle mit Adressbüchern */
+  contacts: boolean;
+  nextcloud: boolean;
+  accounts: DavAccountDTO[];
+  settings: PimSettings;
 }
 
 export interface TypedValue {
@@ -790,6 +823,19 @@ export const pimSettingsSchema = z.object({
   defaultReminder: z.number().int().min(0).max(40_320).nullable(),
 });
 
+export const davAccountInputSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  serverUrl: z.string().trim().url().max(500),
+  username: z.string().trim().min(1).max(200),
+  password: z.string().min(1).max(500),
+  allowSelfSigned: z.boolean().default(false),
+});
+export type DavAccountInput = z.input<typeof davAccountInputSchema>;
+
+/** Ändern: Passwort leer/fehlend = bisheriges behalten */
+export const davAccountUpdateSchema = davAccountInputSchema.extend({ password: z.string().max(500).optional() });
+export type DavAccountUpdate = z.input<typeof davAccountUpdateSchema>;
+
 const dateRe = /^\d{4}-\d{2}-\d{2}$/;
 const localDateTimeRe = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/;
 
@@ -839,6 +885,26 @@ export const eventSaveSchema = z.object({
   /** Einladungen an die Teilnehmer über dieses Konto senden */
   invite: z.object({ accountId: z.string(), identityId: z.string().optional() }).nullable().optional(),
 });
+
+/**
+ * Nur Beginn/Ende eines Termins ändern (Ziehen im Kalender) – alles andere bleibt.
+ * Bei Serien mit scope 'all' wird der Serienbeginn um dieselbe Differenz verschoben.
+ */
+export const eventTimeSchema = z
+  .object({
+    allDay: z.boolean(),
+    start: z.string(),
+    end: z.string(),
+    timezone: z.string().max(100).default('UTC'),
+    scope: z.enum(['all', 'this']).default('all'),
+    recurrenceId: z.string().max(100).nullable().optional(),
+    etag: z.string().optional(),
+    /** Teilnehmer über die Änderung informieren (nur als Organisator) */
+    notify: z.boolean().default(false),
+  })
+  .refine((e) => (e.allDay ? dateRe.test(e.start) && dateRe.test(e.end) : localDateTimeRe.test(e.start) && localDateTimeRe.test(e.end)), 'Ungültige Zeitangabe')
+  .refine((e) => e.end >= e.start, 'Das Ende liegt vor dem Beginn');
+export type EventTimeInput = z.input<typeof eventTimeSchema>;
 
 export const contactInputSchema = z.object({
   fn: z.string().trim().max(500).default(''),
@@ -995,8 +1061,12 @@ export const prefsSchema = z
     requestReadReceipt: z.boolean(),
     requestDeliveryReceipt: z.boolean(),
     mdnResponse: z.enum(['ask', 'always', 'never']),
+    accountOrder: z.array(z.string().max(100)).max(500),
   })
   .partial();
+
+/** Postfächer umsortieren */
+export const accountOrderSchema = z.object({ ids: z.array(z.string().max(100)).max(500) });
 
 /* ------------------------------------------------------------------ */
 /* Hilfsfunktionen                                                     */

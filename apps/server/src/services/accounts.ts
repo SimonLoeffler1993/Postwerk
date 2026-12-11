@@ -80,7 +80,8 @@ export class AccountService {
   /**
    * Alle Konten, auf die ein Benutzer zugreifen darf, mit dem jeweils besten Recht:
    * eigene (owner) sowie per Gruppe freigegebene (full/read).
-   * Sortierung: eigene nach sort_order, danach freigegebene nach Name.
+   * Sortierung: zuerst nach der Reihenfolge aus den Benutzer-Einstellungen (accountOrder),
+   * übrige danach: eigene nach sort_order, dann freigegebene nach Name.
    */
   private async accessRows(userId: string, accountId?: string): Promise<AccessRow[]> {
     const withOwner = { user: { select: { displayName: true } } } as const;
@@ -99,13 +100,32 @@ export class AccountService {
     for (const a of owned) offer(a, 'owner');
     for (const s of shared) offer(s.account, s.permission as SharePermission);
 
+    const order = accountId ? [] : await this.accountOrder(userId);
+    const pos = (id: string) => {
+      const i = order.indexOf(id);
+      return i < 0 ? Number.MAX_SAFE_INTEGER : i;
+    };
     return [...best.values()].sort((x, y) => {
+      const px = pos(x.account.id);
+      const py = pos(y.account.id);
+      if (px !== py) return px - py;
       const xo = x.access === 'owner';
       const yo = y.access === 'owner';
       if (xo !== yo) return xo ? -1 : 1;
       if (xo && x.account.sortOrder !== y.account.sortOrder) return x.account.sortOrder - y.account.sortOrder;
       return byName(x.account.name, y.account.name) || x.account.createdAt.getTime() - y.account.createdAt.getTime();
     });
+  }
+
+  /** vom Benutzer festgelegte Reihenfolge der Postfächer */
+  private async accountOrder(userId: string): Promise<string[]> {
+    const row = await this.db.user.findUnique({ where: { id: userId }, select: { prefs: true } });
+    try {
+      const order = (JSON.parse(row?.prefs ?? '{}') as { accountOrder?: unknown }).accountOrder;
+      return Array.isArray(order) ? order.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
   }
 
   private async accessRow(userId: string, accountId: string): Promise<AccessRow | undefined> {
@@ -265,7 +285,7 @@ export class AccountService {
     await this.db.account.deleteMany({ where: { id: accountId, userId } });
   }
 
-  /** Reihenfolge der eigenen Postfächer (freigegebene werden nach Name sortiert) */
+  /** sort_order der eigenen Postfächer (Vorgabe; die Reihenfolge pro Benutzer steht in prefs.accountOrder) */
   async reorder(userId: string, ids: string[]) {
     await this.db.$transaction(
       ids.map((id, i) => this.db.account.updateMany({ where: { id, userId }, data: { sortOrder: i } })),

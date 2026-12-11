@@ -2055,6 +2055,47 @@ a {
   flex: 1;
   min-width: 0;
 }
+/* sortierbare Karten (Postfächer in den Einstellungen) */
+.card.sortable {
+  padding: 6px 8px 6px 6px;
+  gap: 6px;
+}
+.card .card-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 4px;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.card .drag-handle {
+  flex: none;
+  cursor: grab;
+}
+.card .sort-btns {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+}
+.card .sort-btns .icon-btn {
+  width: 26px;
+  height: 22px;
+}
+.card.dragging {
+  opacity: 0.5;
+}
+.card.drop-before {
+  box-shadow: 0 -3px 0 0 var(--accent);
+}
+.card.drop-after {
+  box-shadow: 0 3px 0 0 var(--accent);
+}
 .card .title {
   font-weight: 600;
 }
@@ -2508,6 +2549,17 @@ table.simple th {
 .bottom-nav,
 .mobile-back {
   display: none;
+}
+/* Nachricht in eigenem Fenster */
+.message-window {
+  height: 100vh;
+}
+.message-window .reader-panel {
+  flex: 1;
+  min-height: 0;
+}
+.message-window .mobile-back {
+  display: none !important;
 }
 @media (max-width: 760px) {
   .titlebar .brand span,
@@ -2980,6 +3032,67 @@ table.simple th {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Termine ziehen: verschieben und Beginn/Ende ändern */
+.cal-event.draggable {
+  cursor: grab;
+}
+.cal-event.draggable.cal-block {
+  touch-action: pan-y;
+}
+.cal-event.drag-source {
+  opacity: 0.4;
+}
+.cal-block .ev-resize {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 6px;
+  cursor: ns-resize;
+  touch-action: none;
+  z-index: 1;
+}
+.cal-block .ev-resize.top {
+  top: 0;
+}
+.cal-block .ev-resize.bottom {
+  bottom: 0;
+}
+.cal-block .ev-resize::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  width: 24px;
+  height: 3px;
+  margin-left: -12px;
+  top: 1px;
+  border-radius: 2px;
+  background: var(--ev-color);
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.cal-block:hover .ev-resize::after {
+  opacity: 0.7;
+}
+.cal-event.cal-block.drag-preview {
+  pointer-events: none;
+  z-index: 5;
+  outline: 2px dashed var(--ev-color);
+  outline-offset: -1px;
+  background: color-mix(in srgb, var(--ev-color) 30%, var(--surface));
+  box-shadow: var(--shadow-2);
+}
+.cal-cell.drop-target,
+.cal-allday-cell.drop-target {
+  background: var(--accent-soft);
+  outline: 2px dashed var(--accent);
+  outline-offset: -2px;
+}
+body.cal-dragging,
+body.cal-dragging * {
+  cursor: grabbing !important;
+  user-select: none;
 }
 .cal-now {
   position: absolute;

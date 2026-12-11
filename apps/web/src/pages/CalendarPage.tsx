@@ -3,16 +3,18 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate, useParams } from 'react-router-dom';
 import { CalendarDays, ChevronLeft, ChevronRight, List, Lock, Plus } from 'lucide-react';
 import type { EventInstanceDTO } from '@postwerk/shared';
-import { useCalendars, useEvents, useNextcloud, usePimSettings } from '../api/hooks';
+import { useCalendars, useEvents, useMoveEvent, usePim, usePimSettings } from '../api/hooks';
+import { choiceDialog, toast } from '../store/ui';
 import { TitleBar } from '../components/TitleBar';
 import { AppSwitcher } from '../components/AppSwitcher';
 import { SettingsDialog } from '../components/SettingsDialog';
 import { PimNotConnected } from '../components/PimNotConnected';
+import { groupBySource } from '../lib/pim';
 import { Spinner } from '../components/primitives';
 import { AgendaView, MiniMonth, MonthView, TimeGrid } from '../components/calendar/views';
 import { EventDialog, type EventTarget } from '../components/calendar/EventDialog';
 import { useIsMobile } from '../lib/useIsMobile';
-import { addDays, addMonths, fmt, isoWeek, parseYmd, startOfDay, startOfMonth, startOfWeek, ymd } from '../lib/date';
+import { addDays, addMonths, browserTimezone, fmt, hm, isoWeek, parseYmd, startOfDay, startOfMonth, startOfWeek, ymd } from '../lib/date';
 
 type View = 'month' | 'week' | 'day' | 'agenda';
 const VIEWS: View[] = ['day', 'week', 'month', 'agenda'];
@@ -42,11 +44,12 @@ export function CalendarPage() {
   const isMobile = useIsMobile();
   const view: View = VIEWS.includes(params.view as View) ? (params.view as View) : isMobile ? 'agenda' : 'week';
   const date = params.date && /^\d{4}-\d{2}-\d{2}$/.test(params.date) ? parseYmd(params.date) : startOfDay(new Date());
-  const nc = useNextcloud();
-  const connected = !!nc.data?.connected;
+  const pim = usePim();
+  const connected = !!pim.data?.calendars;
   const calendars = useCalendars(connected);
   const pimSave = usePimSettings();
-  const hidden = useMemo(() => new Set(nc.data?.settings.pim.hiddenCalendars ?? []), [nc.data]);
+  const move = useMoveEvent();
+  const hidden = useMemo(() => new Set(pim.data?.settings.hiddenCalendars ?? []), [pim.data]);
   const { from, to } = rangeFor(view, date);
   const events = useEvents(from.toISOString(), to.toISOString(), connected);
   const [target, setTarget] = useState<EventTarget | null>(null);
@@ -85,12 +88,52 @@ export function CalendarPage() {
     pimSave.mutate({ hiddenCalendars: [...next] });
   };
 
-  const viewProps = { events: visible, onEventClick: openEvent, onCreate: create };
+  /** Termin per Ziehen verschoben bzw. Länge geändert: bei Serien und Teilnehmern nachfragen, dann speichern */
+  const changeEvent = async (e: EventInstanceDTO, start: Date, end: Date) => {
+    let scope: 'this' | 'all' = 'all';
+    if (e.recurring) {
+      const choice = await choiceDialog({
+        title: t('calendar.moveSeriesTitle'),
+        message: t('calendar.moveSeriesMessage'),
+        confirmLabel: t('calendar.moveThis'),
+        altLabel: t('calendar.moveAll'),
+      });
+      if (!choice) return;
+      scope = choice === 'confirm' ? 'this' : 'all';
+    }
+    let notify = false;
+    if (e.hasAttendees) {
+      const choice = await choiceDialog({
+        title: t('calendar.notifyTitle'),
+        message: t('calendar.notifyMessage'),
+        confirmLabel: t('calendar.notifySend'),
+        altLabel: t('calendar.notifySkip'),
+      });
+      if (!choice) return;
+      notify = choice === 'confirm';
+    }
+    const local = (d: Date) => (e.allDay ? ymd(d) : `${ymd(d)}T${hm(d)}`);
+    move.mutate(
+      {
+        calId: e.calendarId,
+        id: e.id,
+        recurrenceId: e.recurrenceId,
+        body: { allDay: e.allDay, start: local(start), end: local(end), timezone: browserTimezone(), scope, recurrenceId: e.recurrenceId, notify },
+      },
+      {
+        onSuccess: (res) =>
+          res.inviteError ? toast(t('calendar.inviteFailed', { error: res.inviteError }), { kind: 'error' }) : toast(t('calendar.moved')),
+        onError: (err) => toast((err as Error).message, { kind: 'error' }),
+      },
+    );
+  };
+
+  const viewProps = { events: visible, onEventClick: openEvent, onCreate: create, onEventChange: (e: EventInstanceDTO, s: Date, en: Date) => void changeEvent(e, s, en) };
 
   return (
     <div className="app">
       <TitleBar section="calendar" sideSwitch={connected} />
-      {!nc.data ? (
+      {!pim.data ? (
         <div className="center-fill">
           <Spinner large />
         </div>
@@ -116,20 +159,25 @@ export function CalendarPage() {
                   setMobileView('list');
                 }}
               />
-              <div className="nav-section-title">{t('calendar.calendars')}</div>
               {calendars.isLoading && <Spinner />}
               {calendars.error && <div className="alert" style={{ margin: 8 }}>{(calendars.error as Error).message}</div>}
-              {calendars.data?.map((c) => (
-                <label key={c.id} className="cal-toggle">
-                  <input type="checkbox" checked={!hidden.has(c.id)} onChange={() => toggle(c.id)} style={{ accentColor: c.color }} />
-                  <span className="cal-swatch" style={{ background: c.color }} />
-                  <span className="f-name">{c.name}</span>
-                  {c.readOnly && (
-                    <span className="f-lock" title={t('pim.readOnly')}>
-                      <Lock size={12} />
-                    </span>
-                  )}
-                </label>
+              {/* bei mehreren Quellen (Nextcloud, CalDAV-Konten) nach Quelle gruppiert */}
+              {groupBySource(calendars.data ?? []).map(([source, list], _i, all) => (
+                <div key={source}>
+                  <div className="nav-section-title">{all.length > 1 ? source : t('calendar.calendars')}</div>
+                  {list.map((c) => (
+                    <label key={c.id} className="cal-toggle">
+                      <input type="checkbox" checked={!hidden.has(c.id)} onChange={() => toggle(c.id)} style={{ accentColor: c.color }} />
+                      <span className="cal-swatch" style={{ background: c.color }} />
+                      <span className="f-name">{c.name}</span>
+                      {c.readOnly && (
+                        <span className="f-lock" title={t('pim.readOnly')}>
+                          <Lock size={12} />
+                        </span>
+                      )}
+                    </label>
+                  ))}
+                </div>
               ))}
             </div>
           <AppSwitcher section="calendar" variant="rail" />

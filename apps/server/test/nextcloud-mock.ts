@@ -42,6 +42,8 @@ export class MockNextcloud {
   addressbooks = new Map<string, DavCollection>([['contacts', { displayname: 'Kontakte', ctag: 1, objects: new Map() }]]);
   /** Anzahl der REPORT-Anfragen (für Cache-Tests) */
   reports = 0;
+  /** PROPFIND-Anfragen an DAV-Wurzel/Principal (Discovery) */
+  discoveryRequests = 0;
   private etagSeq = 1;
   private shareSeq = 1;
 
@@ -87,7 +89,28 @@ export class MockNextcloud {
       return json(200, { server: this.url, loginName: this.loginName, appPassword: this.appPassword });
     }
 
+    // Discovery (RFC 6764): wie bei der Nextcloud ohne Anmeldung weitergeleitet
+    if (p === '/.well-known/caldav' || p === '/.well-known/carddav') {
+      res.writeHead(301, { Location: '/remote.php/dav/' });
+      return res.end();
+    }
+
     if (!this.authorized(req)) return json(401, { message: 'Unauthorized' });
+
+    // DAV-Wurzel und Principal: current-user-principal bzw. Home-Sets
+    if (req.method === 'PROPFIND' && (p === '/remote.php/dav/' || p === '/remote.php/dav' || p === `/remote.php/dav/principals/users/${this.userId}/`)) {
+      this.discoveryRequests++;
+      const principal = `/remote.php/dav/principals/users/${this.userId}/`;
+      const props =
+        p === principal
+          ? `<cal:calendar-home-set><d:href>/remote.php/dav/calendars/${this.userId}/</d:href></cal:calendar-home-set>` +
+            `<card:addressbook-home-set><d:href>/remote.php/dav/addressbooks/users/${this.userId}/</d:href></card:addressbook-home-set>`
+          : `<d:current-user-principal><d:href>${principal}</d:href></d:current-user-principal>`;
+      res.writeHead(207, { 'Content-Type': 'application/xml; charset=utf-8' });
+      return res.end(
+        `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:cal="urn:ietf:params:xml:ns:caldav" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:response><d:href>${p}</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype>${props}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>`,
+      );
+    }
 
     if (req.method === 'GET' && p === '/ocs/v2.php/cloud/user') return ocs({ id: this.userId, displayname: 'Anna' });
     if (req.method === 'GET' && p === '/ocs/v2.php/cloud/capabilities') {
@@ -228,6 +251,12 @@ export class MockNextcloud {
     const dataTag = kind === 'cal' ? 'cal:calendar-data' : 'card:address-data';
 
     if (!name) {
+      // eine einzelne Sammlung (z.B. direkt eingegebene Kalender-URL)
+      if (req.method === 'PROPFIND') {
+        const type = kind === 'cal' ? '<cal:calendar/>' : '<card:addressbook/>';
+        const comps = kind === 'cal' ? '<cal:supported-calendar-component-set><cal:comp name="VEVENT"/></cal:supported-calendar-component-set>' : '';
+        return send(207, ms(ok(this.davHref(kind, coll), `<d:resourcetype><d:collection/>${type}</d:resourcetype><d:displayname>${xmlEsc(c.displayname)}</d:displayname><cs:getctag>ctag-${c.ctag}</cs:getctag>${comps}`)));
+      }
       if (req.method !== 'REPORT') return send(405);
       this.reports++;
       const uid = /<c:text-match[^>]*>([^<]*)<\/c:text-match>/.exec(body.toString('utf8'))?.[1];

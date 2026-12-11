@@ -13,11 +13,13 @@ import {
   ReplyAll,
   Trash2,
   CornerUpLeft,
+  ExternalLink,
   Inbox,
 } from 'lucide-react';
 import { MESSAGE_SORT_FIELDS, type AccountDTO, type MessageSortField, type MessageSummaryDTO } from '@postwerk/shared';
 import { useAccounts, useMailboxes, useMessages, useUnifiedInbox } from '../api/hooks';
-import { msgKey, useMailActions, useMailRoute } from '../lib/mail';
+import { msgKey, openMessageWindow, useMailActions, useMailRoute } from '../lib/mail';
+import { useIsMobile } from '../lib/useIsMobile';
 import { displayName, formatListDate, groupMessages, mailboxLabel } from '../lib/format';
 import { toast, useUi } from '../store/ui';
 import { Avatar, Spinner, useMenu } from './primitives';
@@ -33,13 +35,14 @@ interface RowProps {
   selected: boolean;
   showTo: boolean;
   onClick: (e: React.MouseEvent, m: MessageSummaryDTO) => void;
+  onOpenWindow: (m: MessageSummaryDTO) => void;
   onCheck: (m: MessageSummaryDTO) => void;
   onContext: (e: React.MouseEvent, m: MessageSummaryDTO) => void;
   onDragStart: (e: React.DragEvent, m: MessageSummaryDTO) => void;
   onQuick: (action: 'delete' | 'seen' | 'flag', m: MessageSummaryDTO) => void;
 }
 
-const Row = memo(function Row({ m, rowKey, account, focused, selected, showTo, onClick, onCheck, onContext, onDragStart, onQuick }: RowProps) {
+const Row = memo(function Row({ m, rowKey, account, focused, selected, showTo, onClick, onOpenWindow, onCheck, onContext, onDragStart, onQuick }: RowProps) {
   const { t } = useTranslation();
   const person = showTo ? m.to[0] : m.from[0];
   const name = showTo ? `${t('reader.to')}: ${m.to.map((a) => displayName(a)).join(', ') || '—'}` : displayName(person);
@@ -47,6 +50,7 @@ const Row = memo(function Row({ m, rowKey, account, focused, selected, showTo, o
     <div
       className={`msg${m.seen ? '' : ' unread'}${selected ? ' selected' : ''}${focused ? ' focused' : ''}`}
       onClick={(e) => onClick(e, m)}
+      onDoubleClick={(e) => !e.ctrlKey && !e.metaKey && !e.shiftKey && onOpenWindow(m)}
       onContextMenu={(e) => onContext(e, m)}
       draggable
       onDragStart={(e) => onDragStart(e, m)}
@@ -103,7 +107,8 @@ const SORT_LABEL: Record<MessageSortField, string> = {
 
 export function MessageList() {
   const { t } = useTranslation();
-  const { unified, accountId, mailboxId, messageKey, listKey, openKey } = useMailRoute();
+  const { unified, accountId, mailboxId, messageKey, listKey, openKey, urlFor } = useMailRoute();
+  const isMobile = useIsMobile();
   const filter = useUi((s) => s.filter);
   const setFilter = useUi((s) => s.setFilter);
   const sort = useUi((s) => s.sort);
@@ -196,6 +201,13 @@ export function MessageList() {
     openKey(key);
   };
 
+  /** Doppelklick: Nachricht in eigenem Fenster öffnen (nicht auf Mobilgeräten) */
+  const onOpenWindow = (m: MessageSummaryDTO) => {
+    if (isMobile) return;
+    const key = keyOf(m);
+    openMessageWindow(urlFor(key), key);
+  };
+
   const onCheck = (m: MessageSummaryDTO) => {
     const key = keyOf(m);
     const next = new Set(selected);
@@ -244,6 +256,7 @@ export function MessageList() {
             { label: t('ribbon.reply'), icon: <Reply size={16} />, onClick: () => (open(), setTimeout(() => void actions.compose('reply'), 50)) },
             { label: t('ribbon.replyAll'), icon: <ReplyAll size={16} />, onClick: () => (open(), setTimeout(() => void actions.compose('replyAll'), 50)) },
             { label: t('ribbon.forward'), icon: <Forward size={16} />, onClick: () => (open(), setTimeout(() => void actions.compose('forward'), 50)) },
+            ...(!isMobile ? [{ label: t('list.openWindow'), icon: <ExternalLink size={16} />, onClick: () => onOpenWindow(m) }] : []),
             'sep',
           ] as const)
         : []),
@@ -369,6 +382,7 @@ export function MessageList() {
                 selected={selected.has(keyOf(m))}
                 showTo={showTo}
                 onClick={onClick}
+                onOpenWindow={onOpenWindow}
                 onCheck={onCheck}
                 onContext={onContext}
                 onDragStart={onDragStart}

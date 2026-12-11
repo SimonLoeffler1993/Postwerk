@@ -1,6 +1,6 @@
 import { XMLParser } from 'fast-xml-parser';
 import { HttpError } from '../../lib/errors.js';
-import { davError, NextcloudError, type NextcloudClient } from './client.js';
+import { davError, NextcloudError, type NextcloudClient, type RawResponse } from './client.js';
 
 /** Eine Ressource aus einer Multistatus-Antwort (nur Eigenschaften mit Status 200) */
 export interface DavResource {
@@ -67,24 +67,45 @@ function encodePath(p: string): string {
 
 export const xmlEscape = (s: string) => s.replace(/[<>&'"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' })[c]!);
 
-/** CalDAV/CardDAV über die Zugangsdaten der Nextcloud-Verbindung */
+/** Sammlungs-Pfade eines Kontos (null = Dienst nicht vorhanden) */
+export interface DavHomes {
+  calendarHome: string | null;
+  addressbookHome: string | null;
+}
+
+/**
+ * CalDAV/CardDAV über einen HTTP-Transport mit Basic-Auth – die Nextcloud-Verbindung
+ * oder ein fremdes DAV-Konto (dann mit per Discovery ermittelten Pfaden).
+ */
 export class DavClient {
   private origin: string;
-  /** Pfad-Präfix der Nextcloud-Installation, z.B. "/nextcloud" */
-  readonly basePath: string;
 
-  constructor(private nc: NextcloudClient) {
-    const u = new URL(nc.baseUrl);
-    this.origin = u.origin;
-    this.basePath = u.pathname.replace(/\/+$/, '');
+  constructor(
+    private nc: NextcloudClient,
+    private homes: DavHomes,
+  ) {
+    this.origin = new URL(nc.baseUrl).origin;
+  }
+
+  /** Pfade der Nextcloud: aus Installationspfad und Benutzer-ID abgeleitet */
+  static forNextcloud(nc: NextcloudClient) {
+    const basePath = new URL(nc.baseUrl).pathname.replace(/\/+$/, '');
+    return new DavClient(nc, {
+      calendarHome: `${basePath}/remote.php/dav/calendars/${nc.davUser}/`,
+      addressbookHome: `${basePath}/remote.php/dav/addressbooks/users/${nc.davUser}/`,
+    });
   }
 
   get calendarHome() {
-    return `${this.basePath}/remote.php/dav/calendars/${this.nc.davUser}/`;
+    return this.homes.calendarHome;
   }
 
   get addressbookHome() {
-    return `${this.basePath}/remote.php/dav/addressbooks/users/${this.nc.davUser}/`;
+    return this.homes.addressbookHome;
+  }
+
+  private fail(res: RawResponse, what: string) {
+    return davError(res, what, this.nc.label);
   }
 
   private url(path: string) {
@@ -97,7 +118,7 @@ export class DavClient {
       headers: { Depth: depth, 'Content-Type': 'application/xml; charset=utf-8' },
       body,
     });
-    if (res.status !== 207) throw davError(res, 'Abruf fehlgeschlagen');
+    if (res.status !== 207) throw this.fail(res, 'Abruf fehlgeschlagen');
     return parseMultistatus(res.body.toString('utf8'));
   }
 
@@ -107,14 +128,14 @@ export class DavClient {
       body: `<?xml version="1.0" encoding="utf-8"?>${body}`,
       timeoutMs: 60_000,
     });
-    if (res.status !== 207) throw davError(res, 'Abruf fehlgeschlagen');
+    if (res.status !== 207) throw this.fail(res, 'Abruf fehlgeschlagen');
     return parseMultistatus(res.body.toString('utf8'));
   }
 
   async get(path: string): Promise<{ body: string; etag: string }> {
     const res = await this.nc.request('GET', this.url(path));
     if (res.status === 404) throw new HttpError(404, 'Nicht gefunden – evtl. wurde der Eintrag inzwischen gelöscht', 'not_found');
-    if (res.status !== 200) throw davError(res, 'Abruf fehlgeschlagen');
+    if (res.status !== 200) throw this.fail(res, 'Abruf fehlgeschlagen');
     return { body: res.body.toString('utf8'), etag: String(res.headers.etag ?? '') };
   }
 
@@ -128,20 +149,20 @@ export class DavClient {
     else headers['If-None-Match'] = '*';
     const res = await this.nc.request('PUT', this.url(path), { headers, body });
     if (res.status === 412) throw conflict();
-    if (res.status !== 201 && res.status !== 204 && res.status !== 200) throw davError(res, 'Speichern fehlgeschlagen');
+    if (res.status !== 201 && res.status !== 204 && res.status !== 200) throw this.fail(res, 'Speichern fehlgeschlagen');
     return String(res.headers.etag ?? '');
   }
 
   async delete(path: string, etag?: string | null): Promise<void> {
     const res = await this.nc.request('DELETE', this.url(path), { headers: etag ? { 'If-Match': etag } : {} });
     if (res.status === 412) throw conflict();
-    if (res.status >= 400 && res.status !== 404) throw davError(res, 'Löschen fehlgeschlagen');
+    if (res.status >= 400 && res.status !== 404) throw this.fail(res, 'Löschen fehlgeschlagen');
   }
 
   async move(from: string, to: string): Promise<void> {
     const res = await this.nc.request('MOVE', this.url(from), { headers: { Destination: this.url(to), Overwrite: 'F' } });
     if (res.status === 412) throw conflict();
-    if (res.status !== 201 && res.status !== 204) throw davError(res, 'Verschieben fehlgeschlagen');
+    if (res.status !== 201 && res.status !== 204) throw this.fail(res, 'Verschieben fehlgeschlagen');
   }
 }
 
@@ -153,6 +174,23 @@ export function conflict() {
 
 /** Pfade gehen als base64url an den Browser */
 export const encodeId = (href: string) => Buffer.from(href, 'utf8').toString('base64url');
+
+/** Quelle der Nextcloud – ihre IDs bleiben ohne Präfix (gespeicherte Einstellungen bleiben gültig) */
+export const NC_SOURCE = 'nc';
+
+/**
+ * ID eines Kalenders/Adressbuchs mit Quelle: Nextcloud = base64url(href),
+ * DAV-Konto = d.<kontoId>.<base64url(href)> ('.' kommt in base64url nicht vor).
+ */
+export function encodeSourceId(source: string, href: string): string {
+  return source === NC_SOURCE ? encodeId(href) : `d.${source}.${encodeId(href)}`;
+}
+
+export function decodeSourceId(id: string): { source: string; href: string } {
+  const m = /^d\.([^.]+)\.(.+)$/.exec(id);
+  const source = m ? m[1] : NC_SOURCE;
+  return { source, href: decodeId(m ? m[2] : id, '/') };
+}
 
 /** ID → Pfad, nur innerhalb von `under` (verhindert Zugriff auf fremde Pfade) */
 export function decodeId(id: string, under: string): string {
