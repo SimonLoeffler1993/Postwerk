@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react';
 import type { UserPrefs } from '@postwerk/shared';
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -62,6 +63,16 @@ export function applyStoredTheme() {
     applyTheme({ theme: 'system', accent: '#0F6E78', density: 'comfortable' });
   }
 }
+
+function subscribeTheme(cb: () => void) {
+  const mo = new MutationObserver(cb);
+  mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  return () => mo.disconnect();
+}
+const isDarkTheme = () => document.documentElement.dataset.theme === 'dark';
+
+/** Ist gerade das dunkle Farbschema aktiv? Reagiert auf Umschalten. */
+export const useIsDark = () => useSyncExternalStore(subscribeTheme, isDarkTheme);
 
 export const ACCENTS = [
   { name: 'Petrol', value: '#0F6E78' },

@@ -1424,7 +1424,7 @@ a {
   background: #fff;
   border-radius: var(--radius);
 }
-[data-theme='dark'] .mail-frame.plain {
+.mail-frame.dark {
   background: transparent;
 }
 
@@ -1681,6 +1681,13 @@ a {
 }
 .tiptap .cloud-links-preview .postwerk-cloud-links {
   margin-top: 2px !important;
+}
+/* Der Block bringt helle Inline-Farben für die gesendete Mail mit */
+[data-theme='dark'] .tiptap .cloud-links-preview .postwerk-cloud-links {
+  border-color: var(--border-strong) !important;
+}
+[data-theme='dark'] .tiptap .cloud-links-preview :is(span, em) {
+  color: var(--text-2) !important;
 }
 .compose-dropzone {
   outline: 2px dashed var(--accent);

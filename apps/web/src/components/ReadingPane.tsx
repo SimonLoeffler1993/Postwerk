@@ -22,6 +22,8 @@ import {
   BookUser,
   Copy,
   UserPlus,
+  Moon,
+  Sun,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { parseMailto, type AddressDTO, type AttachmentDTO, type MessageDTO } from '@postwerk/shared';
@@ -32,6 +34,7 @@ import { toast, useUi } from '../store/ui';
 import { contactNewUrl } from '../lib/pim';
 import type { MenuEntry } from './primitives';
 import { Avatar, Spinner, useMenu } from './primitives';
+import { useIsDark } from '../lib/theme';
 import { MessageFrame, printMessage } from './MessageFrame';
 import { Compose } from './Compose';
 import { InvitationBanner } from './InvitationBanner';
@@ -84,6 +87,8 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
   const { data: me } = useMe();
   const [remote, setRemote] = useState(false);
   const [showHeaders, setShowHeaders] = useState(false);
+  const [original, setOriginal] = useState(false);
+  const isDark = useIsDark();
   const q = useMessage(accountId, messageId, remote);
   const flag = useFlagMutation();
   const actions = useMailActions();
@@ -101,6 +106,7 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
   useEffect(() => {
     setRemote(false);
     setShowHeaders(false);
+    setOriginal(false);
   }, [messageId]);
 
   // Als gelesen markieren (kurz verzögert, wie in Desktop-Clients) – nur einmal pro Öffnen,
@@ -248,6 +254,15 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
                   },
                   ...(contactEntry.length ? ['sep' as const, ...contactEntry] : []),
                   'sep',
+                  ...(isDark && m.html && !plain
+                    ? [
+                        {
+                          label: original ? t('reader.showDark') : t('reader.showLight'),
+                          icon: original ? <Moon size={16} /> : <Sun size={16} />,
+                          onClick: () => setOriginal(!original),
+                        },
+                      ]
+                    : []),
                   { label: t('headers.show'), icon: <FileSearch size={16} />, onClick: () => setShowHeaders(true) },
                   { label: t('reader.print'), icon: <Printer size={16} />, onClick: print },
                 ])
@@ -282,7 +297,7 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
       )}
 
       <div className="reader-body">
-        {m.html ? <MessageFrame html={m.html} plain={plain} onMailto={onMailto} /> : <p className="muted">—</p>}
+        {m.html ? <MessageFrame html={m.html} plain={plain} original={original} onMailto={onMailto} /> : <p className="muted">—</p>}
       </div>
       {menu.element}
       {showHeaders && <HeaderDialog accountId={accountId} messageId={m.id} subject={m.subject} onClose={() => setShowHeaders(false)} />}

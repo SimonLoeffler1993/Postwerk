@@ -168,6 +168,8 @@ const en: Dict = {
     showSource: 'Details',
     selectedMany: '{{count}} messages selected',
     print: 'Print',
+    showLight: 'Show in light colors',
+    showDark: 'Show in dark colors',
   },
   headers: {
     show: 'Show headers',

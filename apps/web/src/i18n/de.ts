@@ -166,6 +166,8 @@ const de = {
     showSource: 'Details',
     selectedMany: '{{count}} Nachrichten ausgewählt',
     print: 'Drucken',
+    showLight: 'Hell anzeigen',
+    showDark: 'Dunkel anzeigen',
   },
   headers: {
     show: 'Header anzeigen',
