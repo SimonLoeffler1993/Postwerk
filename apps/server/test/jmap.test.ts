@@ -168,6 +168,8 @@ describe('JmapProvider', () => {
     );
     await p.setFlags(['e1'], { seen: true, flagged: false });
     expect(update).toEqual({ e1: { 'keywords/$seen': true, 'keywords/$flagged': null } });
+    await p.setFlags(['e1'], { seen: false });
+    expect(update).toEqual({ e1: { 'keywords/$seen': null } });
   });
 
   /** Mock für den Versand: Ordner, Import, Identität und Submission */

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowLeft,
@@ -24,7 +24,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import type { AddressDTO, AttachmentDTO, MessageDTO } from '@postwerk/shared';
+import { parseMailto, type AddressDTO, type AttachmentDTO, type MessageDTO } from '@postwerk/shared';
 import { accountUrl, useAddressbooks, useContactByEmail, useMe, useMessage, useFlagMutation, usePim } from '../api/hooks';
 import { useMailActions, useMailRoute } from '../lib/mail';
 import { displayName, escapeHtml, formatFullDate, formatSize } from '../lib/format';
@@ -103,16 +103,27 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
     setShowHeaders(false);
   }, [messageId]);
 
-  // Als gelesen markieren (kurz verzögert, wie in Desktop-Clients)
+  // Als gelesen markieren (kurz verzögert, wie in Desktop-Clients) – nur einmal pro Öffnen,
+  // sonst würde „als ungelesen markieren“ bei geöffneter Nachricht sofort wieder aufgehoben
+  const autoRead = useRef(false);
   useEffect(() => {
-    if (!m || m.seen) return;
-    const h = setTimeout(() => flag.mutate({ accountId, ids: [m.id], seen: true, mailboxId }), 700);
+    if (!m || autoRead.current) return;
+    if (m.seen) {
+      autoRead.current = true;
+      return;
+    }
+    const h = setTimeout(() => {
+      autoRead.current = true;
+      flag.mutate({ accountId, ids: [m.id], seen: true, mailboxId });
+    }, 700);
     return () => clearTimeout(h);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [m?.id, m?.seen]);
 
+  const onFlagError = (e: unknown) => toast((e as Error).message, { kind: 'error' });
+
   const onMailto = useCallback(
-    (address: string) => useUi.getState().openCompose({ mode: 'new', accountId, to: address }),
+    (url: string) => useUi.getState().openCompose({ mode: 'new', accountId, ...parseMailto(url) }),
     [accountId],
   );
 
@@ -226,13 +237,13 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
                   {
                     label: m.seen ? t('ribbon.markUnread') : t('ribbon.markRead'),
                     icon: m.seen ? <Mail size={16} /> : <MailOpen size={16} />,
-                    onClick: () => flag.mutate({ accountId, ids: [m.id], seen: !m.seen, mailboxId }),
+                    onClick: () => flag.mutate({ accountId, ids: [m.id], seen: !m.seen, mailboxId }, { onError: onFlagError }),
                     disabled: !actions.canSeen,
                   },
                   {
                     label: m.flagged ? t('ribbon.unflag') : t('ribbon.flag'),
                     icon: <Flag size={16} />,
-                    onClick: () => flag.mutate({ accountId, ids: [m.id], flagged: !m.flagged, mailboxId }),
+                    onClick: () => flag.mutate({ accountId, ids: [m.id], flagged: !m.flagged, mailboxId }, { onError: onFlagError }),
                     disabled: !actions.canWrite,
                   },
                   ...(contactEntry.length ? ['sep' as const, ...contactEntry] : []),

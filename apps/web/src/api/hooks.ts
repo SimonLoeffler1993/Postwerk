@@ -155,11 +155,13 @@ export function useUnifiedInbox(enabled: boolean, filter: ListFilter = 'all', q 
     queryKey: [...keys.messages(ALL_ACCOUNTS, UNIFIED_INBOX, filter, q, sort), srcs.join('|')],
     enabled: enabled && !pending && srcs.length > 0,
     initialPageParam: 0,
-    queryFn: ({ pageParam, signal }) => {
+    queryFn: async ({ client, pageParam, signal }) => {
       const params = new URLSearchParams({ offset: String(pageParam), limit: String(PAGE_SIZE) });
       for (const s of srcs) params.append('src', s);
       listParams(params, filter, q, sort);
-      return api.get<UnifiedMessageListDTO>(`/api/messages/unified?${params}`, { signal });
+      const list = await api.get<UnifiedMessageListDTO>(`/api/messages/unified?${params}`, { signal });
+      syncOpenedFlags(client, list.items);
+      return list;
     },
     getNextPageParam: (last) => {
       const next = last.offset + last.items.length;
@@ -175,10 +177,12 @@ export function useMessages(accountId?: string, mailboxId?: string, filter: List
     queryKey: keys.messages(accountId ?? '', mailboxId ?? '', filter, q, sort),
     enabled: !!accountId && !!mailboxId,
     initialPageParam: 0,
-    queryFn: ({ pageParam, signal }) => {
+    queryFn: async ({ client, pageParam, signal }) => {
       const params = new URLSearchParams({ mailbox: mailboxId!, offset: String(pageParam), limit: String(PAGE_SIZE) });
       listParams(params, filter, q, sort);
-      return api.get<MessageListDTO>(`${acc(accountId!)}/messages?${params}`, { signal });
+      const list = await api.get<MessageListDTO>(`${acc(accountId!)}/messages?${params}`, { signal });
+      syncOpenedFlags(client, list.items, accountId);
+      return list;
     },
     getNextPageParam: (last) => (last.hasMore ? last.offset + last.items.length : undefined),
     staleTime: 15_000,
@@ -202,12 +206,14 @@ export function useSearch(
     queryKey: [...SEARCH_KEY, accountId ?? ALL_ACCOUNTS, q, includeTrash, filter, `${sort.field}:${sort.dir}`],
     enabled: enabled && !!q && accountId !== undefined,
     initialPageParam: 0,
-    queryFn: ({ pageParam, signal }) => {
+    queryFn: async ({ client, pageParam, signal }) => {
       const params = new URLSearchParams({ offset: String(pageParam), limit: String(PAGE_SIZE) });
       if (accountId) params.set('account', accountId);
       if (includeTrash) params.set('trash', '1');
       listParams(params, filter, q, sort);
-      return api.get<UnifiedMessageListDTO>(`/api/messages/search?${params}`, { signal });
+      const list = await api.get<UnifiedMessageListDTO>(`/api/messages/search?${params}`, { signal });
+      syncOpenedFlags(client, list.items);
+      return list;
     },
     getNextPageParam: (last) => {
       const next = last.offset + last.items.length;
@@ -269,6 +275,18 @@ export function patchMessagesInCache(qc: QueryClient, accountId: string, ids: st
   }
 }
 
+/**
+ * Gelesen/Gekennzeichnet aus einer frisch geladenen Liste in bereits geladene Nachrichten übernehmen.
+ * So kommen Änderungen anderer Geräte an, ohne die Nachricht samt Anhängen neu vom Server zu holen.
+ */
+function syncOpenedFlags(qc: QueryClient, items: MessageSummaryDTO[], accountId?: string) {
+  for (const { id, seen, flagged, accountId: own } of items) {
+    qc.setQueriesData<MessageDTO>({ queryKey: keys.message(own ?? accountId ?? '', id) }, (m) =>
+      m && (m.seen !== seen || m.flagged !== flagged) ? { ...m, seen, flagged } : undefined,
+    );
+  }
+}
+
 export function removeMessagesFromCache(qc: QueryClient, accountId: string, ids: string[]) {
   updateLists(
     qc,
@@ -304,6 +322,7 @@ export function useFlagMutation() {
     onError: (_e, v) => {
       invalidateMessages(qc, v.accountId);
       void qc.invalidateQueries({ queryKey: SEARCH_KEY });
+      for (const id of v.ids) void qc.invalidateQueries({ queryKey: keys.message(v.accountId, id) });
     },
   });
 }

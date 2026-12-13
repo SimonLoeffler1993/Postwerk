@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 // interner Compiler von imapflow: prüft, dass unsere Anfragen wirklich gültiges SEARCH ergeben
@@ -157,6 +158,55 @@ describe('IMAP: Suche über alle Ordner', () => {
     const before = searched.length;
     await expect(p.searchMessages({ search: 'y', offset: 0, limit: 5, signal: AbortSignal.abort() })).rejects.toThrow();
     expect(searched).toHaveLength(before);
+  });
+});
+
+describe('IMAP: Markieren und Verbindung', () => {
+  const create = (logger = log) => new ImapSmtpProvider({ id: 'a', config: {} } as unknown as AccountRecord, { password: '' }, logger);
+
+  it('markiert als ungelesen und meldet eine Ablehnung des Servers', async () => {
+    const calls: unknown[][] = [];
+    let accepted = true;
+    const p = create();
+    (p as unknown as { client: unknown }).client = {
+      usable: true,
+      getMailboxLock: async () => ({ release() {} }),
+      messageFlagsAdd: async (...args: unknown[]) => (calls.push(['add', ...args]), accepted),
+      messageFlagsRemove: async (...args: unknown[]) => (calls.push(['remove', ...args]), accepted),
+    };
+    const ids = [encodeMsgId('INBOX', 3), encodeMsgId('INBOX', 4)];
+    await p.setFlags(ids, { seen: false });
+    expect(calls).toEqual([['remove', '3,4', ['\\Seen'], { uid: true }]]);
+    accepted = false;
+    await expect(p.setFlags(ids, { seen: false })).rejects.toThrow(/abgelehnt/);
+    await expect(p.setFlags(ids, { flagged: true })).rejects.toThrow(/abgelehnt/);
+  });
+
+  it('warnt nicht, wenn eine ungenutzte Verbindung ohne Ordner ausläuft, und verbindet neu', async () => {
+    const warnings: unknown[] = [];
+    const p = create({ ...log, warn: (o: { err: unknown }) => warnings.push(o.err) } as unknown as FastifyBaseLogger);
+    const clients: (EventEmitter & { mailbox: unknown; usable: boolean })[] = [];
+    const inner = p as unknown as { newClient: () => unknown; imap: () => Promise<unknown> };
+    inner.newClient = () => {
+      const c = Object.assign(new EventEmitter(), { usable: true, mailbox: false as unknown, connect: async () => undefined });
+      clients.push(c);
+      return c;
+    };
+    const timeout = Object.assign(new Error('Socket timeout'), { code: 'ETIMEOUT' });
+
+    await inner.imap();
+    clients[0].emit('error', timeout);
+    expect(warnings).toEqual([]);
+    clients[0].usable = false;
+    clients[0].emit('close');
+    expect(await inner.imap()).toBe(clients[1]);
+
+    // Server antwortet trotz geöffnetem Ordner nicht bzw. anderer Fehler: weiterhin eine Warnung
+    const reset = Object.assign(new Error('reset'), { code: 'ECONNRESET' });
+    clients[1].emit('error', reset);
+    clients[1].mailbox = { path: 'INBOX' };
+    clients[1].emit('error', timeout);
+    expect(warnings).toEqual([reset, timeout]);
   });
 });
 

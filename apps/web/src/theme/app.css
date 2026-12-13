@@ -1248,6 +1248,37 @@ a {
 .reader-banner .grow {
   flex: 1;
 }
+.reader-banner.list-hint {
+  flex: none;
+  flex-wrap: wrap;
+  margin: 8px 8px 0;
+}
+.reader-banner.list-hint .grow {
+  flex-basis: 220px;
+}
+.reader-banner.list-hint .actions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+.steps {
+  margin: 12px 0;
+  padding-left: 22px;
+  line-height: 1.5;
+}
+.steps li + li {
+  margin-top: 6px;
+}
+.command {
+  margin: 8px 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font-size: 12px;
+  overflow-x: auto;
+  user-select: text;
+}
 .reader-banner.auto-reply {
   flex: none;
   margin: 8px 8px 0;

@@ -36,6 +36,8 @@ export default defineConfig({
           { src: '/icons/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
           { src: '/icons/icon.svg', sizes: 'any', type: 'image/svg+xml' },
         ],
+        // mailto:-Links; als Standard muss der Nutzer Postwerk im Betriebssystem selbst wählen
+        protocol_handlers: [{ protocol: 'mailto', url: '/mail?mailto=%s' }],
         shortcuts: [{ name: 'Neue E-Mail', short_name: 'Neu', url: '/mail?compose=new' }],
       },
     }),

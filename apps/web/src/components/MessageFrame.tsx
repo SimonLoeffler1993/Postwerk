@@ -30,7 +30,7 @@ export function MessageFrame({
 }: {
   html: string;
   plain: boolean;
-  onMailto?: (address: string) => void;
+  onMailto?: (url: string) => void;
 }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(160);
@@ -56,7 +56,7 @@ export function MessageFrame({
         const href = a?.getAttribute('href') ?? '';
         if (href.toLowerCase().startsWith('mailto:') && onMailto) {
           e.preventDefault();
-          onMailto(decodeURIComponent(href.slice(7).split('?')[0]));
+          onMailto(href);
         }
       });
     };

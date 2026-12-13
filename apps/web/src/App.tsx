@@ -60,7 +60,7 @@ export function App() {
   useEffect(() => {
     setUnauthorizedHandler(() => {
       qc.setQueryData(['me'], null);
-      if (!location.pathname.startsWith('/login')) location.href = `/login?redirect=${encodeURIComponent(location.pathname)}`;
+      if (!location.pathname.startsWith('/login')) location.href = `/login?redirect=${encodeURIComponent(location.pathname + location.search)}`;
     });
   }, [qc]);
 

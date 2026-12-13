@@ -321,7 +321,12 @@ export class ImapSmtpProvider implements MailProvider {
     if (this.connecting) return this.connecting;
     this.connecting = (async () => {
       const client = this.newClient();
-      client.on('error', (err) => this.log.warn({ err, account: this.account.id }, 'IMAP-Fehler'));
+      client.on('error', (err: Error & { code?: string }) => {
+        // Ohne geöffneten Ordner hält imapflow die Verbindung nicht per IDLE wach und schließt sie nach
+        // socketTimeout. Das ist normal (nur Ordnerliste geladen); der nächste Zugriff verbindet neu.
+        const idle = err.code === 'ETIMEOUT' && !client.mailbox;
+        this.log[idle ? 'debug' : 'warn']({ err, account: this.account.id }, idle ? 'IMAP-Verbindung wegen Inaktivität geschlossen' : 'IMAP-Fehler');
+      });
       client.on('close', () => {
         if (this.client === client) this.client = null;
       });
@@ -766,10 +771,14 @@ export class ImapSmtpProvider implements MailProvider {
     for (const [path, uids] of groupByPath(ids)) {
       await this.withMailbox(path, async (c) => {
         const range = uids.join(',');
-        if (flags.seen === true) await c.messageFlagsAdd(range, ['\\Seen'], { uid: true });
-        if (flags.seen === false) await c.messageFlagsRemove(range, ['\\Seen'], { uid: true });
-        if (flags.flagged === true) await c.messageFlagsAdd(range, ['\\Flagged'], { uid: true });
-        if (flags.flagged === false) await c.messageFlagsRemove(range, ['\\Flagged'], { uid: true });
+        const store = async (flag: string, on: boolean | undefined) => {
+          if (on === undefined) return;
+          const ok = on ? await c.messageFlagsAdd(range, [flag], { uid: true }) : await c.messageFlagsRemove(range, [flag], { uid: true });
+          // imapflow wirft bei einer Ablehnung nicht, sondern liefert false
+          if (!ok) throw new HttpError(502, 'Der Mailserver hat die Änderung abgelehnt', 'mail_error');
+        };
+        await store('\\Seen', flags.seen);
+        await store('\\Flagged', flags.flagged);
       });
     }
   }

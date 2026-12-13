@@ -107,6 +107,10 @@ describe.skipIf(!enabled)('IMAP/SMTP-Provider (GreenMail)', () => {
 
     const unread = await p.listMessages('INBOX', { offset: 0, limit: 10, unreadOnly: true });
     expect(unread.items.find((i) => i.id === id)).toBeUndefined();
+    await p.setFlags([id], { seen: false });
+    const unreadAgain = await p.listMessages('INBOX', { offset: 0, limit: 10, unreadOnly: true });
+    expect(unreadAgain.items.find((i) => i.id === id)).toMatchObject({ seen: false });
+    await p.setFlags([id], { seen: true });
     const found = await p.listMessages('INBOX', { offset: 0, limit: 10, search: 'Integration' });
     expect(found.items.length).toBeGreaterThanOrEqual(1);
 

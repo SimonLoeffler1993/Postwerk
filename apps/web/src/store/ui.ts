@@ -11,6 +11,11 @@ export interface ComposeState {
   source?: MessageDTO;
   /** vorbelegte Empfänger (z.B. mailto:) */
   to?: string;
+  cc?: string;
+  bcc?: string;
+  subject?: string;
+  /** vorbelegter Text (reiner Text, kein HTML) */
+  body?: string;
   maximized?: boolean;
 }
 

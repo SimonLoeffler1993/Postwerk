@@ -293,12 +293,12 @@ export function useMailActions() {
 
     setSeen: (seen: boolean, ids: string[] = targetIds) => {
       if (!ids.every(seenable)) return readOnly();
-      for (const g of groupByFolder(ids)) flag.mutate({ accountId: g.accountId, ids: g.ids, seen, mailboxId: g.folder?.id });
+      for (const g of groupByFolder(ids)) flag.mutate({ accountId: g.accountId, ids: g.ids, seen, mailboxId: g.folder?.id }, { onError });
     },
 
     setFlag: (flagged: boolean, ids: string[] = targetIds) => {
       if (!ids.every(writable)) return readOnly();
-      for (const [acc, accIds] of groupIds(ids)) flag.mutate({ accountId: acc, ids: accIds, flagged });
+      for (const [acc, accIds] of groupIds(ids)) flag.mutate({ accountId: acc, ids: accIds, flagged }, { onError });
     },
 
     toggleSeen: () => {
@@ -324,7 +324,7 @@ export function useMailActions() {
         ids.push(...res.items.map((m) => m.id));
         if (!res.hasMore) break;
       }
-      if (ids.length) flag.mutate({ accountId: accId, ids, seen: true, mailboxId: mbox });
+      if (ids.length) flag.mutate({ accountId: accId, ids, seen: true, mailboxId: mbox }, { onError });
     },
 
     compose: async (mode: ComposeMode, msg?: MessageDTO) => {

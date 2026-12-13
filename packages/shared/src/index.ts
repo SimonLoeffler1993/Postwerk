@@ -1271,6 +1271,43 @@ export function parseAddressList(input: string): AddressDTO[] {
   return out;
 }
 
+/** Inhalt eines mailto:-Links; Empfänger als Adresslisten für parseAddressList */
+export interface MailtoFields {
+  to: string;
+  cc: string;
+  bcc: string;
+  subject: string;
+  body: string;
+}
+
+/**
+ * Zerlegt einen mailto:-Link (RFC 6068). Anders als in Formulardaten ist „+“ ein normales Zeichen.
+ * Andere Felder (z. B. attach) werden bewusst ignoriert.
+ */
+export function parseMailto(url: string): MailtoFields {
+  const decode = (s: string) => {
+    try {
+      return decodeURIComponent(s);
+    } catch {
+      return s;
+    }
+  };
+  const rest = url.trim().replace(/^mailto:/i, '').replace(/#.*$/s, '');
+  const q = rest.indexOf('?');
+  const out: MailtoFields = { to: decode(q < 0 ? rest : rest.slice(0, q)), cc: '', bcc: '', subject: '', body: '' };
+  if (q < 0) return out;
+  for (const part of rest.slice(q + 1).split('&')) {
+    const eq = part.indexOf('=');
+    if (eq < 0) continue;
+    const key = decode(part.slice(0, eq)).toLowerCase();
+    const value = decode(part.slice(eq + 1));
+    if (key === 'to' || key === 'cc' || key === 'bcc') out[key] = [out[key], value].filter(Boolean).join(', ');
+    else if (key === 'subject') out.subject = value.replace(/[\r\n]+/g, ' ');
+    else if (key === 'body') out.body = out.body ? `${out.body}\n${value}` : value;
+  }
+  return out;
+}
+
 export const APP_NAME = 'Postwerk';
 
 export * from './cloudLinks';

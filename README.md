@@ -315,11 +315,24 @@ Die englischen Namen `from:`, `to:`, `subject:`, `has:attachment`, `since:` und 
 
 ## Als App installieren
 
-- **Desktop (Chrome/Edge):** Installieren-Symbol in der Adressleiste oder *Einstellungen → Benachrichtigungen → Jetzt installieren*
+- **Desktop (Chrome/Edge):** Installieren-Symbol in der Adressleiste oder *Einstellungen → App installieren → Jetzt installieren*
 - **Android:** Browser-Menü → *App installieren*
 - **iOS/iPadOS (ab 16.4):** Teilen → *Zum Home-Bildschirm*. Push funktioniert dort nur in der installierten App.
 
 Danach unter *Einstellungen → Benachrichtigungen* Push auf dem jeweiligen Gerät aktivieren.
+
+### E-Mail-Links (`mailto:`) mit Postwerk öffnen
+
+Die Installation allein macht Postwerk nicht zum Standard-Mailprogramm. Das musst du im Betriebssystem einmal selbst einstellen:
+
+- **Windows:** *Einstellungen → Apps → Standard-Apps*, nach `mailto` suchen und Postwerk wählen
+- **macOS:** in Apple Mail *Mail → Einstellungen → Allgemein → Standard-E-Mail-Programm*
+- **Linux:** Standard-Anwendungen der Desktop-Umgebung, oder im Terminal
+  `xdg-mime default NAME.desktop x-scheme-handler/mailto` (die Datei der App liegt in `~/.local/share/applications`)
+- **Android/iOS:** für installierte Web-Apps nicht möglich
+
+Steht Postwerk nicht zur Auswahl, die App deinstallieren und neu installieren. Ohne Installation lässt sich Postwerk unter
+*Einstellungen → App installieren* auch nur im Browser für E-Mail-Links anmelden (Chrome, Edge, Firefox am Desktop, nur über HTTPS).
 
 ## Entwicklung
 

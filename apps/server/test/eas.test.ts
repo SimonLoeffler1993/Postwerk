@@ -190,6 +190,11 @@ describe('ActiveSync-Provider gegen Mock-Server', () => {
 
     await p.setFlags([m.id], { flagged: false });
     expect(serverMsg.flagged).toBe(false);
+
+    await p.setFlags([m.id], { seen: false });
+    expect(serverMsg.read).toBe(false);
+    expect((await p.listMessages('1', { offset: 0, limit: 1 })).items[0]).toMatchObject({ id: m.id, seen: false });
+    await p.setFlags([m.id], { seen: true });
   });
 
   it('übernimmt Änderungen, die auf dem Server passieren', async () => {
