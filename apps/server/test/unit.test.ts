@@ -67,6 +67,11 @@ describe('HTML-Bereinigung', () => {
     expect(r.html).toContain('src="/proxy?u=https%3A%2F%2Fcdn.example%2Fa.png"');
   });
 
+  it('behält die Markierung des Signatur-Blocks (für wieder geöffnete Entwürfe)', () => {
+    const r = sanitizeEmailHtml('<p>-- </p><div data-signature="" data-x="1"><p>Anna</p></div>', opts(false));
+    expect(r.html).toBe('<p>-- </p><div data-signature><p>Anna</p></div>');
+  });
+
   it('ersetzt cid:-Bilder durch Anhang-URLs', () => {
     const r = sanitizeEmailHtml('<img src="cid:logo@x">', opts(false));
     expect(r.html).toContain('src="/att/1"');

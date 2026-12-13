@@ -11,10 +11,11 @@ import type {
   JmapConfig,
   Protocol,
   SharePermission,
+  SignatureDTO,
 } from '@postwerk/shared';
 import { ACCOUNT_COLORS } from '@postwerk/shared';
 import type { Db, Tx } from '../db/index.js';
-import type { Account, Identity } from '../generated/prisma/client';
+import type { Account, Identity, Signature } from '../generated/prisma/client';
 import type { SecretBox } from '../lib/crypto.js';
 import { newId } from '../lib/crypto.js';
 import { badRequest, forbidden, notFound } from '../lib/errors.js';
@@ -46,10 +47,14 @@ function toIdentity(r: Identity): IdentityDTO {
     accountId: r.accountId,
     name: r.name,
     email: r.email,
-    signatureHtml: r.signatureHtml,
+    signatureId: r.signatureId,
     isDefault: r.isDefault,
     replyTo: parseReplyTo(r.replyTo),
   };
+}
+
+function toSignature(r: Signature): SignatureDTO {
+  return { id: r.id, accountId: r.accountId, name: r.name, html: r.html, isDefault: r.isDefault };
 }
 
 function parseReplyTo(json: string): AddressDTO[] {
@@ -144,16 +149,19 @@ export class AccountService {
   async list(userId: string): Promise<AccountDTO[]> {
     const rows = await this.accessRows(userId);
     if (!rows.length) return [];
-    const identities = await this.db.identity.findMany({
-      where: { accountId: { in: rows.map((r) => r.account.id) } },
-      orderBy: [{ isDefault: 'desc' }, { name: 'asc' }],
-    });
+    const accountId = { in: rows.map((r) => r.account.id) };
+    const [identities, signatures] = await Promise.all([
+      this.db.identity.findMany({ where: { accountId }, orderBy: [{ isDefault: 'desc' }, { name: 'asc' }] }),
+      this.db.signature.findMany({ where: { accountId } }),
+    ]);
+    signatures.sort((a, b) => byName(a.name, b.name));
     const owned = rows.filter((r) => r.access === 'owner').map((r) => r.account.id);
     const shares = owned.length ? await this.sharesFor(owned) : new Map<string, AccountShareDTO[]>();
     const easVersions = await this.easVersions(rows.filter((r) => r.account.protocol === 'eas').map((r) => r.account.id));
     return rows.map(({ account: a, access, ownerName }) => ({
       ...toRecord(a),
       identities: identities.filter((i) => i.accountId === a.id).map(toIdentity),
+      signatures: signatures.filter((s) => s.accountId === a.id).map(toSignature),
       access,
       owner: access === 'owner' ? null : { id: a.userId, displayName: ownerName },
       shares: access === 'owner' ? (shares.get(a.id) ?? []) : undefined,
@@ -242,7 +250,7 @@ export class AccountService {
         secret: this.box.encryptJson(secrets),
         color: input.color || ACCOUNT_COLORS[count % ACCOUNT_COLORS.length],
         sortOrder: count,
-        identities: { create: { id: newId(), name: input.name, email: input.email, signatureHtml: '', isDefault: true } },
+        identities: { create: { id: newId(), name: input.name, email: input.email, isDefault: true } },
       },
     });
     return this.getDTO(userId, id);
@@ -364,11 +372,14 @@ export class AccountService {
     userId: string,
     accountId: string,
     identityId: string | null,
-    data: { name: string; email: string; signatureHtml: string; isDefault?: boolean; replyTo?: AddressDTO[] },
+    data: { name: string; email: string; signatureId?: string | null; isDefault?: boolean; replyTo?: AddressDTO[] },
   ): Promise<IdentityDTO> {
     await this.getRecord(userId, accountId, 'owner');
     const id = identityId ?? newId();
     await this.db.$transaction(async (tx) => {
+      if (data.signatureId && !(await tx.signature.count({ where: { id: data.signatureId, accountId } }))) {
+        throw badRequest('Signatur gehört nicht zu diesem Postfach');
+      }
       if (data.isDefault) await tx.identity.updateMany({ where: { accountId }, data: { isDefault: false } });
       if (identityId) {
         const r = await tx.identity.updateMany({
@@ -376,7 +387,7 @@ export class AccountService {
           data: {
             name: data.name,
             email: data.email,
-            signatureHtml: data.signatureHtml,
+            signatureId: data.signatureId,
             isDefault: data.isDefault,
             replyTo: JSON.stringify(data.replyTo ?? []),
           },
@@ -389,7 +400,7 @@ export class AccountService {
             accountId,
             name: data.name,
             email: data.email,
-            signatureHtml: data.signatureHtml,
+            signatureId: data.signatureId,
             isDefault: !!data.isDefault,
             replyTo: JSON.stringify(data.replyTo ?? []),
           },
@@ -404,5 +415,34 @@ export class AccountService {
     const n = await this.db.identity.count({ where: { accountId } });
     if (n <= 1) throw badRequest('Die letzte Identität kann nicht gelöscht werden');
     await this.db.identity.deleteMany({ where: { id: identityId, accountId } });
+  }
+
+  /* ----------------------------- Signaturen ---------------------------- */
+
+  /** Signatur anlegen/ändern. Die erste eines Postfachs wird automatisch Standard. */
+  async saveSignature(
+    userId: string,
+    accountId: string,
+    signatureId: string | null,
+    data: { name: string; html: string; isDefault?: boolean },
+  ): Promise<SignatureDTO> {
+    await this.getRecord(userId, accountId, 'owner');
+    return this.db.$transaction(async (tx) => {
+      const isFirst = !signatureId && !(await tx.signature.count({ where: { accountId } }));
+      const isDefault = isFirst || data.isDefault;
+      if (isDefault) await tx.signature.updateMany({ where: { accountId }, data: { isDefault: false } });
+      const fields = { name: data.name, html: data.html, isDefault };
+      if (!signatureId) return toSignature(await tx.signature.create({ data: { id: newId(), accountId, ...fields } }));
+      const { count } = await tx.signature.updateMany({ where: { id: signatureId, accountId }, data: fields });
+      if (!count) throw notFound('Signatur nicht gefunden');
+      return toSignature(await tx.signature.findUniqueOrThrow({ where: { id: signatureId } }));
+    });
+  }
+
+  /** Identitäten mit dieser Signatur fallen auf den Standard des Postfachs zurück (ON DELETE SET NULL) */
+  async deleteSignature(userId: string, accountId: string, signatureId: string) {
+    await this.getRecord(userId, accountId, 'owner');
+    const { count } = await this.db.signature.deleteMany({ where: { id: signatureId, accountId } });
+    if (!count) throw notFound('Signatur nicht gefunden');
   }
 }

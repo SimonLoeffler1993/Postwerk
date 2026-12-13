@@ -107,6 +107,8 @@ export function sanitizeEmailHtml(input: string, opts: SanitizeOptions): Sanitiz
     allowedAttributes: {
       '*': COMMON_ATTRS,
       a: ['href', 'name', 'target', 'rel'],
+      // Signatur-Block des Editors: muss beim Öffnen eines Entwurfs erkennbar bleiben
+      div: ['data-signature'],
       img: ['src', 'alt', 'width', 'height', 'data-blocked-src'],
       source: ['srcset', 'media', 'type'],
       td: [...COMMON_ATTRS, 'nowrap'],

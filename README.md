@@ -26,7 +26,7 @@ Die Oberfläche orientiert sich an bekannten Office-Programmen (Menüband, Ordne
   - Mehrfachauswahl, Drag & Drop zum Verschieben, Kontextmenüs
   - Verfassen mit Rich-Text, Anhängen (Drag & Drop, eingefügte Bilder) und Entwürfen (Auto-Speichern)
   - Große Anhänge als Nextcloud-Freigabelink, mit Ablaufdatum, Passwort und Leserechten ([mehr](#nextcloud-freigaben))
-  - Identitäten und Signaturen
+  - Identitäten und mehrere Signaturen pro Postfach, mit Standard-Signatur und Auswahl beim Verfassen
   - Antworten, Allen antworten, Weiterleiten (inkl. Anhänge)
 - **Kalender & Kontakte** aus der eigenen Nextcloud und beliebigen CalDAV-/CardDAV-Servern ([mehr](#kalender--kontakte)):
   - Monats-, Wochen-, Tages- und Listenansicht, Serientermine, Erinnerungen

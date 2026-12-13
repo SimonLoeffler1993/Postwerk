@@ -15,6 +15,7 @@ import {
   Paperclip,
   Save,
   Settings,
+  Signature,
   SlidersHorizontal,
   Send,
   TextQuote,
@@ -25,6 +26,7 @@ import {
   applyPolicy,
   parseAddressList,
   previewCloudLinks,
+  type AccountDTO,
   type AddressDTO,
   type AttachmentDTO,
   type CloudShareSettings,
@@ -32,6 +34,7 @@ import {
   type IdentityDTO,
   type MessageDTO,
   type NextcloudFileDTO,
+  type SignatureDTO,
   type SnippetDTO,
   type UploadDTO,
 } from '@postwerk/shared';
@@ -99,50 +102,96 @@ function addrLine(list: AddressDTO[]) {
 
 /** Entfernt Bilder, die nur über diese Postwerk-Instanz erreichbar wären */
 function cleanQuotedHtml(html: string): string {
-  return html.replace(/<img[^>]+(src="\/api\/[^"]*"|data-blocked-src="[^"]*")[^>]*>/gi, '');
+  return (
+    html
+      .replace(/<img[^>]+(src="\/api\/[^"]*"|data-blocked-src="[^"]*")[^>]*>/gi, '')
+      // Signatur im Zitat nicht mit der eigenen verwechseln
+      .replace(/(<div\b[^>]*?)\sdata-signature(?:="[^"]*")?/gi, '$1')
+  );
 }
 
+/** Beim Verfassen vorausgewählte Signatur: die der Identität, sonst der Standard des Postfachs */
+function defaultSignature(account?: AccountDTO, identity?: IdentityDTO): SignatureDTO | undefined {
+  return (
+    account?.signatures.find((s) => s.id === identity?.signatureId) ?? account?.signatures.find((s) => s.isDefault)
+  );
+}
+
+const sigBlock = (sig: SignatureDTO) => `<div data-signature="">${signatureToHtml(sig.html)}</div>`;
+
 /** Signatur-Block; der Trenner "-- " steht außerhalb (siehe insertBeforeSignature im Server) */
-function sigHtml(identity?: IdentityDTO) {
-  const sig = signatureToHtml(identity?.signatureHtml ?? '');
-  return sig ? `<p></p><p>-- </p><div data-signature="">${sig}</div>` : '';
+function sigHtml(sig?: SignatureDTO) {
+  return sig ? `<p></p><p>-- </p>${sigBlock(sig)}` : '';
+}
+
+/** Signatur-Block im Editor suchen */
+function findSignature(editor: Editor) {
+  let found: { pos: number; size: number; text: string } | null = null;
+  editor.state.doc.descendants((node, pos) => {
+    if (!found && node.type.name === 'signature') found = { pos, size: node.nodeSize, text: node.textContent.trim() };
+    return !found;
+  });
+  return found as { pos: number; size: number; text: string } | null;
 }
 
 /**
- * Ersetzt die Signatur im Editor durch die der Identität. Ohne vorhandenen
- * Signatur-Block wird sie nur mit `insertIfMissing` (nach dem ersten Absatz) eingefügt.
+ * Position für eine neue Signatur: vor dem Zitat einer Antwort („… schrieb X:“ + Zitatblock)
+ * bzw. vor dem Kopf einer Weiterleitung („-------- …“), sonst am Ende.
  */
-function applySignature(editor: Editor, identity: IdentityDTO | undefined, insertIfMissing = false) {
-  const sig = signatureToHtml(identity?.signatureHtml ?? '');
-  const { doc } = editor.state;
-  let pos = -1;
-  let size = 0;
-  doc.descendants((node, p) => {
-    if (pos >= 0) return false;
-    if (node.type.name === 'signature') {
-      pos = p;
-      size = node.nodeSize;
-      return false;
+function signatureInsertPos(doc: Editor['state']['doc'], quoted: boolean): number {
+  if (!quoted) return doc.content.size;
+  let offset = 0;
+  for (let i = 0; i < doc.childCount; i++) {
+    const node = doc.child(i);
+    const text = node.type.name === 'paragraph' ? node.textContent.trim() : '';
+    const replyHead = text.endsWith(':') && doc.maybeChild(i + 1)?.type.name === 'blockquote';
+    if (replyHead || text.startsWith('-------- ')) {
+      // Leerzeile über dem Zitat stehen lassen
+      const before = i > 1 ? doc.child(i - 1) : null;
+      return before?.type.name === 'paragraph' && !before.content.size ? offset - before.nodeSize : offset;
     }
-    return true;
-  });
-  const parseOptions = { preserveWhitespace: false as const };
-  if (pos < 0) {
-    if (!insertIfMissing || !sig || !doc.firstChild) return;
-    editor.commands.insertContentAt(doc.firstChild.nodeSize, sigHtml(identity), { parseOptions });
+    offset += node.nodeSize;
+  }
+  return doc.content.size;
+}
+
+/**
+ * Setzt die Signatur im Editor: ersetzt den vorhandenen Block, fügt ihn ein oder entfernt ihn
+ * (`sig` fehlt). `quoted`: Der Text kann eine zitierte Nachricht enthalten.
+ */
+function applySignature(editor: Editor, sig: SignatureDTO | undefined, quoted: boolean) {
+  const { doc } = editor.state;
+  const block = findSignature(editor);
+  // Der Cursor bleibt, wo er ist, statt in die Signatur zu springen
+  const options = { updateSelection: false, parseOptions: { preserveWhitespace: false as const } };
+  if (!block) {
+    if (!sig) return;
+    const pos = signatureInsertPos(doc, quoted);
+    const before = doc.resolve(pos).nodeBefore;
+    const hasGap = before?.type.name === 'paragraph' && !before.content.size && before !== doc.firstChild;
+    editor.commands.insertContentAt(pos, `${hasGap ? '' : '<p></p>'}<p>-- </p>${sigBlock(sig)}`, options);
     return;
   }
+  const { pos, size } = block;
   if (sig) {
-    editor.commands.insertContentAt({ from: pos, to: pos + size }, `<div data-signature="">${sig}</div>`, {
-      parseOptions,
-    });
+    editor.commands.insertContentAt({ from: pos, to: pos + size }, sigBlock(sig), options);
     return;
   }
   // Keine Signatur: Block samt Trenner "-- " entfernen
   const before = doc.resolve(pos).nodeBefore;
   const from =
     before?.type.name === 'paragraph' && before.textContent.trim() === '--' ? pos - before.nodeSize : pos;
-  editor.commands.deleteRange({ from, to: pos + size });
+  // Die vom Editor angehängte Leerzeile am Textende mitnehmen, sonst sammeln sie sich beim Umschalten an
+  const end = pos + size;
+  const after = doc.resolve(end).nodeAfter;
+  const trailing = from > 0 && after && after === doc.lastChild && after.type.name === 'paragraph' && !after.content.size;
+  editor.commands.deleteRange({ from, to: trailing ? end + after.nodeSize : end });
+}
+
+/** Sichtbarer Text einer Signatur, vergleichbar mit dem Block im Editor */
+function signatureText(sig: SignatureDTO): string {
+  const body = new DOMParser().parseFromString(signatureToHtml(sig.html), 'text/html').body;
+  return (body.textContent ?? '').replace(/\s+/g, '');
 }
 
 function sameAddresses(a: AddressDTO[], b: AddressDTO[]) {
@@ -206,6 +255,8 @@ export function Compose({ state }: { state: ComposeState }) {
     if (!identityId && initialIdentity) setIdentityId(initialIdentity.id);
   }, [initialIdentity, identityId]);
   const identity = identities.find((i) => i.id === identityId);
+  const accountOf = (i?: IdentityDTO) => sendable.find((a) => a.id === i?.accountId);
+  const initialSignature = defaultSignature(accountOf(initialIdentity), initialIdentity);
   const accountId =
     identity?.accountId ??
     (sendable.some((a) => a.id === state.accountId) ? state.accountId : sendable[0]?.id);
@@ -217,7 +268,7 @@ export function Compose({ state }: { state: ComposeState }) {
   /* ------------------------- Initiale Felder ------------------------- */
   const init = useMemo(() => {
     const notMe = (a: AddressDTO) => !ownAddresses.has(a.address.toLowerCase());
-    const sig = sigHtml(initialIdentity);
+    const sig = sigHtml(initialSignature);
     if (!src) {
       return {
         to: state.to ? parseAddressList(state.to) : [],
@@ -351,14 +402,43 @@ export function Compose({ state }: { state: ComposeState }) {
     },
   });
 
+  /** Text kann eine zitierte Nachricht enthalten (auch ein Entwurf kann eine Antwort sein) */
+  const quoted = state.mode !== 'new';
+  /** zuletzt eingefügte Signatur; in geöffneten Entwürfen zunächst unbekannt */
+  const signatureId = useRef(state.mode === 'draft' ? undefined : initialSignature?.id);
+  const signatures = accountOf(identity)?.signatures ?? [];
+
+  /** Signatur im Text: ID, null = keine, undefined = nicht zuzuordnen (z. B. bearbeiteter Entwurf) */
+  const currentSignature = (): string | null | undefined => {
+    const block = editor && findSignature(editor);
+    if (!block) return null;
+    if (signatureId.current) return signatureId.current;
+    const text = block.text.replace(/\s+/g, '');
+    const matches = signatures.filter((s) => signatureText(s) === text);
+    return matches.length === 1 ? matches[0].id : undefined;
+  };
+
+  const chooseSignature = (sig: SignatureDTO | undefined) => {
+    if (!editor) return;
+    applySignature(editor, sig, quoted);
+    signatureId.current = sig?.id;
+  };
+  /** Auswahl im Menü: danach direkt weiterschreiben können */
+  const pickSignature = (sig?: SignatureDTO) => {
+    chooseSignature(sig);
+    editor?.commands.focus();
+  };
+
   // Waren die Konten beim Öffnen noch nicht geladen, fehlt die Signatur → nachreichen
   const sigApplied = useRef(!!initialIdentity);
   useEffect(() => {
     if (sigApplied.current || !editor || !initialIdentity) return;
     sigApplied.current = true;
     if (state.mode === 'draft' || dirty.current) return;
-    applySignature(editor, initialIdentity, true);
+    applySignature(editor, initialSignature, quoted);
+    signatureId.current = initialSignature?.id;
     dirty.current = false;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor, initialIdentity, state.mode]);
 
   // Dasselbe für die Antwortadresse der Identität
@@ -422,6 +502,7 @@ export function Compose({ state }: { state: ComposeState }) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const attachMenu = useMenu();
   const snippetMenu = useMenu();
+  const signatureMenu = useMenu();
   const snippets = useSnippets();
   const snippetUsed = useSnippetUsed();
 
@@ -881,7 +962,11 @@ export function Compose({ state }: { state: ComposeState }) {
             onChange={(e) => {
               const next = identities.find((i) => i.id === e.target.value);
               setIdentityId(e.target.value);
-              if (editor) applySignature(editor, next);
+              // Im selben Postfach bleibt eine von Hand gewählte (oder entfernte) Signatur erhalten
+              const previous = defaultSignature(accountOf(identity), identity)?.id ?? null;
+              if (next?.accountId !== identity?.accountId || currentSignature() === previous) {
+                chooseSignature(defaultSignature(accountOf(next), next));
+              }
               // Vorgabe der neuen Identität übernehmen, solange das Feld nicht von Hand geändert wurde
               if (sameAddresses(replyTo, identity?.replyTo ?? [])) {
                 const r = next?.replyTo ?? [];
@@ -1152,8 +1237,38 @@ export function Compose({ state }: { state: ComposeState }) {
         >
           <TextQuote size={16} />
         </ToolbarBtn>
+        {signatures.length > 1 && (
+          <ToolbarBtn
+            title={t('compose.signature')}
+            onClick={(e) => {
+              const current = currentSignature();
+              signatureMenu.open(e.currentTarget, [
+                { header: t('compose.signature') },
+                ...signatures.map((s) => ({
+                  label: s.name,
+                  checked: s.id === current,
+                  onClick: () => pickSignature(s),
+                })),
+                { label: t('compose.noSignature'), checked: current === null, onClick: () => pickSignature() },
+                ...(accountOf(identity)?.access === 'owner'
+                  ? [
+                      'sep' as const,
+                      {
+                        label: t('compose.manageSignatures'),
+                        icon: <Settings size={16} />,
+                        onClick: () => useUi.getState().openSettings('accounts'),
+                      },
+                    ]
+                  : []),
+              ]);
+            }}
+          >
+            <Signature size={16} />
+          </ToolbarBtn>
+        )}
       </EditorToolbar>
       {snippetMenu.element}
+      {signatureMenu.element}
       <div className="editor-wrap" onClick={() => editor?.commands.focus()}>
         <EditorContent editor={editor} />
       </div>

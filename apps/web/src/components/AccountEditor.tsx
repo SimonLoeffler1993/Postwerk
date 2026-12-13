@@ -14,6 +14,7 @@ import type {
   JmapConfig,
   Protocol,
   SharePermission,
+  SignatureDTO,
 } from '@postwerk/shared';
 import { api } from '../api/client';
 import { accountUrl, invalidateMessages, keys } from '../api/hooks';
@@ -372,6 +373,7 @@ function OwnAccountEditor({ account, onDone }: { account?: AccountDTO; onDone: (
         </p>
       )}
 
+      {account && <SignatureEditor account={account} />}
       {account && <IdentityEditor account={account} />}
       {account && <ShareEditor account={account} />}
     </div>
@@ -501,6 +503,129 @@ function ShareEditor({ account }: { account: AccountDTO }) {
   );
 }
 
+/** Signaturen des Postfachs; eine davon ist beim Verfassen vorausgewählt */
+function SignatureEditor({ account }: { account: AccountDTO }) {
+  const { t } = useTranslation();
+  const qc = useQueryClient();
+  const [editing, setEditing] = useState<Partial<SignatureDTO> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const url = `${accountUrl(account.id)}/signatures`;
+
+  const save = async () => {
+    if (!editing) return;
+    setBusy(true);
+    try {
+      const body = { name: editing.name ?? '', html: editing.html ?? '', isDefault: !!editing.isDefault };
+      if (editing.id) await api.put(`${url}/${editing.id}`, body);
+      else await api.post(url, body);
+      await qc.invalidateQueries({ queryKey: keys.accounts });
+      setEditing(null);
+    } catch (e) {
+      toast((e as Error).message, { kind: 'error' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (s: SignatureDTO) => {
+    const ok = await confirmDialog({
+      title: t('common.delete'),
+      message: t('settings.deleteSignatureConfirm', { name: s.name }),
+      danger: true,
+      confirmLabel: t('common.delete'),
+    });
+    if (!ok) return;
+    try {
+      await api.del(`${url}/${s.id}`);
+      if (editing?.id === s.id) setEditing(null);
+      await qc.invalidateQueries({ queryKey: keys.accounts });
+    } catch (e) {
+      toast((e as Error).message, { kind: 'error' });
+    }
+  };
+
+  return (
+    <div style={{ marginTop: 24 }}>
+      <h3>{t('settings.signatures')}</h3>
+      <p className="muted" style={{ marginTop: 0 }}>
+        {t('settings.signaturesDesc')}
+      </p>
+      <div className="card-list">
+        {account.signatures.map((s) => (
+          <div key={s.id} className="card">
+            {s.isDefault && <Star size={16} style={{ color: 'var(--highlight)' }} fill="currentColor" />}
+            <div className="grow">
+              <div className="title">{s.name}</div>
+              {s.isDefault && <div className="sub">{t('settings.defaultSignature')}</div>}
+            </div>
+            <button className="btn small" onClick={() => setEditing(s)}>
+              {t('common.edit')}
+            </button>
+            <button className="icon-btn" onClick={() => void remove(s)} title={t('common.delete')} aria-label={t('common.delete')}>
+              <Trash2 size={16} />
+            </button>
+          </div>
+        ))}
+      </div>
+      {!editing && (
+        <button
+          className="btn ghost"
+          style={{ marginTop: 8 }}
+          onClick={() => setEditing({ isDefault: !account.signatures.length })}
+        >
+          <Plus size={16} /> {t('settings.addSignature')}
+        </button>
+      )}
+      {editing && (
+        <div className="card" style={{ flexDirection: 'column', alignItems: 'stretch', marginTop: 10 }}>
+          <div className="field">
+            <label>{t('settings.signatureName')}</label>
+            <input
+              className="input"
+              value={editing.name ?? ''}
+              maxLength={100}
+              placeholder={t('settings.signatureNamePlaceholder')}
+              onChange={(e) => setEditing({ ...editing, name: e.target.value })}
+            />
+          </div>
+          <div className="field">
+            <label>{t('settings.signature')}</label>
+            {/* key: beim Wechsel der Signatur den Editor neu aufbauen */}
+            <HtmlEditor
+              key={editing.id ?? 'new'}
+              placeholder={t('settings.signaturePlaceholder')}
+              value={editing.html ?? ''}
+              onChange={(html) => setEditing((cur) => (cur ? { ...cur, html } : cur))}
+            />
+          </div>
+          <label className="checkbox" style={{ marginBottom: 10 }}>
+            <input
+              type="checkbox"
+              checked={!!editing.isDefault}
+              // Die erste Signatur ist immer Standard
+              disabled={!editing.id && !account.signatures.length}
+              onChange={(e) => setEditing({ ...editing, isDefault: e.target.checked })}
+            />
+            {t('settings.useAsDefaultSignature')}
+          </label>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              className="btn primary"
+              onClick={() => void save()}
+              disabled={busy || !editing.name?.trim() || !editing.html?.trim()}
+            >
+              {t('common.save')}
+            </button>
+            <button className="btn" onClick={() => setEditing(null)}>
+              {t('common.cancel')}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function IdentityEditor({ account }: { account: AccountDTO }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
@@ -514,7 +639,7 @@ function IdentityEditor({ account }: { account: AccountDTO }) {
       const body = {
         name: editing.name ?? '',
         email: editing.email ?? account.email,
-        signatureHtml: editing.signatureHtml ?? '',
+        signatureId: editing.signatureId ?? null,
         isDefault: editing.isDefault,
         replyTo: editing.replyTo ?? [],
       };
@@ -591,15 +716,27 @@ function IdentityEditor({ account }: { account: AccountDTO }) {
             </div>
             <span className="hint">{t('settings.replyToHint')}</span>
           </div>
-          <div className="field">
-            <label>{t('settings.signature')}</label>
-            <HtmlEditor placeholder={t('settings.signaturePlaceholder')}
-              key={editing.id ?? 'new'}
-              value={editing.signatureHtml ?? ''}
-              onChange={(signatureHtml) => setEditing((cur) => (cur ? { ...cur, signatureHtml } : cur))}
-            />
-            <span className="hint">{t('settings.signatureHint')}</span>
-          </div>
+          {account.signatures.length > 0 && (
+            <div className="field">
+              <label>{t('settings.signature')}</label>
+              <select
+                className="select"
+                value={editing.signatureId ?? ''}
+                onChange={(e) => setEditing({ ...editing, signatureId: e.target.value || null })}
+              >
+                <option value="">
+                  {t('settings.accountDefaultSignature', {
+                    name: account.signatures.find((s) => s.isDefault)?.name ?? t('settings.noSignature'),
+                  })}
+                </option>
+                {account.signatures.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <label className="checkbox" style={{ marginBottom: 10 }}>
             <input type="checkbox" checked={!!editing.isDefault} onChange={(e) => setEditing({ ...editing, isDefault: e.target.checked })} />
             {t('settings.defaultIdentity')}

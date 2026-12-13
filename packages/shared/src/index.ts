@@ -134,6 +134,8 @@ export interface AccountDTO {
   sortOrder: number;
   config: ImapConfig | JmapConfig | EasConfig;
   identities: IdentityDTO[];
+  /** Signaturen des Postfachs, nach Name sortiert */
+  signatures: SignatureDTO[];
   /** eigenes Postfach oder per Gruppe freigegeben */
   access: AccountAccess;
   /** Besitzer – nur bei freigegebenen Postfächern gesetzt */
@@ -154,10 +156,20 @@ export interface IdentityDTO {
   accountId: string;
   name: string;
   email: string;
-  signatureHtml: string;
+  /** fest zugeordnete Signatur; null = Standard-Signatur des Postfachs */
+  signatureId: string | null;
   isDefault: boolean;
   /** Standard-Antwortadresse(n) für Mails von dieser Identität */
   replyTo: AddressDTO[];
+}
+
+export interface SignatureDTO {
+  id: string;
+  accountId: string;
+  name: string;
+  html: string;
+  /** beim Verfassen vorausgewählt (höchstens eine pro Postfach) */
+  isDefault: boolean;
 }
 
 export interface MailboxDTO {
@@ -789,9 +801,17 @@ const addressSchema = z.object({
 export const identityInputSchema = z.object({
   name: z.string().trim().max(100),
   email: z.string().trim().email(),
-  signatureHtml: z.string().max(500_000).default(''),
+  /** null = Standard des Postfachs, fehlt = unverändert */
+  signatureId: z.string().min(1).max(100).nullable().optional(),
   isDefault: z.boolean().optional(),
   replyTo: z.array(addressSchema).max(10).default([]),
+});
+
+export const signatureInputSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  html: z.string().trim().min(1).max(500_000),
+  /** fehlt = unverändert */
+  isDefault: z.boolean().optional(),
 });
 
 export const cloudShareSchema = z.object({

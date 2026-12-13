@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { randomBytes } from 'node:crypto';
-import { accountColorSchema, accountInputSchema, accountOrderSchema, accountSharesSchema, identityInputSchema, type AccountInput, type EasConfig } from '@postwerk/shared';
+import { accountColorSchema, accountInputSchema, accountOrderSchema, accountSharesSchema, identityInputSchema, signatureInputSchema, type AccountInput, type EasConfig } from '@postwerk/shared';
 import { authGuard, requireUser, type AppContext } from '../context.js';
 import { parse } from '../lib/validate.js';
 import { badRequest, mailServerError } from '../lib/errors.js';
@@ -152,6 +152,24 @@ export default async function accountRoutes(app: FastifyInstance, { ctx }: { ctx
   app.delete<{ Params: { id: string; iid: string } }>('/api/accounts/:id/identities/:iid', async (req) => {
     const user = requireUser(req);
     await ctx.accounts.deleteIdentity(user.id, req.params.id, req.params.iid);
+    return { ok: true };
+  });
+
+  /* ----------------------------- Signaturen ---------------------------- */
+
+  app.post<{ Params: { id: string } }>('/api/accounts/:id/signatures', async (req) => {
+    const user = requireUser(req);
+    return ctx.accounts.saveSignature(user.id, req.params.id, null, parse(signatureInputSchema, req.body));
+  });
+
+  app.put<{ Params: { id: string; sid: string } }>('/api/accounts/:id/signatures/:sid', async (req) => {
+    const user = requireUser(req);
+    return ctx.accounts.saveSignature(user.id, req.params.id, req.params.sid, parse(signatureInputSchema, req.body));
+  });
+
+  app.delete<{ Params: { id: string; sid: string } }>('/api/accounts/:id/signatures/:sid', async (req) => {
+    const user = requireUser(req);
+    await ctx.accounts.deleteSignature(user.id, req.params.id, req.params.sid);
     return { ok: true };
   });
 }

@@ -117,6 +117,34 @@ describe('Datenbank-Migrationen (Prisma)', () => {
     expect(appliedMigrations(f).map((r) => r.migration_name)).toEqual(ALL);
   });
 
+  it('Signaturen der Identitäten werden zu Signaturen des Postfachs', async () => {
+    const f = file();
+    const old = legacyDb(f);
+    old.exec(`
+      INSERT INTO users (id, username, password_hash) VALUES ('u1', 'anna', 'x');
+      INSERT INTO accounts (id, user_id, name, email, protocol, config, secret) VALUES
+        ('a1', 'u1', 'A', 'a@example.org', 'imap', '{}', 's'), ('a2', 'u1', 'B', 'b@example.org', 'imap', '{}', 's');
+      INSERT INTO identities (id, account_id, name, email, signature_html, is_default) VALUES
+        ('i1', 'a1', 'Anna', 'a@example.org', '<p>Anna</p>', 1),
+        ('i2', 'a1', '', 'info@example.org', '<p>Info</p>', 0),
+        ('i3', 'a2', 'Anna', 'b@example.org', '<p>B</p>', 1),
+        ('i4', 'a2', 'Leer', 'leer@example.org', ' ', 0);
+    `);
+    old.close();
+
+    const db = track(openDb(f));
+    const signatures = await db.signature.findMany({ orderBy: { id: 'asc' } });
+    expect(signatures.map((s) => [s.id, s.accountId, s.name, s.html, s.isDefault])).toEqual([
+      ['i1', 'a1', 'Anna', '<p>Anna</p>', true],
+      ['i2', 'a1', 'info@example.org', '<p>Info</p>', false],
+      // Identität ohne Signatur im Postfach → kein Standard, damit sie keine bekommt
+      ['i3', 'a2', 'Anna', '<p>B</p>', false],
+    ]);
+    const identities = await db.identity.findMany({ orderBy: { id: 'asc' } });
+    // i1 folgt dem Standard des Postfachs, die übrigen behalten ihre Signatur fest
+    expect(identities.map((i) => i.signatureId)).toEqual([null, 'i2', 'i3', null]);
+  });
+
   it('übernommene Datenbank hat exakt das Schema einer neuen', () => {
     const fresh = file();
     const freshDb = new Database(fresh);
