@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { darkenMailHtml } from '../lib/darkMail';
+import { useIsDark } from '../lib/theme';
 
 const BASE_CSS = `
 html,body{margin:0;padding:0}
@@ -12,31 +14,28 @@ a{color:#0f6e78}
 .pw-quote{color:#6b7280}
 `;
 
-const DARK_PLAIN_CSS = `body{color:#e7e9ec;background:transparent} a{color:#7cc7cf} .pw-quote{color:#9aa1a9} blockquote{border-color:#454b53;color:#b0b6bd}`;
-
-/** Aktuelles Farbschema (data-theme am <html>), reagiert auf Umschalten. */
-function subscribeTheme(cb: () => void) {
-  const mo = new MutationObserver(cb);
-  mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-  return () => mo.disconnect();
-}
-const isDarkTheme = () => document.documentElement.dataset.theme === 'dark';
+const DARK_CSS = `img[data-blocked-src]{background:#2c3036;outline-color:#454b53} body{color:#e7e9ec;background:transparent} a{color:#7cc7cf} .pw-quote{color:#9aa1a9} blockquote{border-color:#454b53;color:#b0b6bd}`;
 
 /** Zeigt bereinigtes Mail-HTML in einem Sandbox-iframe (keine Skripte) und passt die Höhe an. */
 export function MessageFrame({
   html,
   plain,
+  original = false,
   onMailto,
 }: {
   html: string;
   plain: boolean;
-  onMailto?: (address: string) => void;
+  /** Im Dunkelmodus trotzdem in den hellen Originalfarben anzeigen */
+  original?: boolean;
+  onMailto?: (url: string) => void;
 }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(160);
-  const dark = useSyncExternalStore(subscribeTheme, isDarkTheme);
+  const isDark = useIsDark();
+  const dark = isDark && !original;
+  const body = useMemo(() => (dark && !plain ? darkenMailHtml(html) : html), [html, plain, dark]);
 
-  const doc = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="${plain && dark ? 'dark' : 'light'}"><base target="_blank"><style>${BASE_CSS}${plain && dark ? DARK_PLAIN_CSS : ''}${!plain && dark ? 'body{padding:16px}' : ''}</style></head><body>${html}</body></html>`;
+  const doc = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="${dark ? 'dark' : 'light'}"><base target="_blank"><style>${BASE_CSS}${dark ? DARK_CSS : ''}${isDark && original ? 'body{padding:16px}' : ''}</style></head><body>${body}</body></html>`;
 
   useEffect(() => {
     const iframe = ref.current;
@@ -56,7 +55,7 @@ export function MessageFrame({
         const href = a?.getAttribute('href') ?? '';
         if (href.toLowerCase().startsWith('mailto:') && onMailto) {
           e.preventDefault();
-          onMailto(decodeURIComponent(href.slice(7).split('?')[0]));
+          onMailto(href);
         }
       });
     };
@@ -70,7 +69,7 @@ export function MessageFrame({
   return (
     <iframe
       ref={ref}
-      className={`mail-frame${plain ? ' plain' : ''}`}
+      className={`mail-frame${dark ? ' dark' : ''}`}
       title="E-Mail-Inhalt"
       sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
       srcDoc={doc}

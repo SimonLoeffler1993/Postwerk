@@ -3,10 +3,13 @@ import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import { ArrowLeft, FolderTree, Inbox, SquarePen } from 'lucide-react';
 import { useAccounts, useMailboxes, useMe, usePim, usePrefsMutation } from '../api/hooks';
+import { parseMailto } from '@postwerk/shared';
 import { useMailActions, useMailRoute } from '../lib/mail';
-import { useUi } from '../store/ui';
+import { toast, useUi } from '../store/ui';
 import { TitleBar } from '../components/TitleBar';
 import { AppSwitcher } from '../components/AppSwitcher';
+import { AutoReplyBanner } from '../components/AutoReplyBanner';
+import { MailtoHint } from '../components/MailtoHint';
 import { Ribbon } from '../components/Ribbon';
 import { NavPane } from '../components/NavPane';
 import { MessageList } from '../components/MessageList';
@@ -20,7 +23,7 @@ import { useIsMobile } from '../lib/useIsMobile';
 
 /** Ohne Auswahl: erstes Postfach / Posteingang öffnen */
 function useDefaultSelection() {
-  const { accountId, mailboxId, unified, go } = useMailRoute();
+  const { listAccountId: accountId, listMailboxId: mailboxId, unified, go } = useMailRoute();
   const { data: accounts } = useAccounts();
   const target = unified ? undefined : (accountId ?? accounts?.[0]?.id);
   const { data: mailboxes } = useMailboxes(target);
@@ -40,6 +43,31 @@ function useDefaultSelection() {
       go(target, inbox.id, undefined, { replace: true });
     }
   }, [accounts, accountId, mailboxId, mailboxes, target, unified, go]);
+}
+
+/**
+ * PWA-Shortcut (?compose=new&to=) und mailto:-Links aus dem Betriebssystem (?mailto=).
+ * Muss vor useDefaultSelection stehen: Beide navigieren, und dessen Ordnerwahl soll gewinnen.
+ */
+function useComposeLink(accountId?: string) {
+  const { t } = useTranslation();
+  const { data: accounts } = useAccounts();
+  const [params, setParams] = useSearchParams();
+  useEffect(() => {
+    const mailto = params.get('mailto');
+    if ((mailto === null && !params.get('compose')) || !accounts) return;
+    const writable = accounts.filter((a) => a.access !== 'read');
+    const acc = writable.find((a) => a.id === accountId) ?? writable[0];
+    if (acc) {
+      const fields = mailto !== null ? parseMailto(mailto) : { to: params.get('to') ?? undefined };
+      useUi.getState().openCompose({ mode: 'new', accountId: acc.id, ...fields });
+    } else {
+      toast(t('contacts.noAccount'), { kind: 'error' });
+    }
+    const next = new URLSearchParams(params);
+    for (const k of ['mailto', 'compose', 'to']) next.delete(k);
+    setParams(next, { replace: true });
+  }, [params, accounts, accountId, setParams, t]);
 }
 
 function useShortcuts() {
@@ -115,11 +143,11 @@ export function MailPage() {
   const compose = useUi((s) => s.compose);
   const mobileView = useUi((s) => s.mobileView);
   const setMobileView = useUi((s) => s.setMobileView);
-  const { messageId, accountId, mailboxId, go, goList } = useMailRoute();
+  const { messageId, accountId, goList } = useMailRoute();
   const isMobile = useIsMobile();
   const hasCalendars = !!usePim().data?.calendars;
-  const [params, setParams] = useSearchParams();
   const actions = useMailActions();
+  useComposeLink(accountId);
   useDefaultSelection();
   useShortcuts();
 
@@ -133,16 +161,6 @@ export function MailPage() {
       setListW(p.listWidth);
     }
   }, [p?.navWidth, p?.listWidth]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // PWA-Shortcut / mailto: ?compose=new&to=
-  useEffect(() => {
-    if (params.get('compose') && accountId) {
-      useUi.getState().openCompose({ mode: 'new', accountId, to: params.get('to') ?? undefined });
-      params.delete('compose');
-      params.delete('to');
-      setParams(params, { replace: true });
-    }
-  }, [params, accountId, setParams]);
 
   // Mobile Ansicht an Auswahl koppeln
   useEffect(() => {
@@ -159,6 +177,8 @@ export function MailPage() {
       style={pane === 'right' ? { width: listW, flex: 'none' } : pane === 'bottom' ? { height: listH, flex: 'none' } : { flex: 1 }}
       aria-label="Nachrichten"
     >
+      <MailtoHint />
+      <AutoReplyBanner />
       <MessageList />
     </section>
   );

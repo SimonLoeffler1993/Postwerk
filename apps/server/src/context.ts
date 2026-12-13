@@ -6,6 +6,7 @@ import { AccountService } from './services/accounts.js';
 import { GroupService } from './services/groups.js';
 import { SettingsService } from './services/settings.js';
 import { UserService, type SessionInfo } from './services/users.js';
+import { AutoReplyService } from './services/auto-reply.js';
 import { MailManager } from './mail/manager.js';
 import { RealtimeHub } from './realtime/hub.js';
 import { PushService } from './push/push.js';
@@ -26,6 +27,7 @@ export interface AppContext {
   manager: MailManager;
   hub: RealtimeHub;
   push: PushService;
+  autoReply: AutoReplyService;
   log: FastifyBaseLogger;
   /** Nach geänderten Freigaben/Gruppen: Watcher abgleichen und Clients informieren */
   accessChanged(userIds: Iterable<string>): Promise<void>;
@@ -79,9 +81,13 @@ export async function createContext(db: Db, log: FastifyBaseLogger): Promise<App
   // Ereignisse der Reihe nach verteilen – die Empfängerliste wird asynchron geladen
   let events: Promise<void> = Promise.resolve();
   const manager = new MailManager(accounts, log, (account, ev) => {
+    autoReply.onEvent(account, ev);
     events = events
       .then(() => onEvent(account, ev))
       .catch((err) => log.warn({ err, account: account.id }, 'Ereignis konnte nicht verteilt werden'));
+  });
+  const autoReply = new AutoReplyService(db, accounts, users, manager, log, async (accountId) => {
+    for (const uid of await accounts.usersWithAccess(accountId)) hub.send(uid, { type: 'accounts.changed' });
   });
   const groups = new GroupService(db);
   const accessChanged = async (userIds: Iterable<string>) => {
@@ -90,7 +96,7 @@ export async function createContext(db: Db, log: FastifyBaseLogger): Promise<App
       hub.send(uid, { type: 'accounts.changed' });
     }
   };
-  return { db, box, users, accounts, groups, settings, manager, hub, push, log, accessChanged };
+  return { db, box, users, accounts, groups, settings, manager, hub, push, autoReply, log, accessChanged };
 }
 
 /* --------------------------- Guards --------------------------- */

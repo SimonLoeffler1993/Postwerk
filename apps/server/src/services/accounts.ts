@@ -20,6 +20,7 @@ import type { SecretBox } from '../lib/crypto.js';
 import { newId } from '../lib/crypto.js';
 import { badRequest, forbidden, notFound } from '../lib/errors.js';
 import type { AccountRecord, AccountSecrets } from '../mail/provider.js';
+import { isAutoReplyActive } from './auto-reply.js';
 
 /** Konto + Zugriffsrecht des abfragenden Benutzers */
 interface AccessRow {
@@ -142,6 +143,11 @@ export class AccountService {
     return (await this.accessRows(userId)).map((r) => toRecord(r.account));
   }
 
+  /** Konten ohne Rechteprüfung laden (nur für Hintergrunddienste) */
+  async records(ids: string[]): Promise<AccountRecord[]> {
+    return (await this.db.account.findMany({ where: { id: { in: ids } } })).map(toRecord);
+  }
+
   async allRecords(): Promise<AccountRecord[]> {
     return (await this.db.account.findMany()).map(toRecord);
   }
@@ -150,9 +156,10 @@ export class AccountService {
     const rows = await this.accessRows(userId);
     if (!rows.length) return [];
     const accountId = { in: rows.map((r) => r.account.id) };
-    const [identities, signatures] = await Promise.all([
+    const [identities, signatures, autoReplies] = await Promise.all([
       this.db.identity.findMany({ where: { accountId }, orderBy: [{ isDefault: 'desc' }, { name: 'asc' }] }),
       this.db.signature.findMany({ where: { accountId } }),
+      this.db.autoReply.findMany({ where: { accountId, enabled: true }, select: { accountId: true, enabled: true, startsAt: true, endsAt: true } }),
     ]);
     signatures.sort((a, b) => byName(a.name, b.name));
     const owned = rows.filter((r) => r.access === 'owner').map((r) => r.account.id);
@@ -166,6 +173,7 @@ export class AccountService {
       owner: access === 'owner' ? null : { id: a.userId, displayName: ownerName },
       shares: access === 'owner' ? (shares.get(a.id) ?? []) : undefined,
       capabilities: this.capabilities(a.protocol as Protocol, easVersions.get(a.id)),
+      autoReplyActive: autoReplies.some((r) => r.accountId === a.id && isAutoReplyActive(r)),
     }));
   }
 

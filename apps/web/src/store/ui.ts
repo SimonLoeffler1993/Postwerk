@@ -11,8 +11,16 @@ export interface ComposeState {
   source?: MessageDTO;
   /** vorbelegte Empfänger (z.B. mailto:) */
   to?: string;
+  cc?: string;
+  bcc?: string;
+  subject?: string;
+  /** vorbelegter Text (reiner Text, kein HTML) */
+  body?: string;
   maximized?: boolean;
 }
+
+/** Suchbereich: geöffneter Ordner (bzw. „Alle Posteingänge“), ganzes Postfach, alle Postfächer */
+export type SearchScope = 'folder' | 'account' | 'all';
 
 export interface Toast {
   id: number;
@@ -38,6 +46,9 @@ interface UiState {
   filter: ListFilter;
   sort: MessageSort;
   search: string;
+  searchScope: SearchScope;
+  /** ordnerübergreifend auch Papierkorb und Spam durchsuchen */
+  searchTrash: boolean;
   compose: ComposeState | null;
   toasts: Toast[];
   dialog: DialogRequest | null;
@@ -56,7 +67,10 @@ interface UiState {
   clearSelection: () => void;
   setFilter: (f: ListFilter) => void;
   setSort: (s: MessageSort) => void;
-  setSearch: (q: string) => void;
+  /** Sucheingabe übernehmen; ohne scope bleibt der Bereich, eine leere Suche setzt ihn zurück */
+  setSearch: (q: string, scope?: SearchScope) => void;
+  setSearchScope: (s: SearchScope) => void;
+  setSearchTrash: (v: boolean) => void;
   openCompose: (c: Omit<ComposeState, 'key'>) => void;
   closeCompose: () => void;
   setComposeMaximized: (v: boolean) => void;
@@ -97,6 +111,8 @@ export const useUi = create<UiState>((set, get) => ({
   filter: 'all',
   sort: persistedSort(),
   search: '',
+  searchScope: 'folder',
+  searchTrash: false,
   compose: null,
   toasts: [],
   dialog: null,
@@ -117,7 +133,15 @@ export const useUi = create<UiState>((set, get) => ({
     localStorage.setItem('pw.sort', JSON.stringify(sort));
     set({ sort, selected: new Set() });
   },
-  setSearch: (search) => set({ search, selected: new Set() }),
+  setSearch: (search, scope) =>
+    set((s) => ({
+      search,
+      searchScope: search ? (scope ?? s.searchScope) : 'folder',
+      searchTrash: search === s.search && s.searchTrash,
+      selected: new Set(),
+    })),
+  setSearchScope: (searchScope) => set({ searchScope, searchTrash: false, selected: new Set() }),
+  setSearchTrash: (searchTrash) => set({ searchTrash, selected: new Set() }),
   openCompose: (c) => set({ compose: { ...c, key: Date.now() }, mobileView: 'message' }),
   closeCompose: () => set({ compose: null }),
   setComposeMaximized: (v) => set((s) => (s.compose ? { compose: { ...s.compose, maximized: v } } : {})),

@@ -102,14 +102,14 @@ function FolderItem({
   selectedId?: string;
   onContext: (e: React.MouseEvent, account: AccountDTO, mb: MailboxDTO) => void;
 }) {
-  const { go, accountId, unified } = useMailRoute();
+  const { go, listAccountId: accountId } = useMailRoute();
   const collapsed = useUi((s) => s.collapsedFolders[`${account.id}:${node.mailbox.id}`]);
   const toggle = useUi((s) => s.toggleFolder);
   const move = useMoveMutation();
   const { t } = useTranslation();
   const [over, setOver] = useState(false);
   const mb = node.mailbox;
-  const selected = !unified && accountId === account.id && selectedId === mb.id;
+  const selected = accountId === account.id && selectedId === mb.id;
   const showCount = mb.role === 'drafts' ? mb.total : mb.unread;
 
   return (
@@ -189,7 +189,7 @@ function AccountTree({
 }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
-  const { mailboxId, accountId } = useMailRoute();
+  const { listMailboxId: mailboxId, listAccountId: accountId } = useMailRoute();
   const collapsed = useUi((s) => s.collapsedAccounts[account.id]);
   const toggle = useUi((s) => s.toggleAccount);
   const status = useUi((s) => s.accountStatus[account.id]);
@@ -294,7 +294,7 @@ export function NavPane() {
   const { t } = useTranslation();
   const qc = useQueryClient();
   const { data: accounts, isLoading } = useAccounts();
-  const { go, accountId, mailboxId } = useMailRoute();
+  const { go, listAccountId: accountId, listMailboxId: mailboxId } = useMailRoute();
   const actions = useMailActions();
   const menu = useMenu();
 
@@ -413,7 +413,7 @@ export function NavPane() {
 /** Posteingänge aller Postfächer als Favoriten */
 function Favorites({ accounts }: { accounts: AccountDTO[] }) {
   const { t } = useTranslation();
-  const { go, accountId, mailboxId, unified } = useMailRoute();
+  const { go, listAccountId: accountId, listMailboxId: mailboxId, unified } = useMailRoute();
   return (
     <>
       <div className="nav-section-title">
@@ -421,7 +421,7 @@ function Favorites({ accounts }: { accounts: AccountDTO[] }) {
       </div>
       {accounts.length > 1 && <AllInboxes selected={unified} />}
       {accounts.map((a) => (
-        <FavoriteInbox key={a.id} account={a} selected={!unified && accountId === a.id} selectedMailbox={mailboxId} go={go} multi={accounts.length > 1} />
+        <FavoriteInbox key={a.id} account={a} selected={accountId === a.id} selectedMailbox={mailboxId} go={go} multi={accounts.length > 1} />
       ))}
     </>
   );

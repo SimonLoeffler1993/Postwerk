@@ -14,6 +14,7 @@ import { AccountEditor } from './AccountEditor';
 import { NextcloudSection } from './NextcloudSettings';
 import { PimSection } from './PimSettings';
 import { SnippetsSection } from './SnippetSettings';
+import { MailtoSettings } from './MailtoSettings';
 import { getInstallPrompt, isStandalone } from '../lib/install';
 
 type Section = 'accounts' | 'snippets' | 'nextcloud' | 'pim' | 'appearance' | 'notifications' | 'install' | 'security' | 'users' | 'groups' | 'about';
@@ -397,6 +398,7 @@ function InstallSection() {
           <p className="muted">{t('settings.installHint')}</p>
         )}
       </div>
+      <MailtoSettings />
     </>
   );
 }

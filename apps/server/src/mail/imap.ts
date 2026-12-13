@@ -4,6 +4,8 @@ import type { FastifyBaseLogger } from 'fastify';
 import {
   compareSummaries,
   DEFAULT_MESSAGE_SORT,
+  parseSearch,
+  UNIFIED_MAX,
   type AddressDTO,
   type ImapConfig,
   type MailboxDTO,
@@ -13,6 +15,7 @@ import {
   type MessageSummaryDTO,
 } from '@postwerk/shared';
 import {
+  searchableMailboxes,
   sortMailboxes,
   type AccountRecord,
   type AccountSecrets,
@@ -22,6 +25,7 @@ import {
   type MessageWithFlags,
   type OutgoingMessage,
   type ProviderEvent,
+  type SearchOptions,
   type SendOptions,
   statusReporter,
 } from './provider.js';
@@ -180,6 +184,47 @@ const SUMMARY_QUERY = {
   threadId: true,
 } as const;
 
+/* ----------------------------- Suche ----------------------------- */
+
+/** UND-Verknüpfung: imapflow erlaubt je Objekt nur ein `or`, daher als NOT (OR (NOT a) (NOT b)) */
+function allOf(conditions: SearchObject[]): SearchObject {
+  return conditions.length === 1 ? conditions[0] : { not: { or: conditions.map((c) => ({ not: c })) } };
+}
+
+/** IMAP-Suchanfrage; `hat:anhang` kennt IMAP nicht, das filtert der Provider selbst */
+export function imapSearchQuery(opts: Pick<ListOptions, 'search' | 'unreadOnly' | 'flaggedOnly'>): SearchObject {
+  const query: SearchObject = {};
+  if (opts.unreadOnly) query.seen = false;
+  if (opts.flaggedOnly) query.flagged = true;
+  if (opts.search) {
+    const q = parseSearch(opts.search);
+    // SENT…: Datum der Nachricht, wie in der Liste angezeigt (Mitternacht UTC = genau dieser Kalendertag)
+    if (q.since) query.sentSince = new Date(q.since);
+    if (q.until) query.sentBefore = new Date(Date.parse(q.until) + 86_400_000);
+    const conditions: SearchObject[] = [
+      ...q.from.map((v) => ({ from: v })),
+      ...q.to.map((v) => ({ or: [{ to: v }, { cc: v }] })),
+      ...q.subject.map((v) => ({ subject: v })),
+      ...q.words.map((v) => ({ or: [{ subject: v }, { from: v }, { to: v }, { cc: v }, { body: v }] })),
+    ];
+    if (conditions.length) Object.assign(query, allOf(conditions));
+  }
+  return Object.keys(query).length ? query : { all: true };
+}
+
+/** Treffer der ordnerübergreifenden Suche – nur was zum Sortieren nötig ist */
+interface SearchHit {
+  path: string;
+  uid: number;
+  messageId?: string;
+  from: AddressDTO[];
+  subject: string;
+  date: string;
+  size: number;
+}
+
+const SEARCH_CACHE_MS = 60_000;
+
 /* --------------------------- Sortierung --------------------------- */
 
 const SORT_KEYS = { from: 'FROM', subject: 'SUBJECT', size: 'SIZE', date: 'ARRIVAL' } as const;
@@ -238,6 +283,10 @@ export class ImapSmtpProvider implements MailProvider {
   private cache = new LruCache<string, ParsedMessage>(30);
   /** Sortierte UID-Listen für das Blättern (kurzlebig) */
   private sortCache = new LruCache<string, { at: number; uids: number[] }>(8);
+  /** Treffer der ordnerübergreifenden Suche, damit das Blättern nicht neu sucht */
+  private hitCache = new LruCache<string, { at: number; hits: SearchHit[]; total: number; incomplete: boolean }>(4);
+  /** Gmail „Alle Nachrichten“ (\\All): enthält alles aus den anderen Ordnern noch einmal */
+  private allMailPath: string | null = null;
   private cfg: ImapConfig;
 
   constructor(
@@ -272,7 +321,12 @@ export class ImapSmtpProvider implements MailProvider {
     if (this.connecting) return this.connecting;
     this.connecting = (async () => {
       const client = this.newClient();
-      client.on('error', (err) => this.log.warn({ err, account: this.account.id }, 'IMAP-Fehler'));
+      client.on('error', (err: Error & { code?: string }) => {
+        // Ohne geöffneten Ordner hält imapflow die Verbindung nicht per IDLE wach und schließt sie nach
+        // socketTimeout. Das ist normal (nur Ordnerliste geladen); der nächste Zugriff verbindet neu.
+        const idle = err.code === 'ETIMEOUT' && !client.mailbox;
+        this.log[idle ? 'debug' : 'warn']({ err, account: this.account.id }, idle ? 'IMAP-Verbindung wegen Inaktivität geschlossen' : 'IMAP-Fehler');
+      });
       client.on('close', () => {
         if (this.client === client) this.client = null;
       });
@@ -341,6 +395,7 @@ export class ImapSmtpProvider implements MailProvider {
       const noSelect = mb.flags.has('\\Noselect') || mb.flags.has('\\NoSelect');
       if (!shared) {
         this.delimiter = mb.delimiter || this.delimiter;
+        if (mb.specialUse === '\\All') this.allMailPath = mb.path;
         let role = mb.specialUse ? (SPECIAL_USE[mb.specialUse] ?? null) : null;
         if (mb.path.toUpperCase() === 'INBOX') role = 'inbox';
         if (role && !this.roles.has(role)) this.roles.set(role, mb.path);
@@ -462,7 +517,7 @@ export class ImapSmtpProvider implements MailProvider {
         if (sort.field !== 'date') {
           uids = await this.sortedUids(c, path, opts, sort);
         } else if (filtered) {
-          const found = (await c.search(this.searchQuery(opts), { uid: true })) || [];
+          const found = await this.findUids(c, path, opts);
           uids = [...found].sort((a, b) => (sort.dir === 'asc' ? a - b : b - a));
         }
 
@@ -503,15 +558,118 @@ export class ImapSmtpProvider implements MailProvider {
     );
   }
 
-  private searchQuery(opts: ListOptions): SearchObject {
-    const query: SearchObject = {};
-    if (opts.unreadOnly) query.seen = false;
-    if (opts.flaggedOnly) query.flagged = true;
-    if (opts.search) {
-      const q = opts.search;
-      query.or = [{ subject: q }, { from: q }, { to: q }, { body: q }];
+  /** Passende UIDs im geöffneten Ordner (unsortiert) */
+  private async findUids(c: ImapFlow, path: string, opts: Pick<ListOptions, 'search' | 'unreadOnly' | 'flaggedOnly'>): Promise<number[]> {
+    const found = await c.search(imapSearchQuery(opts), { uid: true });
+    if (!found) throw new HttpError(502, 'Der Mailserver hat die Suchanfrage abgelehnt', 'mail_error');
+    if (!found.length || !opts.search || !parseSearch(opts.search).attachment) return found;
+
+    const mb = c.mailbox || undefined;
+    const key = ['attachment', path, mb?.uidValidity, mb?.uidNext, mb?.exists, opts.search, opts.unreadOnly ? 1 : 0, opts.flaggedOnly ? 1 : 0].join('\n');
+    const hit = this.sortCache.get(key);
+    if (hit && Date.now() - hit.at < 30_000) return hit.uids;
+    const uids: number[] = [];
+    for await (const msg of c.fetch(found.join(','), { uid: true, bodyStructure: true }, { uid: true })) {
+      if (hasAttachments(msg.bodyStructure)) uids.push(msg.uid);
     }
-    return Object.keys(query).length ? query : { all: true };
+    this.sortCache.set(key, { at: Date.now(), uids });
+    return uids;
+  }
+
+  async searchMessages(opts: SearchOptions): Promise<MessageListDTO> {
+    const sort = opts.sort ?? DEFAULT_MESSAGE_SORT;
+    const key = [opts.search, opts.unreadOnly ? 1 : 0, opts.flaggedOnly ? 1 : 0, opts.includeTrash ? 1 : 0, sort.field, sort.dir].join('\n');
+    let result = this.hitCache.get(key);
+    if (!result || Date.now() - result.at > SEARCH_CACHE_MS) {
+      result = { at: Date.now(), ...(await this.searchFolders(opts, sort)) };
+      this.hitCache.set(key, result);
+    }
+
+    // Vollständige Daten und Vorschauen nur für die angezeigte Seite laden
+    const page = result.hits.slice(opts.offset, opts.offset + opts.limit);
+    const byPath = new Map<string, number[]>();
+    for (const h of page) byPath.set(h.path, [...(byPath.get(h.path) ?? []), h.uid]);
+    const loaded = new Map<string, MessageSummaryDTO>();
+    for (const [path, uids] of byPath) {
+      opts.signal?.throwIfAborted();
+      await this.withMailbox(
+        path,
+        async (c) => {
+          const items: MessageSummaryDTO[] = [];
+          const structures = new Map<number, MessageStructureObject | undefined>();
+          for await (const msg of c.fetch(uids.join(','), SUMMARY_QUERY, { uid: true })) {
+            items.push(toSummary(msg, path));
+            structures.set(msg.uid, msg.bodyStructure);
+          }
+          await this.addPreviews(c, items, structures).catch((err) => this.log.debug({ err }, 'Vorschau fehlgeschlagen'));
+          for (const s of items) loaded.set(s.id, s);
+        },
+        true,
+      );
+    }
+    const items = page.flatMap((h) => loaded.get(encodeMsgId(h.path, h.uid)) ?? []);
+    return {
+      items,
+      total: result.total,
+      offset: opts.offset,
+      hasMore: opts.offset + page.length < result.hits.length,
+      ...(result.incomplete ? { incomplete: true } : {}),
+    };
+  }
+
+  /**
+   * Ordner nacheinander durchsuchen. Die Sperre wird nach jedem Ordner frei,
+   * damit sich währenddessen Nachrichten öffnen lassen.
+   */
+  private async searchFolders(opts: SearchOptions, sort: MessageSort) {
+    const folders = searchableMailboxes(await this.listMailboxes(), opts.includeTrash).map((m) => m.id);
+    // „Alle Nachrichten“ zuletzt, um bereits gefundene Nachrichten zu überspringen
+    if (this.allMailPath) folders.sort((a, b) => Number(a === this.allMailPath) - Number(b === this.allMailPath));
+
+    const hits: SearchHit[] = [];
+    const messageIds = new Set<string>();
+    let total = 0;
+    let failed = 0;
+    let error: unknown;
+    for (const path of folders) {
+      opts.signal?.throwIfAborted();
+      try {
+        await this.withMailbox(
+          path,
+          async (c) => {
+            if (!c.mailbox || !c.mailbox.exists) return;
+            let uids = await this.findUids(c, path, opts);
+            if (!uids.length) return;
+            let count = uids.length;
+            // Nach Datum reichen die zuletzt eingegangenen – weiter lässt sich ohnehin nicht blättern
+            if (sort.field === 'date' && uids.length > UNIFIED_MAX) {
+              uids = [...uids].sort((a, b) => (sort.dir === 'asc' ? a - b : b - a)).slice(0, UNIFIED_MAX);
+            }
+            const found: SearchHit[] = [];
+            for await (const msg of c.fetch(uids.join(','), { uid: true, envelope: true, size: true, internalDate: true }, { uid: true })) {
+              const messageId = msg.envelope?.messageId;
+              if (path === this.allMailPath && messageId && messageIds.has(messageId)) {
+                count--;
+                continue;
+              }
+              const s = toSummary(msg, path);
+              found.push({ path, uid: msg.uid, messageId, from: s.from, subject: s.subject, date: s.date, size: s.size });
+            }
+            for (const h of found) if (h.messageId) messageIds.add(h.messageId);
+            hits.push(...found);
+            total += count;
+          },
+          true,
+        );
+      } catch (err) {
+        this.log.debug({ err, path }, 'Suche: Ordner nicht durchsuchbar');
+        failed++;
+        error ??= err;
+      }
+    }
+    if (failed && failed === folders.length) throw error;
+    hits.sort((a, b) => compareSummaries(a, b, sort) || b.uid - a.uid);
+    return { hits: hits.slice(0, UNIFIED_MAX), total, incomplete: failed > 0 };
   }
 
   /** Alle passenden UIDs in der gewünschten Reihenfolge (Absender, Betreff, Größe) */
@@ -529,7 +687,7 @@ export class ImapSmtpProvider implements MailProvider {
       });
     }
     if (!uids) {
-      const found = (await c.search(this.searchQuery(opts), { uid: true })) || [];
+      const found = await this.findUids(c, path, opts);
       const entries: Parameters<typeof sortUidsLocally>[0] = [];
       if (found.length) {
         for await (const msg of c.fetch(found.join(','), { uid: true, envelope: true, size: true, internalDate: true }, { uid: true })) {
@@ -613,16 +771,21 @@ export class ImapSmtpProvider implements MailProvider {
     for (const [path, uids] of groupByPath(ids)) {
       await this.withMailbox(path, async (c) => {
         const range = uids.join(',');
-        if (flags.seen === true) await c.messageFlagsAdd(range, ['\\Seen'], { uid: true });
-        if (flags.seen === false) await c.messageFlagsRemove(range, ['\\Seen'], { uid: true });
-        if (flags.flagged === true) await c.messageFlagsAdd(range, ['\\Flagged'], { uid: true });
-        if (flags.flagged === false) await c.messageFlagsRemove(range, ['\\Flagged'], { uid: true });
+        const store = async (flag: string, on: boolean | undefined) => {
+          if (on === undefined) return;
+          const ok = on ? await c.messageFlagsAdd(range, [flag], { uid: true }) : await c.messageFlagsRemove(range, [flag], { uid: true });
+          // imapflow wirft bei einer Ablehnung nicht, sondern liefert false
+          if (!ok) throw new HttpError(502, 'Der Mailserver hat die Änderung abgelehnt', 'mail_error');
+        };
+        await store('\\Seen', flags.seen);
+        await store('\\Flagged', flags.flagged);
       });
     }
   }
 
   async move(ids: string[], target: string): Promise<void> {
     this.sortCache.clear();
+    this.hitCache.clear();
     for (const [path, uids] of groupByPath(ids)) {
       if (path === target) continue;
       await this.withMailbox(path, (c) => c.messageMove(uids.join(','), target, { uid: true }));
@@ -631,6 +794,7 @@ export class ImapSmtpProvider implements MailProvider {
 
   async delete(ids: string[], permanent = false): Promise<void> {
     this.sortCache.clear();
+    this.hitCache.clear();
     const trash = await this.rolePath('trash');
     for (const [path, uids] of groupByPath(ids)) {
       const range = uids.join(',');
@@ -699,7 +863,7 @@ export class ImapSmtpProvider implements MailProvider {
     if (opts.draftId) await this.delete([opts.draftId], true).catch(() => undefined);
   }
 
-  async sendMdn(raw: Buffer, from: string, to: string): Promise<void> {
+  async sendRaw(raw: Buffer, from: string, to: string): Promise<void> {
     const transport = this.smtp();
     try {
       await transport.sendMail({ envelope: { from, to: [to] }, raw });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowLeft,
@@ -22,9 +22,11 @@ import {
   BookUser,
   Copy,
   UserPlus,
+  Moon,
+  Sun,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import type { AddressDTO, AttachmentDTO, MessageDTO } from '@postwerk/shared';
+import { parseMailto, type AddressDTO, type AttachmentDTO, type MessageDTO } from '@postwerk/shared';
 import { accountUrl, useAddressbooks, useContactByEmail, useMe, useMessage, useFlagMutation, usePim } from '../api/hooks';
 import { useMailActions, useMailRoute } from '../lib/mail';
 import { displayName, escapeHtml, formatFullDate, formatSize } from '../lib/format';
@@ -32,6 +34,7 @@ import { toast, useUi } from '../store/ui';
 import { contactNewUrl } from '../lib/pim';
 import type { MenuEntry } from './primitives';
 import { Avatar, Spinner, useMenu } from './primitives';
+import { useIsDark } from '../lib/theme';
 import { MessageFrame, printMessage } from './MessageFrame';
 import { Compose } from './Compose';
 import { InvitationBanner } from './InvitationBanner';
@@ -84,12 +87,15 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
   const { data: me } = useMe();
   const [remote, setRemote] = useState(false);
   const [showHeaders, setShowHeaders] = useState(false);
+  const [original, setOriginal] = useState(false);
+  const isDark = useIsDark();
   const q = useMessage(accountId, messageId, remote);
   const flag = useFlagMutation();
   const actions = useMailActions();
-  const { mailboxId } = useMailRoute();
   const menu = useMenu();
   const m = q.data;
+  // Suchtreffer können aus einem anderen als dem links gewählten Ordner stammen
+  const mailboxId = useMailRoute().mailboxId ?? m?.mailboxId;
   const navigate = useNavigate();
   const pim = usePim();
   const connected = !!pim.data?.contacts;
@@ -100,18 +106,30 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
   useEffect(() => {
     setRemote(false);
     setShowHeaders(false);
+    setOriginal(false);
   }, [messageId]);
 
-  // Als gelesen markieren (kurz verzögert, wie in Desktop-Clients)
+  // Als gelesen markieren (kurz verzögert, wie in Desktop-Clients) – nur einmal pro Öffnen,
+  // sonst würde „als ungelesen markieren“ bei geöffneter Nachricht sofort wieder aufgehoben
+  const autoRead = useRef(false);
   useEffect(() => {
-    if (!m || m.seen) return;
-    const h = setTimeout(() => flag.mutate({ accountId, ids: [m.id], seen: true, mailboxId }), 700);
+    if (!m || autoRead.current) return;
+    if (m.seen) {
+      autoRead.current = true;
+      return;
+    }
+    const h = setTimeout(() => {
+      autoRead.current = true;
+      flag.mutate({ accountId, ids: [m.id], seen: true, mailboxId });
+    }, 700);
     return () => clearTimeout(h);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [m?.id, m?.seen]);
 
+  const onFlagError = (e: unknown) => toast((e as Error).message, { kind: 'error' });
+
   const onMailto = useCallback(
-    (address: string) => useUi.getState().openCompose({ mode: 'new', accountId, to: address }),
+    (url: string) => useUi.getState().openCompose({ mode: 'new', accountId, ...parseMailto(url) }),
     [accountId],
   );
 
@@ -225,17 +243,26 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
                   {
                     label: m.seen ? t('ribbon.markUnread') : t('ribbon.markRead'),
                     icon: m.seen ? <Mail size={16} /> : <MailOpen size={16} />,
-                    onClick: () => flag.mutate({ accountId, ids: [m.id], seen: !m.seen, mailboxId }),
+                    onClick: () => flag.mutate({ accountId, ids: [m.id], seen: !m.seen, mailboxId }, { onError: onFlagError }),
                     disabled: !actions.canSeen,
                   },
                   {
                     label: m.flagged ? t('ribbon.unflag') : t('ribbon.flag'),
                     icon: <Flag size={16} />,
-                    onClick: () => flag.mutate({ accountId, ids: [m.id], flagged: !m.flagged, mailboxId }),
+                    onClick: () => flag.mutate({ accountId, ids: [m.id], flagged: !m.flagged, mailboxId }, { onError: onFlagError }),
                     disabled: !actions.canWrite,
                   },
                   ...(contactEntry.length ? ['sep' as const, ...contactEntry] : []),
                   'sep',
+                  ...(isDark && m.html && !plain
+                    ? [
+                        {
+                          label: original ? t('reader.showDark') : t('reader.showLight'),
+                          icon: original ? <Moon size={16} /> : <Sun size={16} />,
+                          onClick: () => setOriginal(!original),
+                        },
+                      ]
+                    : []),
                   { label: t('headers.show'), icon: <FileSearch size={16} />, onClick: () => setShowHeaders(true) },
                   { label: t('reader.print'), icon: <Printer size={16} />, onClick: print },
                 ])
@@ -270,7 +297,7 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
       )}
 
       <div className="reader-body">
-        {m.html ? <MessageFrame html={m.html} plain={plain} onMailto={onMailto} /> : <p className="muted">—</p>}
+        {m.html ? <MessageFrame html={m.html} plain={plain} original={original} onMailto={onMailto} /> : <p className="muted">—</p>}
       </div>
       {menu.element}
       {showHeaders && <HeaderDialog accountId={accountId} messageId={m.id} subject={m.subject} onClose={() => setShowHeaders(false)} />}

@@ -107,8 +107,18 @@ describe.skipIf(!enabled)('IMAP/SMTP-Provider (GreenMail)', () => {
 
     const unread = await p.listMessages('INBOX', { offset: 0, limit: 10, unreadOnly: true });
     expect(unread.items.find((i) => i.id === id)).toBeUndefined();
+    await p.setFlags([id], { seen: false });
+    const unreadAgain = await p.listMessages('INBOX', { offset: 0, limit: 10, unreadOnly: true });
+    expect(unreadAgain.items.find((i) => i.id === id)).toMatchObject({ seen: false });
+    await p.setFlags([id], { seen: true });
     const found = await p.listMessages('INBOX', { offset: 0, limit: 10, search: 'Integration' });
     expect(found.items.length).toBeGreaterThanOrEqual(1);
+
+    // mehrere Wörter in beliebiger Reihenfolge, Anhang-Filter, Suche über alle Ordner
+    const hits = async (search: string) => (await p.listMessages('INBOX', { offset: 0, limit: 10, search })).items.map((i) => i.id);
+    expect(await hits('umlauten integration')).toContain(id);
+    expect(await hits('umlauten gibtesnicht')).toEqual([]);
+    expect(await hits('integration hat:anhang')).toContain(id);
 
     await p.createMailbox('Projekte');
     const boxes = await p.listMailboxes();
@@ -117,6 +127,8 @@ describe.skipIf(!enabled)('IMAP/SMTP-Provider (GreenMail)', () => {
     await p.move([id], target.id);
     const moved = await p.listMessages(target.id, { offset: 0, limit: 10 });
     expect(moved.total).toBe(1);
+    const everywhere = await p.searchMessages({ offset: 0, limit: 10, search: 'integration umlauten' });
+    expect(everywhere.items.map((i) => i.mailboxId)).toContain(target.id);
     await p.delete([moved.items[0].id]);
     expect((await p.listMessages(target.id, { offset: 0, limit: 10 })).total).toBe(0);
     await p.deleteMailbox(target.id);

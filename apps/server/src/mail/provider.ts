@@ -22,11 +22,21 @@ export interface AccountSecrets {
 export interface ListOptions {
   offset: number;
   limit: number;
+  /** Sucheingabe (siehe parseSearch in @postwerk/shared) */
   search?: string;
   unreadOnly?: boolean;
   flaggedOnly?: boolean;
   /** Standard: Datum absteigend */
   sort?: MessageSort;
+}
+
+/** Suche über alle Ordner eines Postfachs */
+export interface SearchOptions extends ListOptions {
+  search: string;
+  /** auch Papierkorb und Spam durchsuchen */
+  includeTrash?: boolean;
+  /** Suche abbrechen, sobald niemand mehr auf das Ergebnis wartet */
+  signal?: AbortSignal;
 }
 
 export interface OutgoingAttachment {
@@ -56,6 +66,8 @@ export interface OutgoingMessage {
   readReceiptTo?: AddressDTO;
   /** Empfangsbestätigung per SMTP-DSN anfordern (nur wo das Protokoll es kann) */
   dsn?: boolean;
+  /** Abwesenheitsnotiz: als automatische Antwort kennzeichnen (RFC 3834) */
+  autoReply?: boolean;
 }
 
 export interface SendOptions {
@@ -91,6 +103,8 @@ export interface MailProvider {
   renameMailbox(id: string, newName: string): Promise<void>;
   deleteMailbox(id: string): Promise<void>;
   listMessages(mailboxId: string, opts: ListOptions): Promise<MessageListDTO>;
+  /** Alle Ordner durchsuchen, ohne Papierkorb und Spam (außer mit includeTrash); höchstens UNIFIED_MAX Treffer blätterbar */
+  searchMessages(opts: SearchOptions): Promise<MessageListDTO>;
   getMessage(id: string): Promise<MessageWithFlags>;
   getAttachment(messageId: string, attachmentId: string): Promise<AttachmentContent>;
   setFlags(ids: string[], flags: { seen?: boolean; flagged?: boolean }): Promise<void>;
@@ -98,8 +112,8 @@ export interface MailProvider {
   delete(ids: string[], permanent?: boolean): Promise<void>;
   send(msg: OutgoingMessage, opts?: SendOptions): Promise<void>;
   saveDraft(msg: OutgoingMessage, replaceId?: string | null): Promise<string | null>;
-  /** Fertig gebaute Lesebestätigung (MDN) verschicken – ohne Kopie in „Gesendet“ */
-  sendMdn(raw: Buffer, from: string, to: string): Promise<void>;
+  /** Fertig gebaute Nachricht (Lesebestätigung, Abwesenheitsnotiz) verschicken – ohne Kopie in „Gesendet“ */
+  sendRaw(raw: Buffer, from: string, to: string): Promise<void>;
   /** Angeforderte Lesebestätigung als beantwortet markieren ($MDNSent) */
   markMdnSent(id: string): Promise<void>;
   /** Änderungen beobachten (IDLE / JMAP Push). Gibt eine Abmeldefunktion zurück. */
@@ -124,6 +138,20 @@ export function sortMailboxes(list: MailboxDTO[]): MailboxDTO[] {
     if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
     return a.name.localeCompare(b.name, 'de');
   });
+}
+
+/** Ordner für die Suche im ganzen Postfach: ohne reine Gliederungsordner, Papierkorb und Spam samt Unterordnern */
+export function searchableMailboxes(list: MailboxDTO[], includeTrash = false): MailboxDTO[] {
+  const byId = new Map(list.map((m) => [m.id, m]));
+  const discarded = (m: MailboxDTO) => {
+    const seen = new Set<string>();
+    for (let cur: MailboxDTO | undefined = m; cur && !seen.has(cur.id); cur = cur.parentId ? byId.get(cur.parentId) : undefined) {
+      if (cur.role === 'trash' || cur.role === 'junk') return true;
+      seen.add(cur.id);
+    }
+    return false;
+  };
+  return list.filter((m) => !m.noSelect && (includeTrash || !discarded(m)));
 }
 
 export type WatchStatus = Extract<ProviderEvent, { type: 'status' }>['status'];

@@ -143,6 +143,23 @@ export interface AccountDTO {
   /** Freigaben – nur für Besitzer und Admins */
   shares?: AccountShareDTO[];
   capabilities: AccountCapabilities;
+  /** Abwesenheitsnotiz beantwortet gerade eingehende Mails */
+  autoReplyActive: boolean;
+}
+
+/** Abwesenheitsassistent eines Postfachs */
+export interface AutoReplyDTO {
+  enabled: boolean;
+  /** ISO-Zeitpunkt; null = sofort bzw. unbegrenzt */
+  startsAt: string | null;
+  endsAt: string | null;
+  /** leer = „Automatische Antwort: <Betreff>“ */
+  subject: string;
+  html: string;
+  /** eingeschaltet und im gewählten Zeitraum */
+  active: boolean;
+  /** Absender, die in dieser Abwesenheit schon eine Antwort bekommen haben */
+  repliedCount: number;
 }
 
 export interface GroupDTO {
@@ -297,6 +314,8 @@ export interface MessageListDTO {
   total: number;
   offset: number;
   hasMore: boolean;
+  /** Suche: es konnte nicht alles durchsucht werden (Ordner nicht lesbar, Server ohne Volltextsuche) */
+  incomplete?: boolean;
 }
 
 /* ---------------------------- Sortierung ---------------------------- */
@@ -350,6 +369,121 @@ export function compareSummaries(
 /** Gemeinsame Liste über mehrere Postfächer; failed = Postfächer, die nicht geladen werden konnten */
 export interface UnifiedMessageListDTO extends MessageListDTO {
   failed: string[];
+  /** Postfächer, die nur teilweise durchsucht werden konnten */
+  incompleteAccounts?: string[];
+}
+
+/* ------------------------------- Suche ------------------------------- */
+
+/** Längste erlaubte Sucheingabe */
+export const SEARCH_MAX_LENGTH = 500;
+
+/**
+ * Zerlegte Sucheingabe. Alle Bedingungen sind mit UND verknüpft; `words` darf irgendwo
+ * in der Nachricht stehen (Betreff, Absender, Empfänger, Text).
+ */
+export interface SearchQuery {
+  words: string[];
+  from: string[];
+  /** Empfänger: An oder Cc */
+  to: string[];
+  subject: string[];
+  attachment?: boolean;
+  /** Kalendertage YYYY-MM-DD, beide einschließlich */
+  since?: string;
+  until?: string;
+}
+
+type SearchField = 'from' | 'to' | 'subject' | 'has' | 'since' | 'until';
+
+const SEARCH_OPERATORS: Record<string, SearchField> = {
+  von: 'from',
+  from: 'from',
+  an: 'to',
+  to: 'to',
+  betreff: 'subject',
+  subject: 'subject',
+  hat: 'has',
+  has: 'has',
+  seit: 'since',
+  since: 'since',
+  bis: 'until',
+  until: 'until',
+};
+const SEARCH_OPERATOR_NAMES = {
+  de: { from: 'von', to: 'an', subject: 'betreff', has: 'hat:anhang', since: 'seit', until: 'bis' },
+  en: { from: 'from', to: 'to', subject: 'subject', has: 'has:attachment', since: 'since', until: 'until' },
+} as const;
+
+/** 2026-01-31 oder 31.1.2026 → 2026-01-31; ungültige Tage → null */
+function parseSearchDate(value: string): string | null {
+  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(value);
+  const de = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(value);
+  const [y, m, d] = iso ? [iso[1], iso[2], iso[3]] : de ? [de[3], de[2], de[1]] : [];
+  if (!y || !m || !d || Number(y) < 1000) return null;
+  const date = new Date(Date.UTC(Number(y), Number(m) - 1, Number(d)));
+  if (date.getUTCMonth() !== Number(m) - 1 || date.getUTCDate() !== Number(d)) return null;
+  return date.toISOString().slice(0, 10);
+}
+
+/**
+ * Sucheingabe zerlegen: Wörter, "genaue Wortfolge" und Operatoren (von:, an:, betreff:,
+ * hat:anhang, seit:, bis: – auch englisch). Unbekanntes wie „re:“ oder eine URL bleibt ein Suchwort.
+ */
+export function parseSearch(input: string): SearchQuery {
+  const q: SearchQuery = { words: [], from: [], to: [], subject: [] };
+  for (const m of input.matchAll(/(\p{L}+):"([^"]*)"|"([^"]*)"|\S+/gu)) {
+    if (m[3] !== undefined) {
+      if (m[3].trim()) q.words.push(m[3].trim());
+      continue;
+    }
+    const colon = m[0].indexOf(':');
+    const field = colon > 0 ? SEARCH_OPERATORS[m[0].slice(0, colon).toLowerCase()] : undefined;
+    const value = (m[2] ?? (field ? m[0].slice(colon + 1) : m[0])).replace(/"/g, '').trim();
+    const asWord = () => q.words.push(m[0].replace(/"/g, ''));
+    if (!field) {
+      if (m[0].replace(/"/g, '')) asWord();
+      continue;
+    }
+    if (!value) continue; // Operator wird gerade erst getippt
+    if (field === 'has') {
+      if (/^(anhang|anhänge|attachments?)$/i.test(value)) q.attachment = true;
+      else asWord();
+    } else if (field === 'since' || field === 'until') {
+      const day = parseSearchDate(value);
+      if (day) q[field] = day;
+      else asWord();
+    } else q[field].push(value);
+  }
+  return q;
+}
+
+export function isEmptySearch(q: SearchQuery): boolean {
+  return !q.words.length && !q.from.length && !q.to.length && !q.subject.length && !q.attachment && !q.since && !q.until;
+}
+
+/** Gegenstück zu parseSearch: Eingabetext aus den einzelnen Bedingungen */
+export function formatSearch(q: SearchQuery, language: 'de' | 'en' = 'de'): string {
+  const names = SEARCH_OPERATOR_NAMES[language];
+  const quote = (v: string) => (/\s/.test(v) ? `"${v}"` : v);
+  const clean = (list: string[]) => list.map((v) => v.replace(/"/g, '').trim()).filter(Boolean);
+  // ein Suchwort, das wie ein Operator aussieht, bleibt nur in Anführungszeichen ein Suchwort
+  const word = (v: string) => (parseSearch(v).words[0] === v ? quote(v) : `"${v}"`);
+  return [
+    ...clean(q.from).map((v) => `${names.from}:${quote(v)}`),
+    ...clean(q.to).map((v) => `${names.to}:${quote(v)}`),
+    ...clean(q.subject).map((v) => `${names.subject}:${quote(v)}`),
+    ...(q.attachment ? [names.has] : []),
+    ...(q.since ? [`${names.since}:${q.since}`] : []),
+    ...(q.until ? [`${names.until}:${q.until}`] : []),
+    ...clean(q.words).map(word),
+  ].join(' ');
+}
+
+/** Beginn eines Kalendertags (Ortszeit) bzw. `days` Tage später */
+export function searchDayStart(day: string, days = 0): Date {
+  const [y, m, d] = day.split('-').map(Number);
+  return new Date(y, m - 1, d + days);
 }
 
 /** Routen-Segmente der gemeinsamen Ansicht: /mail/all/inbox/:key */
@@ -814,6 +948,33 @@ export const signatureInputSchema = z.object({
   isDefault: z.boolean().optional(),
 });
 
+const instant = z.iso.datetime({ offset: true }).nullable().default(null);
+
+export const autoReplyInputSchema = z
+  .object({
+    enabled: z.boolean(),
+    startsAt: instant,
+    endsAt: instant,
+    subject: z
+      .string()
+      .trim()
+      .max(200)
+      .regex(/^[^\r\n]*$/)
+      .default(''),
+    html: z.string().trim().max(1_000_000),
+  })
+  .refine((v) => !v.enabled || htmlHasContent(v.html), { path: ['html'], message: 'Für die Abwesenheitsnotiz fehlt der Text' })
+  .refine((v) => !v.startsAt || !v.endsAt || Date.parse(v.endsAt) > Date.parse(v.startsAt), {
+    path: ['endsAt'],
+    message: 'Das Ende muss nach dem Beginn liegen',
+  });
+export type AutoReplyInput = z.input<typeof autoReplyInputSchema>;
+
+/** Enthält das HTML sichtbaren Text oder ein Bild? (der Editor liefert leer „<p></p>“) */
+export function htmlHasContent(html: string): boolean {
+  return /<img\b/i.test(html) || !!html.replace(/<[^>]*>|&nbsp;/g, '').trim();
+}
+
 export const cloudShareSchema = z.object({
   permission: z.enum(['read', 'edit']),
   hideDownload: z.boolean(),
@@ -1106,6 +1267,43 @@ export function parseAddressList(input: string): AddressDTO[] {
     const m = p.match(/^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/);
     if (m) out.push({ name: m[1].trim() || undefined, address: m[2].trim() });
     else out.push({ address: p });
+  }
+  return out;
+}
+
+/** Inhalt eines mailto:-Links; Empfänger als Adresslisten für parseAddressList */
+export interface MailtoFields {
+  to: string;
+  cc: string;
+  bcc: string;
+  subject: string;
+  body: string;
+}
+
+/**
+ * Zerlegt einen mailto:-Link (RFC 6068). Anders als in Formulardaten ist „+“ ein normales Zeichen.
+ * Andere Felder (z. B. attach) werden bewusst ignoriert.
+ */
+export function parseMailto(url: string): MailtoFields {
+  const decode = (s: string) => {
+    try {
+      return decodeURIComponent(s);
+    } catch {
+      return s;
+    }
+  };
+  const rest = url.trim().replace(/^mailto:/i, '').replace(/#.*$/s, '');
+  const q = rest.indexOf('?');
+  const out: MailtoFields = { to: decode(q < 0 ? rest : rest.slice(0, q)), cc: '', bcc: '', subject: '', body: '' };
+  if (q < 0) return out;
+  for (const part of rest.slice(q + 1).split('&')) {
+    const eq = part.indexOf('=');
+    if (eq < 0) continue;
+    const key = decode(part.slice(0, eq)).toLowerCase();
+    const value = decode(part.slice(eq + 1));
+    if (key === 'to' || key === 'cc' || key === 'bcc') out[key] = [out[key], value].filter(Boolean).join(', ');
+    else if (key === 'subject') out.subject = value.replace(/[\r\n]+/g, ' ');
+    else if (key === 'body') out.body = out.body ? `${out.body}\n${value}` : value;
   }
   return out;
 }

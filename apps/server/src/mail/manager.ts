@@ -61,6 +61,8 @@ export function createProvider(
 export class MailManager {
   private entries = new Map<string, Entry>();
   private watchers = new Map<string, Watcher>();
+  /** Postfächer, die auch ohne Benutzer überwacht werden (Abwesenheitsassistent) */
+  private pinned = new Set<string>();
   private sweepTimer: NodeJS.Timeout;
   /** Watcher-Abgleiche nacheinander ausführen (sonst doppelte Watcher bei parallelen Aufrufen) */
   private syncQueue: Promise<void> = Promise.resolve();
@@ -103,6 +105,7 @@ export class MailManager {
     if (w) {
       this.stopWatcher(accountId);
       for (const userId of w.users) await this.ensureWatchers(userId);
+      if (this.pinned.has(accountId)) await this.setPinned(this.pinned);
     }
   }
 
@@ -116,10 +119,23 @@ export class MailManager {
    * interested=false: Benutzer aus allen Watchern austragen.
    */
   syncUser(userId: string, interested: boolean): Promise<void> {
+    return this.enqueue(() => this.syncUserNow(userId, interested));
+  }
+
+  /** Diese Postfächer dauerhaft überwachen, auch wenn niemand online ist; alle übrigen nur bei Bedarf */
+  setPinned(accountIds: Iterable<string>): Promise<void> {
+    const next = new Set(accountIds);
+    return this.enqueue(async () => {
+      this.pinned = next;
+      for (const [id, w] of this.watchers) if (!w.users.size && !next.has(id)) this.stopWatcher(id);
+      const missing = [...next].filter((id) => !this.watchers.has(id));
+      for (const account of missing.length ? await this.accounts.records(missing) : []) await this.startWatcher(account);
+    });
+  }
+
+  private enqueue(task: () => Promise<void>): Promise<void> {
     // Fehler werden protokolliert, nicht weitergereicht: Watcher sind ein Hintergrunddienst
-    this.syncQueue = this.syncQueue
-      .then(() => this.syncUserNow(userId, interested))
-      .catch((err) => this.log.warn({ err, userId }, 'Watcher-Abgleich fehlgeschlagen'));
+    this.syncQueue = this.syncQueue.then(task).catch((err) => this.log.warn({ err }, 'Watcher-Abgleich fehlgeschlagen'));
     return this.syncQueue;
   }
 
@@ -130,27 +146,28 @@ export class MailManager {
     for (const [id, w] of this.watchers) {
       if (w.users.has(userId) && !ids.has(id)) {
         w.users.delete(userId);
-        if (!w.users.size) this.stopWatcher(id);
+        if (!w.users.size && !this.pinned.has(id)) this.stopWatcher(id);
       }
     }
     for (const account of reachable) {
       const existing = this.watchers.get(account.id);
-      if (existing) {
-        existing.users.add(userId);
-        continue;
-      }
-      try {
-        const provider = createProvider(account, await this.accounts.getSecrets(account.id), this.log, { db: this.accounts.db });
-        const watcher: Watcher = { stop: () => undefined, provider, users: new Set([userId]) };
-        this.watchers.set(account.id, watcher);
-        watcher.stop = provider.watch((ev) => {
-          if (ev.type === 'status') watcher.status = ev;
-          return this.onEvent(account, ev);
-        });
-      } catch (err) {
-        this.watchers.delete(account.id);
-        this.log.warn({ err, account: account.id }, 'Watcher konnte nicht gestartet werden');
-      }
+      if (existing) existing.users.add(userId);
+      else await this.startWatcher(account, userId);
+    }
+  }
+
+  private async startWatcher(account: AccountRecord, userId?: string) {
+    try {
+      const provider = createProvider(account, await this.accounts.getSecrets(account.id), this.log, { db: this.accounts.db });
+      const watcher: Watcher = { stop: () => undefined, provider, users: new Set(userId ? [userId] : []) };
+      this.watchers.set(account.id, watcher);
+      watcher.stop = provider.watch((ev) => {
+        if (ev.type === 'status') watcher.status = ev;
+        return this.onEvent(account, ev);
+      });
+    } catch (err) {
+      this.watchers.delete(account.id);
+      this.log.warn({ err, account: account.id }, 'Watcher konnte nicht gestartet werden');
     }
   }
 

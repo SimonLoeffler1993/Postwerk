@@ -7,7 +7,7 @@ import { jmapImportError, jmapSort } from '../src/mail/jmap/provider.js';
 import { mailServerError } from '../src/lib/errors.js';
 import { parseAutoconfigXml } from '../src/mail/autoconfig.js';
 import { isPrivateIp } from '../src/lib/imageProxy.js';
-import { parseAddressList } from '@postwerk/shared';
+import { parseAddressList, parseMailto } from '@postwerk/shared';
 
 describe('Passwörter', () => {
   it('hasht und verifiziert', async () => {
@@ -287,5 +287,39 @@ describe('Adressparser', () => {
       { address: 'b@y.de' },
       { name: 'Max', address: 'm@z.de' },
     ]);
+  });
+});
+
+describe('parseMailto', () => {
+  const empty = { to: '', cc: '', bcc: '', subject: '', body: '' };
+
+  it('liest Empfänger, Betreff und Text', () => {
+    expect(parseMailto('mailto:a@b.de?subject=Gr%C3%BC%C3%9Fe&body=Zeile%201%0D%0AZeile%202')).toEqual({
+      ...empty,
+      to: 'a@b.de',
+      subject: 'Grüße',
+      body: 'Zeile 1\r\nZeile 2',
+    });
+  });
+
+  it('sammelt mehrere Empfänger, auch aus to=', () => {
+    const m = parseMailto('MAILTO:a@b.de,c@d.de?To=e@f.de&CC=g@h.de&bcc=i@j.de&cc=k@l.de');
+    expect(parseAddressList(m.to).map((a) => a.address)).toEqual(['a@b.de', 'c@d.de', 'e@f.de']);
+    expect(parseAddressList(m.cc).map((a) => a.address)).toEqual(['g@h.de', 'k@l.de']);
+    expect(m.bcc).toBe('i@j.de');
+    expect(parseMailto('mailto:?to=a@b.de').to).toBe('a@b.de');
+  });
+
+  it('behält + und verkraftet kaputte Kodierung', () => {
+    expect(parseMailto('mailto:a+tag@b.de?subject=1+1')).toEqual({ ...empty, to: 'a+tag@b.de', subject: '1+1' });
+    expect(parseMailto('mailto:a@b.de?subject=100%').subject).toBe('100%');
+  });
+
+  it('ignoriert unbekannte Felder und Umbrüche im Betreff', () => {
+    expect(parseMailto('mailto:a@b.de?attach=/etc/passwd&subject=x%0D%0ABcc:%20y@z.de')).toEqual({
+      ...empty,
+      to: 'a@b.de',
+      subject: 'x Bcc: y@z.de',
+    });
   });
 });

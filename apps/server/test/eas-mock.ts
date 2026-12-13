@@ -19,6 +19,7 @@ export interface MockMessage {
   verb: number;
   mime: string;
   hasAttachment: boolean;
+  cc?: string;
 }
 
 interface MockFolder {
@@ -70,6 +71,10 @@ export class MockEasServer {
   tempKey = '1307199584';
   provisionCount = 0;
   commands: string[] = [];
+  /** false = Server ohne Search-Befehl */
+  searchSupported = true;
+  /** letzte Suchanfrage (FreeText) */
+  lastSearch = '';
 
   private hierarchyKey = '';
   private hierarchyStates = new Map<string, Map<string, string>>();
@@ -113,7 +118,7 @@ export class MockEasServer {
 
   /* ---------------- Testhelfer ---------------- */
 
-  deliver(folder: string, m: { subject: string; from?: string; to?: string; date?: string; body?: string; attachment?: { name: string; content: string }; read?: boolean }) {
+  deliver(folder: string, m: { subject: string; from?: string; to?: string; cc?: string; date?: string; body?: string; attachment?: { name: string; content: string }; read?: boolean }) {
     const id = `${folder}:${this.nextId++}`;
     const msg: MockMessage = {
       id,
@@ -127,6 +132,7 @@ export class MockEasServer {
       verb: 0,
       mime: '',
       hasAttachment: !!m.attachment,
+      cc: m.cc,
     };
     msg.mime = mimeOf({ ...msg, body: m.body, attachment: m.attachment });
     this.messages.set(id, msg);
@@ -186,6 +192,8 @@ export class MockEasServer {
         return this.folderChange(cmd, b!);
       case 'Sync':
         return this.sync(b!);
+      case 'Search':
+        return this.search(b!);
       case 'ItemOperations':
         return this.itemOps(b!);
       case 'MoveItems':
@@ -290,11 +298,12 @@ export class MockEasServer {
     return el(tag, el('FolderHierarchy:Status', 1), el('FolderHierarchy:SyncKey', this.newHierarchyKey()), serverId && el('FolderHierarchy:ServerId', serverId));
   }
 
-  private appData(m: MockMessage, withBody: boolean) {
+  private appData(m: MockMessage, withBody: boolean, tag = 'AirSync:ApplicationData') {
     const preview = m.mime.split('\r\n\r\n').slice(1).join('\n').replace(/--BOUNDARY42[\s\S]*?\r\n\r\n/, '').slice(0, 255);
     return el(
-      'AirSync:ApplicationData',
+      tag,
       el('Email:To', m.to),
+      m.cc ? el('Email:Cc', m.cc) : null,
       el('Email:From', m.from),
       el('Email:Subject', m.subject),
       el('Email:DateReceived', m.date),
@@ -425,9 +434,45 @@ export class MockEasServer {
     );
   }
 
+  /** Volltextsuche: alle Wörter müssen irgendwo in der Nachricht stehen; Treffer ohne ServerId wie bei Exchange */
+  private search(b: WNode): WNode {
+    if (!this.searchSupported) return el('Search:Search', el('Search:Status', 3));
+    const store = child(b, 'Search:Store');
+    const q = child(store, 'Search:Query', 'Search:And');
+    const folder = text(q, 'AirSync:CollectionId');
+    this.lastSearch = text(q, 'Search:FreeText') ?? '';
+    const words = [...this.lastSearch.matchAll(/"([^"]+)"|\S+/g)].map((m) => (m[1] ?? m[0]).toLowerCase());
+    const [from, to] = (text(store, 'Search:Options', 'Search:Range') ?? '0-99').split('-').map(Number);
+    const after = text(q, 'Search:GreaterThan', 'Search:Value');
+    const before = text(q, 'Search:LessThan', 'Search:Value');
+    const hits = [...this.messages.values()]
+      .filter((m) => !folder || m.folder === folder)
+      .filter((m) => words.every((w) => `${m.mime}\n${m.cc ?? ''}`.toLowerCase().includes(w)))
+      .filter((m) => (!after || m.date > after) && (!before || m.date < before))
+      .sort((x, y) => y.date.localeCompare(x.date));
+    const page = hits.slice(from, to + 1);
+    return el(
+      'Search:Search',
+      el('Search:Status', 1),
+      el(
+        'Search:Response',
+        el(
+          'Search:Store',
+          el('Search:Status', 1),
+          page.length
+            ? page.map((m) =>
+                el('Search:Result', el('AirSync:Class', 'Email'), el('Search:LongId', `long-${m.id}`), el('AirSync:CollectionId', m.folder), this.appData(m, true, 'Search:Properties')),
+              )
+            : el('Search:Result'),
+          page.length ? [el('Search:Range', `${from}-${from + page.length - 1}`), el('Search:Total', hits.length)] : null,
+        ),
+      ),
+    );
+  }
+
   private itemOps(b: WNode): WNode {
     const f = child(b, 'ItemOperations:Fetch')!;
-    const sid = text(f, 'AirSync:ServerId')!;
+    const sid = text(f, 'AirSync:ServerId') ?? text(f, 'Search:LongId')!.replace(/^long-/, '');
     const m = this.messages.get(sid);
     if (!m) {
       return el('ItemOperations:ItemOperations', el('ItemOperations:Status', 1), el('ItemOperations:Response', el('ItemOperations:Fetch', el('ItemOperations:Status', 6))));

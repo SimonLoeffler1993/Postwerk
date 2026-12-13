@@ -194,6 +194,7 @@ export async function buildApp(db: Db, opts: { logger?: boolean } = {}): Promise
   app.addHook('onClose', async () => {
     clearInterval(cleanup);
     ctx.hub.closeAll();
+    await ctx.autoReply.stop();
     await ctx.manager.shutdown();
   });
 

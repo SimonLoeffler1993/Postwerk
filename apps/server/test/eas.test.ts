@@ -190,6 +190,11 @@ describe('ActiveSync-Provider gegen Mock-Server', () => {
 
     await p.setFlags([m.id], { flagged: false });
     expect(serverMsg.flagged).toBe(false);
+
+    await p.setFlags([m.id], { seen: false });
+    expect(serverMsg.read).toBe(false);
+    expect((await p.listMessages('1', { offset: 0, limit: 1 })).items[0]).toMatchObject({ id: m.id, seen: false });
+    await p.setFlags([m.id], { seen: true });
   });
 
   it('übernimmt Änderungen, die auf dem Server passieren', async () => {
@@ -238,7 +243,7 @@ describe('ActiveSync-Provider gegen Mock-Server', () => {
 
   it('verschickt Lesebestätigungen ohne Ablage und merkt sich $MDNSent lokal', async () => {
     const before = mock.inFolder('4').length;
-    await p.sendMdn(Buffer.from('From: u@example.org\r\nTo: a@example.org\r\nSubject: Lesebestätigung\r\n\r\nx'), 'u@example.org', 'a@example.org');
+    await p.sendRaw(Buffer.from('From: u@example.org\r\nTo: a@example.org\r\nSubject: Lesebestätigung\r\n\r\nx'), 'u@example.org', 'a@example.org');
     expect(mock.sent.at(-1)).toMatchObject({ cmd: 'SendMail' });
     expect(mock.inFolder('4')).toHaveLength(before);
 

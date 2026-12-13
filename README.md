@@ -22,11 +22,12 @@ Die Oberfläche orientiert sich an bekannten Office-Programmen (Menüband, Ordne
 - **PWA:** installierbar auf Desktop und Smartphone, Offline-App-Shell
 - **Mail:**
   - Ordnerbaum mit Ungelesen-Zählern, Favoriten
-  - Suche, Filter (Ungelesen/Gekennzeichnet)
+  - Suche im Ordner, im ganzen Postfach oder über alle Postfächer, mit Suchfiltern ([mehr](#suche)); Filter (Ungelesen/Gekennzeichnet)
   - Mehrfachauswahl, Drag & Drop zum Verschieben, Kontextmenüs
   - Verfassen mit Rich-Text, Anhängen (Drag & Drop, eingefügte Bilder) und Entwürfen (Auto-Speichern)
   - Große Anhänge als Nextcloud-Freigabelink, mit Ablaufdatum, Passwort und Leserechten ([mehr](#nextcloud-freigaben))
   - Identitäten und mehrere Signaturen pro Postfach, mit Standard-Signatur und Auswahl beim Verfassen
+  - Abwesenheitsassistent pro Postfach, unabhängig vom Mailserver ([mehr](#abwesenheitsassistent))
   - Antworten, Allen antworten, Weiterleiten (inkl. Anhänge)
 - **Kalender & Kontakte** aus der eigenen Nextcloud und beliebigen CalDAV-/CardDAV-Servern ([mehr](#kalender--kontakte)):
   - Monats-, Wochen-, Tages- und Listenansicht, Serientermine, Erinnerungen
@@ -198,6 +199,22 @@ Neue Mails und Push-Benachrichtigungen erreichen alle Mitglieder. Postwerk hält
 - **JMAP:** Weitere Mail-Konten der Session (`isPersonal: false`) erscheinen als eigener Ordnerbaum.
   Verschieben zwischen eigenem und freigegebenem Konto ist möglich.
 
+## Abwesenheitsassistent
+
+Der Besitzer eines Postfachs richtet die Abwesenheitsnotiz in dessen Einstellungen (*Einstellungen → Postfächer*) ein:
+Text, optional Betreff, Beginn und Ende. Postwerk antwortet selbst, bei IMAP, JMAP und ActiveSync gleich.
+Niemand muss angemeldet sein, nur der Container muss laufen. Nach einem Neustart werden zwischenzeitlich
+eingegangene Mails nachträglich beantwortet, solange die Abwesenheit noch läuft.
+
+- Jeder Absender bekommt **eine Antwort pro Abwesenheit**. Wiedereinschalten oder ein anderer Beginn zählt als neue Abwesenheit.
+- Mails von vor dem Einschalten bleiben unbeantwortet.
+- Keine Antwort bekommen Newsletter, Verteiler, automatische Mails, `noreply`-Adressen, erkannter Spam und Absender mit
+  fehlgeschlagener DMARC-Prüfung.
+- Eine Adresse des Postfachs muss in *An* oder *Cc* stehen. **Aliasse** deshalb als Identität anlegen.
+- Die Antworten liegen nicht in „Gesendet“.
+
+Eine Abwesenheitsnotiz auf dem Mailserver (Sieve, Exchange) sollte ausgeschaltet sein, sonst antworten beide.
+
 ## Nextcloud-Freigaben
 
 Jeder Benutzer kann unter **Einstellungen → Nextcloud** seine Nextcloud verbinden. Die Anmeldung läuft über den
@@ -268,16 +285,54 @@ Postwerk spricht ActiveSync als Client: Protokollversion 16.1, 16.0, 14.1 oder 1
 - **Entwürfe** werden erst ab ActiveSync 16 auf dem Server gespeichert. Bei 14.x ist „Entwurf speichern“ ausgeblendet.
 - **Geräte-Richtlinien:** Postwerk meldet sich als Gerät „Postwerk“ an und bestätigt die Richtlinien des Servers,
   setzt sie aber nicht um. Fernlöschen wird ignoriert. Erfordert der Server eine Gerätefreigabe, muss ein Admin sie dort erteilen.
-- **Cache:** Nachrichtenlisten liegen in der Postwerk-Datenbank zwischen (`eas_*`-Tabellen). Die Suche läuft über diesen Cache.
+- **Cache:** Nachrichtenlisten liegen in der Postwerk-Datenbank zwischen (`eas_*`-Tabellen).
+  Die Suche fragt zusätzlich den Server (Volltext, höchstens 300 Treffer). Unterstützt er das nicht, durchsucht Postwerk
+  nur diesen Cache (Betreff, Absender, Empfänger, Textanfang) und weist darauf hin.
   Beim ersten Öffnen großer Ordner werden ältere Nachrichten beim Blättern nachgeladen.
+
+## Suche
+
+Das Suchfeld durchsucht zunächst den geöffneten Ordner. Über der Trefferliste lässt sich der Bereich auf das ganze Postfach
+oder alle Postfächer erweitern. Papierkorb und Spam bleiben dabei außen vor. Gibt es keine Treffer, kannst du sie zusätzlich
+durchsuchen.
+
+Mehrere Wörter müssen alle vorkommen, die Reihenfolge ist egal. `"offene Rechnung"` in Anführungszeichen sucht die genaue
+Wortfolge. Die Suchfilter (Regler-Symbol im Suchfeld) gibt es auch als Text:
+
+| Filter | Bedeutung |
+| --- | --- |
+| `von:anna` | Absender |
+| `an:bernd` | Empfänger (An oder Cc) |
+| `betreff:"Angebot 42"` | Betreff |
+| `hat:anhang` | nur mit Anhang |
+| `seit:2026-01-31`, `bis:31.12.2026` | Zeitraum, beide Tage eingeschlossen |
+
+Die englischen Namen `from:`, `to:`, `subject:`, `has:attachment`, `since:` und `until:` funktionieren ebenfalls.
+
+- **IMAP** durchsucht Ordner für Ordner. Bei vielen großen Ordnern dauert das, besonders mit `hat:anhang`.
+- **JMAP und ActiveSync** nutzen den Suchindex des Mailservers. Er entscheidet, ob auch Wortteile gefunden werden.
+- Ordnerübergreifend lassen sich höchstens 1000 Treffer durchblättern.
 
 ## Als App installieren
 
-- **Desktop (Chrome/Edge):** Installieren-Symbol in der Adressleiste oder *Einstellungen → Benachrichtigungen → Jetzt installieren*
+- **Desktop (Chrome/Edge):** Installieren-Symbol in der Adressleiste oder *Einstellungen → App installieren → Jetzt installieren*
 - **Android:** Browser-Menü → *App installieren*
 - **iOS/iPadOS (ab 16.4):** Teilen → *Zum Home-Bildschirm*. Push funktioniert dort nur in der installierten App.
 
 Danach unter *Einstellungen → Benachrichtigungen* Push auf dem jeweiligen Gerät aktivieren.
+
+### E-Mail-Links (`mailto:`) mit Postwerk öffnen
+
+Die Installation allein macht Postwerk nicht zum Standard-Mailprogramm. Das musst du im Betriebssystem einmal selbst einstellen:
+
+- **Windows:** *Einstellungen → Apps → Standard-Apps*, nach `mailto` suchen und Postwerk wählen
+- **macOS:** in Apple Mail *Mail → Einstellungen → Allgemein → Standard-E-Mail-Programm*
+- **Linux:** Standard-Anwendungen der Desktop-Umgebung, oder im Terminal
+  `xdg-mime default NAME.desktop x-scheme-handler/mailto` (die Datei der App liegt in `~/.local/share/applications`)
+- **Android/iOS:** für installierte Web-Apps nicht möglich
+
+Steht Postwerk nicht zur Auswahl, die App deinstallieren und neu installieren. Ohne Installation lässt sich Postwerk unter
+*Einstellungen → App installieren* auch nur im Browser für E-Mail-Links anmelden (Chrome, Edge, Firefox am Desktop, nur über HTTPS).
 
 ## Entwicklung
 

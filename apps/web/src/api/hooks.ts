@@ -9,6 +9,8 @@ import {
 } from '@tanstack/react-query';
 import type {
   AccountDTO,
+  AutoReplyDTO,
+  AutoReplyInput,
   AddressbookDTO,
   CalendarDTO,
   ContactDTO,
@@ -48,6 +50,7 @@ export const keys = {
   setup: ['setup'] as const,
   me: ['me'] as const,
   accounts: ['accounts'] as const,
+  autoReply: (accountId: string) => ['autoReply', accountId] as const,
   mailboxes: (accountId: string) => ['mailboxes', accountId] as const,
   messages: (accountId: string, mailboxId?: string, filter?: ListFilter, q?: string, sort?: MessageSort) =>
     ['messages', accountId, mailboxId, filter, q, sort && `${sort.field}:${sort.dir}`].filter((x) => x !== undefined),
@@ -65,6 +68,9 @@ export const keys = {
   invitation: (accountId: string, messageId: string) => ['invitation', accountId, messageId] as const,
   snippets: ['snippets'] as const,
 };
+
+/** Ergebnisse der ordnerübergreifenden Suche */
+export const SEARCH_KEY = ['search'] as const;
 
 const acc = (id: string) => `/api/accounts/${encodeURIComponent(id)}`;
 
@@ -111,6 +117,12 @@ export function useMailboxes(accountId: string | undefined) {
   return useQuery({ ...mailboxesQuery(accountId ?? ''), enabled: !!accountId });
 }
 
+/** Ordner mehrerer Postfächer: Postfach-ID → Ordner-ID → Ordner */
+export function useMailboxMap(accountIds: string[]) {
+  const results = useQueries({ queries: accountIds.map(mailboxesQuery) });
+  return new Map(accountIds.map((id, i) => [id, new Map(results[i]?.data?.map((m) => [m.id, m]))]));
+}
+
 /** Posteingänge aller Postfächer (eigene und Team-Postfächer) für „Alle Posteingänge“ */
 export function useAllInboxes(enabled = true) {
   const { data: accounts } = useAccounts(enabled);
@@ -123,7 +135,6 @@ export function useAllInboxes(enabled = true) {
   return { inboxes, pending: !accounts || results.some((r) => r.isPending) };
 }
 
-/** Gemeinsame Liste aller Posteingänge; Einträge tragen accountId */
 /** Filter und Sortierung als Query-Parameter */
 function listParams(params: URLSearchParams, filter: ListFilter, q: string, sort: MessageSort) {
   if (q) params.set('q', q);
@@ -136,6 +147,7 @@ function listParams(params: URLSearchParams, filter: ListFilter, q: string, sort
   return params;
 }
 
+/** Gemeinsame Liste aller Posteingänge; Einträge tragen accountId */
 export function useUnifiedInbox(enabled: boolean, filter: ListFilter = 'all', q = '', sort: MessageSort = DEFAULT_MESSAGE_SORT) {
   const { inboxes, pending } = useAllInboxes(enabled);
   const srcs = inboxes.map((x) => `${x.account.id}:${x.inbox.id}`);
@@ -143,11 +155,13 @@ export function useUnifiedInbox(enabled: boolean, filter: ListFilter = 'all', q 
     queryKey: [...keys.messages(ALL_ACCOUNTS, UNIFIED_INBOX, filter, q, sort), srcs.join('|')],
     enabled: enabled && !pending && srcs.length > 0,
     initialPageParam: 0,
-    queryFn: ({ pageParam, signal }) => {
+    queryFn: async ({ client, pageParam, signal }) => {
       const params = new URLSearchParams({ offset: String(pageParam), limit: String(PAGE_SIZE) });
       for (const s of srcs) params.append('src', s);
       listParams(params, filter, q, sort);
-      return api.get<UnifiedMessageListDTO>(`/api/messages/unified?${params}`, { signal });
+      const list = await api.get<UnifiedMessageListDTO>(`/api/messages/unified?${params}`, { signal });
+      syncOpenedFlags(client, list.items);
+      return list;
     },
     getNextPageParam: (last) => {
       const next = last.offset + last.items.length;
@@ -163,14 +177,51 @@ export function useMessages(accountId?: string, mailboxId?: string, filter: List
     queryKey: keys.messages(accountId ?? '', mailboxId ?? '', filter, q, sort),
     enabled: !!accountId && !!mailboxId,
     initialPageParam: 0,
-    queryFn: ({ pageParam, signal }) => {
+    queryFn: async ({ client, pageParam, signal }) => {
       const params = new URLSearchParams({ mailbox: mailboxId!, offset: String(pageParam), limit: String(PAGE_SIZE) });
       listParams(params, filter, q, sort);
-      return api.get<MessageListDTO>(`${acc(accountId!)}/messages?${params}`, { signal });
+      const list = await api.get<MessageListDTO>(`${acc(accountId!)}/messages?${params}`, { signal });
+      syncOpenedFlags(client, list.items, accountId);
+      return list;
     },
     getNextPageParam: (last) => (last.hasMore ? last.offset + last.items.length : undefined),
     staleTime: 15_000,
     retry: 1,
+  });
+}
+
+/**
+ * Ordnerübergreifende Suche in einem Postfach (accountId) oder in allen (null); Einträge tragen accountId.
+ * Eigener Schlüssel: neue Mails lösen keine erneute Suche über alle Ordner aus.
+ */
+export function useSearch(
+  enabled: boolean,
+  accountId: string | null | undefined,
+  q: string,
+  includeTrash: boolean,
+  filter: ListFilter = 'all',
+  sort: MessageSort = DEFAULT_MESSAGE_SORT,
+) {
+  return useInfiniteQuery({
+    queryKey: [...SEARCH_KEY, accountId ?? ALL_ACCOUNTS, q, includeTrash, filter, `${sort.field}:${sort.dir}`],
+    enabled: enabled && !!q && accountId !== undefined,
+    initialPageParam: 0,
+    queryFn: async ({ client, pageParam, signal }) => {
+      const params = new URLSearchParams({ offset: String(pageParam), limit: String(PAGE_SIZE) });
+      if (accountId) params.set('account', accountId);
+      if (includeTrash) params.set('trash', '1');
+      listParams(params, filter, q, sort);
+      const list = await api.get<UnifiedMessageListDTO>(`/api/messages/search?${params}`, { signal });
+      syncOpenedFlags(client, list.items);
+      return list;
+    },
+    getNextPageParam: (last) => {
+      const next = last.offset + last.items.length;
+      return last.hasMore && last.items.length > 0 && next + PAGE_SIZE <= UNIFIED_MAX ? next : undefined;
+    },
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+    retry: false,
   });
 }
 
@@ -200,7 +251,7 @@ export function useMessageHeaders(accountId: string, messageId: string, enabled:
 
 type ListData = InfiniteData<MessageListDTO, number>;
 
-/** Listen-Caches eines Postfachs plus die gemeinsame Liste (dort nur Einträge dieses Postfachs) */
+/** Listen-Caches eines Postfachs plus gemeinsame Liste und Suche (dort nur Einträge dieses Postfachs) */
 function updateLists(qc: QueryClient, accountId: string, fn: (p: MessageListDTO, hit: (m: MessageSummaryDTO) => boolean) => MessageListDTO, ids: Set<string>) {
   const apply = (unified: boolean) => (data: ListData | undefined) =>
     data
@@ -208,6 +259,7 @@ function updateLists(qc: QueryClient, accountId: string, fn: (p: MessageListDTO,
       : data;
   qc.setQueriesData<ListData>({ queryKey: ['messages', accountId] }, apply(false));
   if (accountId !== ALL_ACCOUNTS) qc.setQueriesData<ListData>({ queryKey: ['messages', ALL_ACCOUNTS] }, apply(true));
+  qc.setQueriesData<ListData>({ queryKey: SEARCH_KEY }, apply(true));
 }
 
 /** Listen eines Postfachs und die gemeinsame Liste neu laden */
@@ -220,6 +272,18 @@ export function patchMessagesInCache(qc: QueryClient, accountId: string, ids: st
   updateLists(qc, accountId, (p, hit) => ({ ...p, items: p.items.map((m) => (hit(m) ? { ...m, ...patch } : m)) }), new Set(ids));
   for (const id of ids) {
     qc.setQueriesData<MessageDTO>({ queryKey: ['message', accountId, id] }, (m) => (m ? { ...m, ...patch } : m));
+  }
+}
+
+/**
+ * Gelesen/Gekennzeichnet aus einer frisch geladenen Liste in bereits geladene Nachrichten übernehmen.
+ * So kommen Änderungen anderer Geräte an, ohne die Nachricht samt Anhängen neu vom Server zu holen.
+ */
+function syncOpenedFlags(qc: QueryClient, items: MessageSummaryDTO[], accountId?: string) {
+  for (const { id, seen, flagged, accountId: own } of items) {
+    qc.setQueriesData<MessageDTO>({ queryKey: keys.message(own ?? accountId ?? '', id) }, (m) =>
+      m && (m.seen !== seen || m.flagged !== flagged) ? { ...m, seen, flagged } : undefined,
+    );
   }
 }
 
@@ -257,6 +321,8 @@ export function useFlagMutation() {
     },
     onError: (_e, v) => {
       invalidateMessages(qc, v.accountId);
+      void qc.invalidateQueries({ queryKey: SEARCH_KEY });
+      for (const id of v.ids) void qc.invalidateQueries({ queryKey: keys.message(v.accountId, id) });
     },
   });
 }
@@ -269,6 +335,7 @@ export function useMoveMutation() {
     onMutate: (v) => removeMessagesFromCache(qc, v.accountId, v.ids),
     onSettled: (_d, _e, v) => {
       invalidateMessages(qc, v.accountId);
+      void qc.invalidateQueries({ queryKey: SEARCH_KEY });
       void qc.invalidateQueries({ queryKey: keys.mailboxes(v.accountId) });
     },
   });
@@ -282,6 +349,7 @@ export function useDeleteMutation() {
     onMutate: (v) => removeMessagesFromCache(qc, v.accountId, v.ids),
     onSettled: (_d, _e, v) => {
       invalidateMessages(qc, v.accountId);
+      void qc.invalidateQueries({ queryKey: SEARCH_KEY });
       void qc.invalidateQueries({ queryKey: keys.mailboxes(v.accountId) });
     },
   });
@@ -299,6 +367,28 @@ export function usePrefsMutation() {
 }
 
 export const accountUrl = acc;
+
+/* ------------------------ Abwesenheitsassistent ------------------------ */
+
+const fetchAutoReply = (accountId: string) => api.get<AutoReplyDTO>(`${acc(accountId)}/auto-reply`);
+
+export function useAutoReply(accountId: string) {
+  // immer frisch: die Zahl der benachrichtigten Absender ändert sich im Hintergrund
+  return useQuery({ queryKey: keys.autoReply(accountId), queryFn: () => fetchAutoReply(accountId), staleTime: 0 });
+}
+
+export function useSaveAutoReply(accountId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    /** null = ausschalten, übrige Einstellungen behalten */
+    mutationFn: async (input: AutoReplyInput | null) =>
+      api.put<AutoReplyDTO>(`${acc(accountId)}/auto-reply`, input ?? { ...(await fetchAutoReply(accountId)), enabled: false }),
+    onSuccess: (data) => {
+      qc.setQueryData(keys.autoReply(accountId), data);
+      return qc.invalidateQueries({ queryKey: keys.accounts });
+    },
+  });
+}
 
 /* ------------------------------ Nextcloud ------------------------------ */
 

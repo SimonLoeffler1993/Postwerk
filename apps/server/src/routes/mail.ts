@@ -6,13 +6,17 @@ import {
   draftSchema,
   flagsSchema,
   mdnSchema,
+  isEmptySearch,
   MESSAGE_SORT_FIELDS,
   moveSchema,
+  parseSearch,
+  SEARCH_MAX_LENGTH,
   UNIFIED_MAX,
   type AccountAccess,
   type DraftInput,
   type HeaderAnalysisDTO,
   type MessageDTO,
+  type UnifiedMessageListDTO,
 } from '@postwerk/shared';
 import { authGuard, requireUser, type AppContext } from '../context.js';
 import { parse } from '../lib/validate.js';
@@ -24,7 +28,7 @@ import type { NextcloudService } from '../services/nextcloud/index.js';
 import { findCalendarPart } from '../services/nextcloud/invitations.js';
 import { cloudLinksHtml, cloudPlaceholderHtml, insertCloudBlock } from '../services/nextcloud/linkBlock.js';
 import { config } from '../config.js';
-import { buildMdn, wrapHtml } from '../mail/mime.js';
+import { addressedIdentity, buildMdn, inlineDataImages, wrapHtml } from '../mail/mime.js';
 import { analyzeHeaders } from '../mail/header-analysis.js';
 import { mergeLists } from '../mail/unified.js';
 
@@ -96,7 +100,7 @@ export default async function mailRoutes(
     mailbox: z.string().min(1),
     offset: z.coerce.number().int().min(0).default(0),
     limit: z.coerce.number().int().min(1).max(200).default(50),
-    q: z.string().trim().max(200).optional(),
+    q: z.string().trim().max(SEARCH_MAX_LENGTH).optional(),
     unread: z.enum(['0', '1']).optional(),
     flagged: z.enum(['0', '1']).optional(),
     sort: z.enum(MESSAGE_SORT_FIELDS).default('date'),
@@ -154,6 +158,63 @@ export default async function mailRoutes(
       q.offset,
       q.limit,
       { field: q.sort, dir: q.dir },
+    );
+  });
+
+  /** Ordnerübergreifende Suche: in den Postfächern `account` (mehrfach), ohne Angabe in allen zugänglichen */
+  const searchQuery = unifiedQuery.omit({ src: true }).extend({
+    q: z.string().trim().min(1).max(SEARCH_MAX_LENGTH),
+    account: z
+      .union([z.string(), z.array(z.string())])
+      .transform((v) => (Array.isArray(v) ? v : [v]))
+      .pipe(z.array(z.string().min(1)).max(50))
+      .optional(),
+    trash: z.enum(['0', '1']).optional(),
+  });
+
+  app.get('/api/messages/search', async (req, reply) => {
+    const user = requireUser(req);
+    const q = parse(searchQuery, req.query);
+    if (q.offset + q.limit > UNIFIED_MAX) throw badRequest(`Die Suche reicht höchstens ${UNIFIED_MAX} Treffer zurück`);
+    if (isEmptySearch(parseSearch(q.q))) return mergeLists([], q.offset, q.limit);
+    const accountIds = [...new Set(q.account ?? (await ctx.accounts.listRecords(user.id)).map((a) => a.id))];
+    // Tippt der Benutzer weiter, bricht der Browser die Anfrage ab – dann nicht weitersuchen
+    const abort = new AbortController();
+    reply.raw.on('close', () => abort.abort());
+    const sort = { field: q.sort, dir: q.dir };
+    const search = async (accountId: string, offset: number, limit: number) =>
+      (await ctx.manager.get(user.id, accountId)).searchMessages({
+        offset,
+        limit,
+        search: q.q,
+        unreadOnly: q.unread === '1',
+        flaggedOnly: q.flagged === '1',
+        sort,
+        includeTrash: q.trash === '1',
+        signal: abort.signal,
+      });
+    // Nur ein Postfach: direkt blättern und den eigentlichen Fehler zeigen statt einer leeren Liste
+    if (accountIds.length === 1) {
+      const [accountId] = accountIds;
+      const r = await run(() => search(accountId, q.offset, q.limit));
+      return {
+        ...r,
+        items: r.items.map((m) => ({ ...m, accountId })),
+        failed: [],
+        ...(r.incomplete ? { incompleteAccounts: [accountId] } : {}),
+      } satisfies UnifiedMessageListDTO;
+    }
+    const results = await Promise.allSettled(accountIds.map((id) => search(id, 0, q.offset + q.limit)));
+    results.forEach((r, i) => {
+      if (r.status === 'rejected' && !abort.signal.aborted && !(r.reason instanceof HttpError)) {
+        req.log.warn({ err: r.reason, accountId: accountIds[i] }, 'Suche: Postfach nicht erreichbar');
+      }
+    });
+    return mergeLists(
+      accountIds.map((accountId, i) => ({ accountId, result: results[i] })),
+      q.offset,
+      q.limit,
+      sort,
     );
   });
 
@@ -268,12 +329,11 @@ export default async function mailRoutes(
         // Absender: die Identität, an die die Nachricht ging – sonst die Standard-Identität
         const account = await ctx.accounts.getRecord(user.id, accountId, 'full');
         const identities = await ctx.accounts.identities(accountId);
-        const recipients = new Set([...parsed.to, ...parsed.cc].map((a) => a.address.toLowerCase()));
-        const identity = identities.find((i) => recipients.has(i.email.toLowerCase())) ?? identities[0];
+        const identity = addressedIdentity(identities, parsed) ?? identities[0];
         const from = identity ? { name: identity.name || undefined, address: identity.email } : { address: account.email };
         const prefs = await ctx.users.getPrefs(user.id);
         const raw = await buildMdn({ original: parsed, from, to: parsed.mdnRequestedBy, automatic: !!automatic, language: prefs.language });
-        await run(() => p.sendMdn(raw, from.address, parsed.mdnRequestedBy!.address));
+        await run(() => p.sendRaw(raw, from.address, parsed.mdnRequestedBy!.address));
       }
       await run(() => p.markMdnSent(messageId));
       await notifyChanged(req);
@@ -332,19 +392,10 @@ export default async function mailRoutes(
       }
     }
     // Eingebettete Bilder (data:-URIs aus dem Editor) als CID-Anhänge versenden
-    let html = d.html;
-    let n = 0;
-    html = html.replace(/src="data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)"/gi, (_m, type: string, b64: string) => {
-      const cid = `img${++n}.${Date.now()}@postwerk`;
-      attachments.push({
-        filename: `bild-${n}.${type.split('/')[1].replace('jpeg', 'jpg').replace(/\+.*/, '')}`,
-        contentType: type,
-        content: Buffer.from(b64, 'base64'),
-        cid,
-        inline: true,
-      });
-      return `src="cid:${cid}"`;
-    });
+    const embedded = inlineDataImages(d.html);
+    let html = embedded.html;
+    let n = embedded.attachments.length;
+    attachments.push(...embedded.attachments);
     // Bilder aus vorhandenen Nachrichten (wieder geöffneter Entwurf, Zitat beim Antworten/Weiterleiten)
     // stehen als Postwerk-URL im Text – Empfänger und andere Programme können die nicht laden
     const ownPrefix = `/api/accounts/${encodeURIComponent(req.params.accountId)}/messages/`;

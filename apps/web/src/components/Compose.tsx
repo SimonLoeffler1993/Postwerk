@@ -272,10 +272,11 @@ export function Compose({ state }: { state: ComposeState }) {
     if (!src) {
       return {
         to: state.to ? parseAddressList(state.to) : [],
-        cc: [] as AddressDTO[],
-        bcc: [] as AddressDTO[],
-        subject: '',
-        html: `<p></p>${sig}`,
+        cc: state.cc ? parseAddressList(state.cc) : [],
+        bcc: state.bcc ? parseAddressList(state.bcc) : [],
+        subject: state.subject ?? '',
+        // Text aus einem mailto:-Link ist fremd und darf kein HTML einschleusen
+        html: `<p>${escapeHtml(state.body ?? '').replace(/\r\n|\r|\n/g, '<br>')}</p>${sig}`,
         forward: [] as AttachmentDTO[],
       };
     }
