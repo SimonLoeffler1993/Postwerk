@@ -32,6 +32,7 @@ export default async function userRoutes(app: FastifyInstance, { ctx }: { ctx: A
     await ctx.manager.stopWatchers(req.params.id);
     ctx.hub.closeUser(req.params.id);
     await ctx.users.delete(req.params.id);
+    await ctx.autoReply.refresh();
     affected.delete(req.params.id);
     await ctx.accessChanged(affected);
     return { ok: true };

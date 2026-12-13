@@ -27,6 +27,7 @@ Die Oberfläche orientiert sich an bekannten Office-Programmen (Menüband, Ordne
   - Verfassen mit Rich-Text, Anhängen (Drag & Drop, eingefügte Bilder) und Entwürfen (Auto-Speichern)
   - Große Anhänge als Nextcloud-Freigabelink, mit Ablaufdatum, Passwort und Leserechten ([mehr](#nextcloud-freigaben))
   - Identitäten und mehrere Signaturen pro Postfach, mit Standard-Signatur und Auswahl beim Verfassen
+  - Abwesenheitsassistent pro Postfach, unabhängig vom Mailserver ([mehr](#abwesenheitsassistent))
   - Antworten, Allen antworten, Weiterleiten (inkl. Anhänge)
 - **Kalender & Kontakte** aus der eigenen Nextcloud und beliebigen CalDAV-/CardDAV-Servern ([mehr](#kalender--kontakte)):
   - Monats-, Wochen-, Tages- und Listenansicht, Serientermine, Erinnerungen
@@ -197,6 +198,22 @@ Neue Mails und Push-Benachrichtigungen erreichen alle Mitglieder. Postwerk hält
   Unterstützt der Server ACL (RFC 4314), werden Ordner ohne Schreibrecht als schreibgeschützt markiert.
 - **JMAP:** Weitere Mail-Konten der Session (`isPersonal: false`) erscheinen als eigener Ordnerbaum.
   Verschieben zwischen eigenem und freigegebenem Konto ist möglich.
+
+## Abwesenheitsassistent
+
+Der Besitzer eines Postfachs richtet die Abwesenheitsnotiz in dessen Einstellungen (*Einstellungen → Postfächer*) ein:
+Text, optional Betreff, Beginn und Ende. Postwerk antwortet selbst, bei IMAP, JMAP und ActiveSync gleich.
+Niemand muss angemeldet sein, nur der Container muss laufen. Nach einem Neustart werden zwischenzeitlich
+eingegangene Mails nachträglich beantwortet, solange die Abwesenheit noch läuft.
+
+- Jeder Absender bekommt **eine Antwort pro Abwesenheit**. Wiedereinschalten oder ein anderer Beginn zählt als neue Abwesenheit.
+- Mails von vor dem Einschalten bleiben unbeantwortet.
+- Keine Antwort bekommen Newsletter, Verteiler, automatische Mails, `noreply`-Adressen, erkannter Spam und Absender mit
+  fehlgeschlagener DMARC-Prüfung.
+- Eine Adresse des Postfachs muss in *An* oder *Cc* stehen. **Aliasse** deshalb als Identität anlegen.
+- Die Antworten liegen nicht in „Gesendet“.
+
+Eine Abwesenheitsnotiz auf dem Mailserver (Sieve, Exchange) sollte ausgeschaltet sein, sonst antworten beide.
 
 ## Nextcloud-Freigaben
 

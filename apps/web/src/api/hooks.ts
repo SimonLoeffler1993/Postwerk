@@ -9,6 +9,8 @@ import {
 } from '@tanstack/react-query';
 import type {
   AccountDTO,
+  AutoReplyDTO,
+  AutoReplyInput,
   AddressbookDTO,
   CalendarDTO,
   ContactDTO,
@@ -48,6 +50,7 @@ export const keys = {
   setup: ['setup'] as const,
   me: ['me'] as const,
   accounts: ['accounts'] as const,
+  autoReply: (accountId: string) => ['autoReply', accountId] as const,
   mailboxes: (accountId: string) => ['mailboxes', accountId] as const,
   messages: (accountId: string, mailboxId?: string, filter?: ListFilter, q?: string, sort?: MessageSort) =>
     ['messages', accountId, mailboxId, filter, q, sort && `${sort.field}:${sort.dir}`].filter((x) => x !== undefined),
@@ -299,6 +302,28 @@ export function usePrefsMutation() {
 }
 
 export const accountUrl = acc;
+
+/* ------------------------ Abwesenheitsassistent ------------------------ */
+
+const fetchAutoReply = (accountId: string) => api.get<AutoReplyDTO>(`${acc(accountId)}/auto-reply`);
+
+export function useAutoReply(accountId: string) {
+  // immer frisch: die Zahl der benachrichtigten Absender ändert sich im Hintergrund
+  return useQuery({ queryKey: keys.autoReply(accountId), queryFn: () => fetchAutoReply(accountId), staleTime: 0 });
+}
+
+export function useSaveAutoReply(accountId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    /** null = ausschalten, übrige Einstellungen behalten */
+    mutationFn: async (input: AutoReplyInput | null) =>
+      api.put<AutoReplyDTO>(`${acc(accountId)}/auto-reply`, input ?? { ...(await fetchAutoReply(accountId)), enabled: false }),
+    onSuccess: (data) => {
+      qc.setQueryData(keys.autoReply(accountId), data);
+      return qc.invalidateQueries({ queryKey: keys.accounts });
+    },
+  });
+}
 
 /* ------------------------------ Nextcloud ------------------------------ */
 

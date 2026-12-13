@@ -80,6 +80,7 @@ model Account {
   easState   EasState?
   easFolders EasFolder[]
   easItems   EasItem[]
+  autoReply  AutoReply?
 
   @@index([userId], map: "idx_accounts_user")
   @@map("accounts")
@@ -118,6 +119,37 @@ model Signature {
 
   @@index([accountId])
   @@map("signatures")
+}
+
+/// Abwesenheitsassistent eines Postfachs
+model AutoReply {
+  accountId   String    @id @map("account_id")
+  enabled     Boolean   @default(false)
+  /// null = sofort bzw. unbegrenzt
+  startsAt    DateTime? @map("starts_at")
+  endsAt      DateTime? @map("ends_at")
+  subject     String    @default("")
+  html        String    @default("")
+  /// Beginn der laufenden Abwesenheit: ältere Mails werden nie beantwortet
+  activatedAt DateTime  @default(now()) @map("activated_at")
+
+  account Account        @relation(fields: [accountId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  log     AutoReplyLog[]
+
+  @@map("auto_replies")
+}
+
+/// Absender, die in der laufenden Abwesenheit schon eine Antwort bekommen haben
+model AutoReplyLog {
+  accountId String   @map("account_id")
+  /// kleingeschrieben
+  address   String
+  repliedAt DateTime @default(now()) @map("replied_at")
+
+  autoReply AutoReply @relation(fields: [accountId], references: [accountId], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([accountId, address])
+  @@map("auto_reply_log")
 }
 
 model PushSubscription {

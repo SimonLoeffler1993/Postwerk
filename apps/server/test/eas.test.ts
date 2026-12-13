@@ -238,7 +238,7 @@ describe('ActiveSync-Provider gegen Mock-Server', () => {
 
   it('verschickt Lesebestätigungen ohne Ablage und merkt sich $MDNSent lokal', async () => {
     const before = mock.inFolder('4').length;
-    await p.sendMdn(Buffer.from('From: u@example.org\r\nTo: a@example.org\r\nSubject: Lesebestätigung\r\n\r\nx'), 'u@example.org', 'a@example.org');
+    await p.sendRaw(Buffer.from('From: u@example.org\r\nTo: a@example.org\r\nSubject: Lesebestätigung\r\n\r\nx'), 'u@example.org', 'a@example.org');
     expect(mock.sent.at(-1)).toMatchObject({ cmd: 'SendMail' });
     expect(mock.inFolder('4')).toHaveLength(before);
 

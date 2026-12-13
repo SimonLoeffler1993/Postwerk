@@ -625,8 +625,8 @@ export class EasProvider implements MailProvider {
     }
   }
 
-  async sendMdn(raw: Buffer, _from?: string, _to?: string): Promise<void> {
-    // Empfänger stehen im MIME; die Bestätigung nicht in „Gesendet“ ablegen
+  async sendRaw(raw: Buffer, _from?: string, _to?: string): Promise<void> {
+    // Empfänger stehen im MIME; die Nachricht nicht in „Gesendet“ ablegen
     await this.compose('SendMail', raw, null, false);
   }
 

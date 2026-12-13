@@ -7,6 +7,7 @@ import { useMailActions, useMailRoute } from '../lib/mail';
 import { useUi } from '../store/ui';
 import { TitleBar } from '../components/TitleBar';
 import { AppSwitcher } from '../components/AppSwitcher';
+import { AutoReplyBanner } from '../components/AutoReplyBanner';
 import { Ribbon } from '../components/Ribbon';
 import { NavPane } from '../components/NavPane';
 import { MessageList } from '../components/MessageList';
@@ -159,6 +160,7 @@ export function MailPage() {
       style={pane === 'right' ? { width: listW, flex: 'none' } : pane === 'bottom' ? { height: listH, flex: 'none' } : { flex: 1 }}
       aria-label="Nachrichten"
     >
+      <AutoReplyBanner />
       <MessageList />
     </section>
   );

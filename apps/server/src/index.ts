@@ -15,6 +15,8 @@ try {
 
 // Für Benutzer mit Push-Abo im Hintergrund auf neue Mails lauschen
 for (const userId of await ctx.push.usersWithSubscriptions()) void ctx.manager.ensureWatchers(userId);
+// Abwesenheitsnotizen laufen unabhängig davon, ob jemand angemeldet ist
+void ctx.autoReply.start();
 
 let closing = false;
 async function shutdown(signal: string) {

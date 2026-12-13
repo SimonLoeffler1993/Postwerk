@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { randomBytes } from 'node:crypto';
-import { accountColorSchema, accountInputSchema, accountOrderSchema, accountSharesSchema, identityInputSchema, signatureInputSchema, type AccountInput, type EasConfig } from '@postwerk/shared';
+import { accountColorSchema, accountInputSchema, accountOrderSchema, accountSharesSchema, autoReplyInputSchema, identityInputSchema, signatureInputSchema, type AccountInput, type EasConfig } from '@postwerk/shared';
 import { authGuard, requireUser, type AppContext } from '../context.js';
 import { parse } from '../lib/validate.js';
 import { badRequest, mailServerError } from '../lib/errors.js';
@@ -110,6 +110,7 @@ export default async function accountRoutes(app: FastifyInstance, { ctx }: { ctx
     ctx.manager.stopWatcher(req.params.id);
     await ctx.manager.invalidate(req.params.id);
     await ctx.accounts.delete(user.id, req.params.id);
+    await ctx.autoReply.refresh();
     for (const uid of affected) ctx.hub.send(uid, { type: 'accounts.changed' });
     return { ok: true };
   });
@@ -153,6 +154,16 @@ export default async function accountRoutes(app: FastifyInstance, { ctx }: { ctx
     const user = requireUser(req);
     await ctx.accounts.deleteIdentity(user.id, req.params.id, req.params.iid);
     return { ok: true };
+  });
+
+  /* ---------------------- Abwesenheitsassistent ---------------------- */
+
+  app.get<{ Params: { id: string } }>('/api/accounts/:id/auto-reply', async (req) => {
+    return ctx.autoReply.get(requireUser(req).id, req.params.id);
+  });
+
+  app.put<{ Params: { id: string } }>('/api/accounts/:id/auto-reply', async (req) => {
+    return ctx.autoReply.save(requireUser(req).id, req.params.id, parse(autoReplyInputSchema, req.body));
   });
 
   /* ----------------------------- Signaturen ---------------------------- */

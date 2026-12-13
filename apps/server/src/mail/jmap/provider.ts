@@ -504,7 +504,7 @@ export class JmapProvider implements MailProvider {
     );
   }
 
-  async sendMdn(raw: Buffer, from: string, to: string): Promise<void> {
+  async sendRaw(raw: Buffer, from: string, to: string): Promise<void> {
     await this.wrap(
       (async () => {
         if (!(await this.client.hasSubmission())) throw new HttpError(400, 'JMAP-Server unterstützt keinen Versand');
@@ -520,7 +520,7 @@ export class JmapProvider implements MailProvider {
               {
                 accountId,
                 create: { s: { identityId, emailId, envelope: { mailFrom: { email: from }, rcptTo: [{ email: to }] } } },
-                // die Bestätigung soll nirgends liegen bleiben
+                // die Nachricht soll nirgends liegen bleiben
                 onSuccessDestroyEmail: ['#s'],
               },
               'sub',

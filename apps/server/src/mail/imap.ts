@@ -699,7 +699,7 @@ export class ImapSmtpProvider implements MailProvider {
     if (opts.draftId) await this.delete([opts.draftId], true).catch(() => undefined);
   }
 
-  async sendMdn(raw: Buffer, from: string, to: string): Promise<void> {
+  async sendRaw(raw: Buffer, from: string, to: string): Promise<void> {
     const transport = this.smtp();
     try {
       await transport.sendMail({ envelope: { from, to: [to] }, raw });

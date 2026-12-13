@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Plus, Sparkles, Star, Trash2, UsersRound, Wand2 } from 'lucide-react';
-import { ACCOUNT_COLORS } from '@postwerk/shared';
+import { ACCOUNT_COLORS, htmlHasContent } from '@postwerk/shared';
 import type {
   AccountDTO,
   AccountInput,
   AccountShareDTO,
+  AutoReplyDTO,
   AutoconfigResultDTO,
   EasConfig,
   IdentityDTO,
@@ -17,7 +18,8 @@ import type {
   SignatureDTO,
 } from '@postwerk/shared';
 import { api } from '../api/client';
-import { accountUrl, invalidateMessages, keys } from '../api/hooks';
+import { accountUrl, invalidateMessages, keys, useAutoReply, useSaveAutoReply } from '../api/hooks';
+import { hm, ymd } from '../lib/date';
 import { confirmDialog, toast } from '../store/ui';
 import { Spinner } from './primitives';
 import { HtmlEditor } from './RichEditor';
@@ -373,6 +375,7 @@ function OwnAccountEditor({ account, onDone }: { account?: AccountDTO; onDone: (
         </p>
       )}
 
+      {account && <AutoReplySection account={account} />}
       {account && <SignatureEditor account={account} />}
       {account && <IdentityEditor account={account} />}
       {account && <ShareEditor account={account} />}
@@ -499,6 +502,101 @@ function ShareEditor({ account }: { account: AccountDTO }) {
           ))}
         </select>
       )}
+    </div>
+  );
+}
+
+/** Abwesenheitsassistent: Postwerk antwortet selbst, auch ohne geöffneten Browser */
+function AutoReplySection({ account }: { account: AccountDTO }) {
+  const { t } = useTranslation();
+  const { data, error, isFetchedAfterMount } = useAutoReply(account.id);
+  return (
+    <div style={{ marginTop: 24 }}>
+      <h3>{t('autoReply.title')}</h3>
+      <p className="muted" style={{ marginTop: 0 }}>
+        {t('autoReply.desc')}
+      </p>
+      {/* Formular erst mit frischen Daten aufbauen, danach gehört der Inhalt dem Benutzer */}
+      {data && isFetchedAfterMount ? <AutoReplyForm account={account} data={data} /> : error ? <div className="alert">{error.message}</div> : <Spinner />}
+    </div>
+  );
+}
+
+const toLocalInput = (iso: string | null) => (iso ? `${ymd(new Date(iso))}T${hm(new Date(iso))}` : '');
+const fromLocalInput = (v: string) => (v ? new Date(v).toISOString() : null);
+
+function AutoReplyForm({ account, data }: { account: AccountDTO; data: AutoReplyDTO }) {
+  const { t } = useTranslation();
+  const save = useSaveAutoReply(account.id);
+  const [enabled, setEnabled] = useState(data.enabled);
+  const [startsAt, setStartsAt] = useState(toLocalInput(data.startsAt));
+  const [endsAt, setEndsAt] = useState(toLocalInput(data.endsAt));
+  const [subject, setSubject] = useState(data.subject);
+  const [html, setHtml] = useState(data.html);
+
+  // z. B. über die Hinweisleiste oder in einem anderen Fenster ausgeschaltet
+  useEffect(() => setEnabled(data.enabled), [data.enabled]);
+
+  const badRange = !!startsAt && !!endsAt && endsAt <= startsAt;
+  const state = !data.enabled
+    ? null
+    : data.active
+      ? t('autoReply.stateActive', { count: data.repliedCount })
+      : data.endsAt && new Date(data.endsAt) <= new Date()
+        ? t('autoReply.stateEnded', { count: data.repliedCount })
+        : t('autoReply.statePlanned');
+
+  const submit = () =>
+    save.mutate(
+      { enabled, startsAt: fromLocalInput(startsAt), endsAt: fromLocalInput(endsAt), subject, html },
+      { onSuccess: () => toast(t('common.saved')), onError: (e) => toast(e.message, { kind: 'error' }) },
+    );
+
+  return (
+    <div className="card" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+      {state && <div className="alert info">{state}</div>}
+      <label className="checkbox" style={{ marginBottom: 10 }}>
+        <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+        {t('autoReply.enable')}
+      </label>
+      <div className="row">
+        <div className="field">
+          <label htmlFor="autoreply-start">
+            {t('autoReply.start')} <span className="muted">({t('common.optional')})</span>
+          </label>
+          <input id="autoreply-start" className="input" type="datetime-local" value={startsAt} onChange={(e) => setStartsAt(e.target.value)} />
+        </div>
+        <div className="field">
+          <label htmlFor="autoreply-end">
+            {t('autoReply.end')} <span className="muted">({t('common.optional')})</span>
+          </label>
+          <input id="autoreply-end" className="input" type="datetime-local" value={endsAt} min={startsAt} onChange={(e) => setEndsAt(e.target.value)} />
+          {badRange && <span className="hint">{t('autoReply.badRange')}</span>}
+        </div>
+      </div>
+      <div className="field">
+        <label htmlFor="autoreply-subject">
+          {t('autoReply.subject')} <span className="muted">({t('common.optional')})</span>
+        </label>
+        <input
+          id="autoreply-subject"
+          className="input"
+          value={subject}
+          maxLength={200}
+          placeholder={t('autoReply.subjectPlaceholder')}
+          onChange={(e) => setSubject(e.target.value)}
+        />
+      </div>
+      <div className="field">
+        <label>{t('autoReply.text')}</label>
+        <HtmlEditor placeholder={t('autoReply.textPlaceholder')} value={html} onChange={setHtml} />
+        <span className="hint">{t('autoReply.hint')}</span>
+      </div>
+      <div>
+        <button className="btn primary" onClick={submit} disabled={save.isPending || badRange || (enabled && !htmlHasContent(html))}>
+          {save.isPending && <Spinner />} {t('common.save')}
+        </button>
+      </div>
     </div>
   );
 }

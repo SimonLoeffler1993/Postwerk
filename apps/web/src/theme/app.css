@@ -1148,6 +1148,10 @@ a {
 .reader-banner .grow {
   flex: 1;
 }
+.reader-banner.auto-reply {
+  flex: none;
+  margin: 8px 8px 0;
+}
 .attachments {
   display: flex;
   flex-wrap: wrap;

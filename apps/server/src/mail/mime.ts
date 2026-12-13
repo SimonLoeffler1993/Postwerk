@@ -2,8 +2,8 @@ import { simpleParser, type AddressObject, type EmailAddress } from 'mailparser'
 import MailComposer from 'nodemailer/lib/mail-composer/index.js';
 import MimeNode from 'nodemailer/lib/mime-node/index.js';
 import { randomBytes } from 'node:crypto';
-import type { AddressDTO, AttachmentDTO } from '@postwerk/shared';
-import type { OutgoingMessage } from './provider.js';
+import type { AddressDTO, AttachmentDTO, IdentityDTO } from '@postwerk/shared';
+import type { OutgoingAttachment, OutgoingMessage } from './provider.js';
 
 export interface ParsedAttachment extends AttachmentDTO {
   content: Buffer;
@@ -132,6 +132,7 @@ export async function buildRaw(
     })),
     headers: {
       'X-Mailer': 'Postwerk',
+      ...(msg.autoReply ? { 'Auto-Submitted': 'auto-replied', 'X-Auto-Response-Suppress': 'All' } : {}),
       ...(msg.readReceiptTo ? { 'Disposition-Notification-To': formatAddressHeader(msg.readReceiptTo) } : {}),
     },
     icalEvent: msg.icalEvent ? { method: msg.icalEvent.method, content: msg.icalEvent.content, filename: 'invite.ics' } : undefined,
@@ -204,6 +205,30 @@ export async function buildMdn(opts: {
 
   root.createChild('text/rfc822-headers; charset=utf-8').setContent(original.headers.replace(/\r?\n/g, '\r\n') + '\r\n');
   return root.build();
+}
+
+/** Eingebettete Bilder (data:-URIs aus dem Editor) in CID-Anhänge umwandeln */
+export function inlineDataImages(input: string): { html: string; attachments: OutgoingAttachment[] } {
+  const attachments: OutgoingAttachment[] = [];
+  const html = input.replace(/src="data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)"/gi, (_m, type: string, b64: string) => {
+    const n = attachments.length + 1;
+    const cid = `img${n}.${Date.now()}@postwerk`;
+    attachments.push({
+      filename: `bild-${n}.${type.split('/')[1].replace('jpeg', 'jpg').replace(/\+.*/, '')}`,
+      contentType: type,
+      content: Buffer.from(b64, 'base64'),
+      cid,
+      inline: true,
+    });
+    return `src="cid:${cid}"`;
+  });
+  return { html, attachments };
+}
+
+/** Identität, an die eine Nachricht ging (An/Cc) – oder undefined */
+export function addressedIdentity(identities: IdentityDTO[], parsed: Pick<ParsedMessage, 'to' | 'cc'>): IdentityDTO | undefined {
+  const recipients = new Set([...parsed.to, ...parsed.cc].map((a) => a.address.toLowerCase()));
+  return identities.find((i) => recipients.has(i.email.toLowerCase()));
 }
 
 /** HTML-Fragment in ein vollständiges Dokument mit Grundformatierung einbetten */

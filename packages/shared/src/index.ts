@@ -143,6 +143,23 @@ export interface AccountDTO {
   /** Freigaben – nur für Besitzer und Admins */
   shares?: AccountShareDTO[];
   capabilities: AccountCapabilities;
+  /** Abwesenheitsnotiz beantwortet gerade eingehende Mails */
+  autoReplyActive: boolean;
+}
+
+/** Abwesenheitsassistent eines Postfachs */
+export interface AutoReplyDTO {
+  enabled: boolean;
+  /** ISO-Zeitpunkt; null = sofort bzw. unbegrenzt */
+  startsAt: string | null;
+  endsAt: string | null;
+  /** leer = „Automatische Antwort: <Betreff>“ */
+  subject: string;
+  html: string;
+  /** eingeschaltet und im gewählten Zeitraum */
+  active: boolean;
+  /** Absender, die in dieser Abwesenheit schon eine Antwort bekommen haben */
+  repliedCount: number;
 }
 
 export interface GroupDTO {
@@ -813,6 +830,33 @@ export const signatureInputSchema = z.object({
   /** fehlt = unverändert */
   isDefault: z.boolean().optional(),
 });
+
+const instant = z.iso.datetime({ offset: true }).nullable().default(null);
+
+export const autoReplyInputSchema = z
+  .object({
+    enabled: z.boolean(),
+    startsAt: instant,
+    endsAt: instant,
+    subject: z
+      .string()
+      .trim()
+      .max(200)
+      .regex(/^[^\r\n]*$/)
+      .default(''),
+    html: z.string().trim().max(1_000_000),
+  })
+  .refine((v) => !v.enabled || htmlHasContent(v.html), { path: ['html'], message: 'Für die Abwesenheitsnotiz fehlt der Text' })
+  .refine((v) => !v.startsAt || !v.endsAt || Date.parse(v.endsAt) > Date.parse(v.startsAt), {
+    path: ['endsAt'],
+    message: 'Das Ende muss nach dem Beginn liegen',
+  });
+export type AutoReplyInput = z.input<typeof autoReplyInputSchema>;
+
+/** Enthält das HTML sichtbaren Text oder ein Bild? (der Editor liefert leer „<p></p>“) */
+export function htmlHasContent(html: string): boolean {
+  return /<img\b/i.test(html) || !!html.replace(/<[^>]*>|&nbsp;/g, '').trim();
+}
 
 export const cloudShareSchema = z.object({
   permission: z.enum(['read', 'edit']),

@@ -193,7 +193,7 @@ describe('JmapProvider', () => {
   it('verschickt eine Lesebestätigung ohne Ablage und markiert $mdnsent', async () => {
     const seen: { submission?: any; update?: any } = {};
     const p = new JmapProvider(account, { password: 'p' }, log, mockFetch(sendHandler(seen)));
-    await p.sendMdn(Buffer.from('raw'), 'u@example.org', 'a@example.org');
+    await p.sendRaw(Buffer.from('raw'), 'u@example.org', 'a@example.org');
     expect(seen.submission.onSuccessDestroyEmail).toEqual(['#s']);
     expect(seen.submission.create.s.envelope.rcptTo).toEqual([{ email: 'a@example.org' }]);
     await p.markMdnSent('e1');
