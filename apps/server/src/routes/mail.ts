@@ -6,13 +6,17 @@ import {
   draftSchema,
   flagsSchema,
   mdnSchema,
+  isEmptySearch,
   MESSAGE_SORT_FIELDS,
   moveSchema,
+  parseSearch,
+  SEARCH_MAX_LENGTH,
   UNIFIED_MAX,
   type AccountAccess,
   type DraftInput,
   type HeaderAnalysisDTO,
   type MessageDTO,
+  type UnifiedMessageListDTO,
 } from '@postwerk/shared';
 import { authGuard, requireUser, type AppContext } from '../context.js';
 import { parse } from '../lib/validate.js';
@@ -96,7 +100,7 @@ export default async function mailRoutes(
     mailbox: z.string().min(1),
     offset: z.coerce.number().int().min(0).default(0),
     limit: z.coerce.number().int().min(1).max(200).default(50),
-    q: z.string().trim().max(200).optional(),
+    q: z.string().trim().max(SEARCH_MAX_LENGTH).optional(),
     unread: z.enum(['0', '1']).optional(),
     flagged: z.enum(['0', '1']).optional(),
     sort: z.enum(MESSAGE_SORT_FIELDS).default('date'),
@@ -154,6 +158,63 @@ export default async function mailRoutes(
       q.offset,
       q.limit,
       { field: q.sort, dir: q.dir },
+    );
+  });
+
+  /** Ordnerübergreifende Suche: in den Postfächern `account` (mehrfach), ohne Angabe in allen zugänglichen */
+  const searchQuery = unifiedQuery.omit({ src: true }).extend({
+    q: z.string().trim().min(1).max(SEARCH_MAX_LENGTH),
+    account: z
+      .union([z.string(), z.array(z.string())])
+      .transform((v) => (Array.isArray(v) ? v : [v]))
+      .pipe(z.array(z.string().min(1)).max(50))
+      .optional(),
+    trash: z.enum(['0', '1']).optional(),
+  });
+
+  app.get('/api/messages/search', async (req, reply) => {
+    const user = requireUser(req);
+    const q = parse(searchQuery, req.query);
+    if (q.offset + q.limit > UNIFIED_MAX) throw badRequest(`Die Suche reicht höchstens ${UNIFIED_MAX} Treffer zurück`);
+    if (isEmptySearch(parseSearch(q.q))) return mergeLists([], q.offset, q.limit);
+    const accountIds = [...new Set(q.account ?? (await ctx.accounts.listRecords(user.id)).map((a) => a.id))];
+    // Tippt der Benutzer weiter, bricht der Browser die Anfrage ab – dann nicht weitersuchen
+    const abort = new AbortController();
+    reply.raw.on('close', () => abort.abort());
+    const sort = { field: q.sort, dir: q.dir };
+    const search = async (accountId: string, offset: number, limit: number) =>
+      (await ctx.manager.get(user.id, accountId)).searchMessages({
+        offset,
+        limit,
+        search: q.q,
+        unreadOnly: q.unread === '1',
+        flaggedOnly: q.flagged === '1',
+        sort,
+        includeTrash: q.trash === '1',
+        signal: abort.signal,
+      });
+    // Nur ein Postfach: direkt blättern und den eigentlichen Fehler zeigen statt einer leeren Liste
+    if (accountIds.length === 1) {
+      const [accountId] = accountIds;
+      const r = await run(() => search(accountId, q.offset, q.limit));
+      return {
+        ...r,
+        items: r.items.map((m) => ({ ...m, accountId })),
+        failed: [],
+        ...(r.incomplete ? { incompleteAccounts: [accountId] } : {}),
+      } satisfies UnifiedMessageListDTO;
+    }
+    const results = await Promise.allSettled(accountIds.map((id) => search(id, 0, q.offset + q.limit)));
+    results.forEach((r, i) => {
+      if (r.status === 'rejected' && !abort.signal.aborted && !(r.reason instanceof HttpError)) {
+        req.log.warn({ err: r.reason, accountId: accountIds[i] }, 'Suche: Postfach nicht erreichbar');
+      }
+    });
+    return mergeLists(
+      accountIds.map((accountId, i) => ({ accountId, result: results[i] })),
+      q.offset,
+      q.limit,
+      sort,
     );
   });
 

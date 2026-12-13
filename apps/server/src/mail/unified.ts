@@ -14,6 +14,7 @@ export function mergeLists(
   sort: MessageSort = DEFAULT_MESSAGE_SORT,
 ): UnifiedMessageListDTO {
   const failed: string[] = [];
+  const incompleteAccounts: string[] = [];
   const items: UnifiedMessageListDTO['items'] = [];
   let total = 0;
   for (const { accountId, result } of sources) {
@@ -21,10 +22,11 @@ export function mergeLists(
       if (!failed.includes(accountId)) failed.push(accountId);
       continue;
     }
+    if (result.value.incomplete) incompleteAccounts.push(accountId);
     total += result.value.total;
     for (const m of result.value.items) items.push({ ...m, accountId });
   }
   items.sort((a, b) => compareSummaries(a, b, sort));
   const page = items.slice(offset, offset + limit);
-  return { items: page, total, offset, hasMore: offset + page.length < total, failed };
+  return { items: page, total, offset, hasMore: offset + page.length < total, failed, ...(incompleteAccounts.length ? { incomplete: true, incompleteAccounts } : {}) };
 }

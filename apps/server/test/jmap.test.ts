@@ -133,6 +133,28 @@ describe('JmapProvider', () => {
     expect(res.items[1].from[0]).toEqual({ name: 'A', address: 'a@x.de' });
   });
 
+  it('sucht im ganzen Konto ohne Papierkorb und Spam', async () => {
+    const filters: unknown[] = [];
+    const p = new JmapProvider(
+      account,
+      { password: 'p' },
+      log,
+      mockFetch((name, args) => {
+        if (name === 'Mailbox/get') return { list: [{ id: 'I', name: 'Inbox', role: 'inbox' }, { id: 'T', name: 'Trash', role: 'trash' }, { id: 'J', name: 'Junk', role: 'junk' }] };
+        if (name === 'Email/query') {
+          filters.push(args.filter);
+          return { ids: ['e1'], total: 1, position: 0 };
+        }
+        return { list: [{ id: 'e1', blobId: 'b1', mailboxIds: { T: true, I: true }, keywords: {}, subject: 'Eins', receivedAt: '2026-01-01T10:00:00Z' }] };
+      }),
+    );
+    const r = await p.searchMessages({ offset: 0, limit: 10, search: 'a b' });
+    expect(r).toMatchObject({ total: 1, hasMore: false });
+    expect(r.items[0]).toMatchObject({ id: 'e1', mailboxId: 'I' });
+    await p.searchMessages({ offset: 0, limit: 10, search: 'a', includeTrash: true });
+    expect(filters).toEqual([{ operator: 'AND', conditions: [{ inMailboxOtherThan: ['J', 'T'] }, { text: 'a' }, { text: 'b' }] }, { text: 'a' }]);
+  });
+
   it('setzt Schlüsselwörter per Patch', async () => {
     let update: any;
     const p = new JmapProvider(

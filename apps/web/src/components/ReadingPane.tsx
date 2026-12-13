@@ -87,9 +87,10 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
   const q = useMessage(accountId, messageId, remote);
   const flag = useFlagMutation();
   const actions = useMailActions();
-  const { mailboxId } = useMailRoute();
   const menu = useMenu();
   const m = q.data;
+  // Suchtreffer können aus einem anderen als dem links gewählten Ordner stammen
+  const mailboxId = useMailRoute().mailboxId ?? m?.mailboxId;
   const navigate = useNavigate();
   const pim = usePim();
   const connected = !!pim.data?.contacts;

@@ -1,11 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import addressparser from 'nodemailer/lib/addressparser/index.js';
 import type { FastifyBaseLogger } from 'fastify';
+import { compareSummaries, isEmptySearch, parseSearch, searchDayStart } from '@postwerk/shared';
 import type { AddressDTO, EasConfig, MailboxDTO, MailboxRole, MessageListDTO, MessageSummaryDTO } from '@postwerk/shared';
 import { HttpError, badRequest, notFound } from '../../lib/errors.js';
 import { LruCache } from '../../lib/lru.js';
 import { buildRaw, htmlToText, makePreview, parseRaw } from '../mime.js';
 import {
+  searchableMailboxes,
   sortMailboxes,
   type AccountRecord,
   type AccountSecrets,
@@ -15,11 +17,12 @@ import {
   type MessageWithFlags,
   type OutgoingMessage,
   type ProviderEvent,
+  type SearchOptions,
   type SendOptions,
   statusReporter,
 } from '../provider.js';
 import { EasClient, EasError } from './client.js';
-import type { EasItem, EasStore } from './store.js';
+import { matchesFields, type EasItem, type EasStore } from './store.js';
 import { child, children, el, num, text, type WNode } from './wbxml.js';
 
 /** Ordnertypen mit E-Mails (MS-ASCMD 2.2.3.186.3) */
@@ -28,6 +31,23 @@ const ROLE_BY_TYPE: Record<number, MailboxRole> = { 2: 'inbox', 3: 'drafts', 4: 
 const WINDOW = 100;
 const PREVIEW_LEN = 255;
 const HEARTBEAT_S = 480;
+
+/** Serversuche: Treffer je Anfrage (MS-ASCMD: höchstens 100) und insgesamt */
+const SEARCH_PAGE = 100;
+const SEARCH_MAX = 300;
+const SEARCH_CACHE_MS = 60_000;
+/** So viele noch nicht (ganz) geladene Ordner werden für die Zuordnung der Treffer nachgeladen */
+const SEARCH_SYNC_FOLDERS = 10;
+
+interface ServerHits {
+  at: number;
+  /** im Cache gefundene Treffer */
+  ids: string[];
+  /** Treffer ohne Cache-Eintrag: nur über ihre LongId lesbar */
+  extra: EasItem[];
+  /** false = der Server unterstützt die Suche nicht */
+  ok: boolean;
+}
 
 /* ---------- Sperren: Sync-Schlüssel dürfen nie parallel benutzt werden ---------- */
 
@@ -56,6 +76,13 @@ export function decodeItemId(id: string): { folderId: string; serverId: string }
   if (i < 0) throw notFound('Nachricht nicht gefunden');
   return { folderId: s.slice(0, i), serverId: s.slice(i + 1) };
 }
+
+/**
+ * Die Serversuche nennt statt der Server-ID nur eine LongId. Treffer, die nicht im Cache
+ * stehen, bekommen diese als ID – damit lassen sie sich lesen, aber nicht ändern.
+ */
+const LONG_ID = '\u0001';
+const longIdOf = (serverId: string) => (serverId.startsWith(LONG_ID) ? serverId.slice(LONG_ID.length) : null);
 
 /* ---------- Umwandlungen ---------- */
 
@@ -127,6 +154,9 @@ function groupByFolder(ids: string[]): Map<string, string[]> {
   const m = new Map<string, string[]>();
   for (const id of ids) {
     const { folderId, serverId } = decodeItemId(id);
+    if (longIdOf(serverId) !== null) {
+      throw new HttpError(409, 'Diese Nachricht ist noch nicht synchronisiert – öffne zuerst ihren Ordner und lade dort die älteren Nachrichten.', 'eas_not_synced');
+    }
     const list = m.get(folderId) ?? [];
     list.push(serverId);
     m.set(folderId, list);
@@ -149,6 +179,8 @@ export class EasProvider implements MailProvider {
   private cfg: EasConfig;
   private raws = new LruCache<string, Buffer>(16);
   private hierarchyFresh = 0;
+  /** Treffer der Serversuche, damit das Blättern nicht neu sucht */
+  private searchCache = new LruCache<string, ServerHits>(8);
 
   constructor(
     private account: AccountRecord,
@@ -440,16 +472,152 @@ export class EasProvider implements MailProvider {
     const rounds = folder.complete || needed <= cached ? 3 : Math.min(20, Math.ceil((needed - cached) / WINDOW) + 2);
     await this.syncFolder(mailboxId, { maxRounds: rounds });
     const complete = (await this.store.folder(mailboxId))?.complete ?? true;
-    const { items, total } = await this.store.listItems(mailboxId, opts);
+    const r = await this.listWithServerSearch([mailboxId], opts, mailboxId);
+    return { ...r, hasMore: r.hasMore || !complete };
+  }
+
+  async searchMessages(opts: SearchOptions): Promise<MessageListDTO> {
+    const folders = searchableMailboxes(await this.listMailboxes(), opts.includeTrash).map((m) => m.id);
+    return this.listWithServerSearch(folders, opts, null);
+  }
+
+  /** Nachrichten aus dem Cache, bei einer Suche ergänzt um die Volltext-Treffer des Servers */
+  private async listWithServerSearch(folderIds: string[], opts: ListOptions, collectionId: string | null): Promise<MessageListDTO> {
+    const query = opts.search ? parseSearch(opts.search) : null;
+    let hits: ServerHits | null = null;
+    let incomplete = false;
+    if (query && !isEmptySearch(query)) {
+      if (query.words.length || query.from.length || query.to.length || query.subject.length) {
+        hits = await this.serverSearch(opts.search!, folderIds, collectionId);
+        incomplete = !hits.ok;
+      } else if (!collectionId) {
+        // Nur Zeitraum/Anhang: ohne Suchwort kann der Server nicht suchen, es zählt der Cache
+        incomplete = (await this.store.folders()).some((f) => folderIds.includes(f.serverId) && !f.complete);
+      }
+    }
+    const extra = (hits?.extra ?? []).filter((i) => (!opts.unreadOnly || !i.seen) && (!opts.flaggedOnly || i.flagged));
+    const cacheOpts = { ...opts, alsoIds: hits?.ids };
+    let items: EasItem[];
+    let total: number;
+    if (extra.length) {
+      const r = await this.store.listItems(folderIds, { ...cacheOpts, offset: 0, limit: opts.offset + opts.limit });
+      items = [...r.items, ...extra].sort((a, b) => compareSummaries(a, b, opts.sort)).slice(opts.offset, opts.offset + opts.limit);
+      total = r.total + extra.length;
+    } else {
+      ({ items, total } = await this.store.listItems(folderIds, cacheOpts));
+    }
     return {
       items: items.map(toSummary),
       total,
       offset: opts.offset,
-      hasMore: opts.offset + items.length < total || !complete,
+      hasMore: opts.offset + items.length < total,
+      ...(incomplete ? { incomplete: true } : {}),
     };
   }
 
+  /** Volltextsuche auf dem Server (MS-ASCMD Search); ohne Unterstützung bleibt es beim Cache */
+  private async serverSearch(search: string, folderIds: string[], collectionId: string | null): Promise<ServerHits> {
+    const key = [collectionId ?? '*', folderIds.join(','), search].join('\n');
+    const cached = this.searchCache.get(key);
+    if (cached && Date.now() - cached.at < SEARCH_CACHE_MS) return cached;
+    let hits: ServerHits;
+    try {
+      const found = await this.searchCommand(search, collectionId);
+      const allowed = new Set(folderIds);
+      hits = { at: Date.now(), ok: true, ...(await this.resolveHits(found.filter((h) => allowed.has(h.folderId)))) };
+    } catch (err) {
+      if (err instanceof EasError && err.httpStatus === 401) throw err;
+      this.log.info({ err }, 'ActiveSync: Serversuche nicht möglich, suche nur im Cache');
+      hits = { at: Date.now(), ids: [], extra: [], ok: false };
+    }
+    this.searchCache.set(key, hits);
+    return hits;
+  }
+
+  private async searchCommand(search: string, collectionId: string | null): Promise<EasItem[]> {
+    const q = parseSearch(search);
+    const freeText = [...q.words, ...q.from, ...q.to, ...q.subject].map((v) => (/\s/.test(v) ? `"${v}"` : v)).join(' ');
+    const dateLimit = (tag: string, date: Date) => el(tag, el('Email:DateReceived'), el('Search:Value', date.toISOString()));
+    const drafts = (await this.store.folderByType(3))?.serverId;
+    const out: EasItem[] = [];
+    for (let start = 0; start < SEARCH_MAX; start += SEARCH_PAGE) {
+      const res = await this.client.command(
+        'Search',
+        el(
+          'Search:Search',
+          el(
+            'Search:Store',
+            el('Search:Name', 'Mailbox'),
+            el(
+              'Search:Query',
+              el(
+                'Search:And',
+                el('AirSync:Class', 'Email'),
+                collectionId && el('AirSync:CollectionId', collectionId),
+                el('Search:FreeText', freeText),
+                q.since && dateLimit('Search:GreaterThan', new Date(searchDayStart(q.since).getTime() - 1)),
+                q.until && dateLimit('Search:LessThan', searchDayStart(q.until, 1)),
+              ),
+            ),
+            el(
+              'Search:Options',
+              start === 0 && el('Search:RebuildResults'),
+              !collectionId && el('Search:DeepTraversal'),
+              el('Search:Range', `${start}-${start + SEARCH_PAGE - 1}`),
+              el('AirSyncBase:BodyPreference', el('AirSyncBase:Type', 1), el('AirSyncBase:TruncationSize', PREVIEW_LEN)),
+            ),
+          ),
+        ),
+      );
+      const store = child(res ?? undefined, 'Search:Response', 'Search:Store');
+      const status = num(store, 'Search:Status') ?? num(res ?? undefined, 'Search:Status');
+      if (status !== 1) {
+        if (start > 0) break; // weitere Seite gibt es nicht – die bisherigen Treffer behalten
+        throw new EasError(`Suche fehlgeschlagen (Status ${status ?? '–'})`, status);
+      }
+      const results = children(store, 'Search:Result').filter((r) => child(r, 'Search:Properties'));
+      for (const r of results) {
+        const folderId = text(r, 'AirSync:CollectionId');
+        const longId = text(r, 'Search:LongId');
+        if (!folderId || !longId) continue;
+        const props = child(r, 'Search:Properties');
+        const item = { ...itemFromAppData(folderId, LONG_ID + longId, props), draft: folderId === drafts };
+        // Der Server sucht überall im Text – „von:“, „an:“, „betreff:“ usw. selbst nachprüfen
+        if (matchesFields({ ...item, to: [...item.to, ...parseAddresses(text(props, 'Email:Cc'))] }, q)) out.push(item);
+      }
+      if (results.length < SEARCH_PAGE || start + results.length >= (num(store, 'Search:Total') ?? Infinity)) break;
+    }
+    return out;
+  }
+
+  /** Suchtreffer den Cache-Einträgen zuordnen (Ordner, Empfangszeit, Betreff, Absender) */
+  private async resolveHits(found: EasItem[]): Promise<{ ids: string[]; extra: EasItem[] }> {
+    const byFolder = new Map<string, EasItem[]>();
+    for (const h of found) byFolder.set(h.folderId, [...(byFolder.get(h.folderId) ?? []), h]);
+    const ids = new Set<string>();
+    const match = async (folderId: string, hits: EasItem[]) => {
+      const items = await this.store.itemsByDate(folderId, [...new Set(hits.map((h) => h.date))]);
+      return hits.filter((h) => {
+        const it = items.find((i) => !ids.has(i.serverId) && i.date === h.date && i.subject === h.subject && i.from[0]?.address === h.from[0]?.address);
+        if (it) ids.add(it.serverId);
+        return !it;
+      });
+    };
+    const extra: EasItem[] = [];
+    let synced = 0;
+    for (const [folderId, hits] of byFolder) {
+      let open = await match(folderId, hits);
+      if (open.length && !(await this.store.folder(folderId))?.complete && synced++ < SEARCH_SYNC_FOLDERS) {
+        await this.syncFolder(folderId, { maxRounds: 5 }).catch((err) => this.log.debug({ err, folderId }, 'Suche: Ordner nicht synchronisierbar'));
+        open = await match(folderId, open);
+      }
+      extra.push(...open);
+    }
+    return { ids: [...ids], extra };
+  }
+
   private async fetchMime(folderId: string, serverId: string): Promise<{ raw: Buffer; props?: WNode }> {
+    const longId = longIdOf(serverId);
     const res = await this.client.command(
       'ItemOperations',
       el(
@@ -457,8 +625,7 @@ export class EasProvider implements MailProvider {
         el(
           'ItemOperations:Fetch',
           el('ItemOperations:Store', 'Mailbox'),
-          el('AirSync:CollectionId', folderId),
-          el('AirSync:ServerId', serverId),
+          longId !== null ? el('Search:LongId', longId) : [el('AirSync:CollectionId', folderId), el('AirSync:ServerId', serverId)],
           el('ItemOperations:Options', el('AirSync:MIMESupport', 2), el('AirSyncBase:BodyPreference', el('AirSyncBase:Type', 4))),
         ),
       ),
@@ -552,6 +719,7 @@ export class EasProvider implements MailProvider {
   }
 
   async move(ids: string[], targetMailboxId: string): Promise<void> {
+    this.searchCache.clear();
     await this.ensureFolders();
     await this.folderOrThrow(targetMailboxId);
     const moves: { folderId: string; serverId: string }[] = [];
@@ -583,6 +751,7 @@ export class EasProvider implements MailProvider {
   }
 
   async delete(ids: string[], permanent = false): Promise<void> {
+    this.searchCache.clear();
     await this.ensureFolders();
     const trash = (await this.store.folderByType(4))?.serverId;
     for (const [folderId, serverIds] of groupByFolder(ids)) {
@@ -606,7 +775,12 @@ export class EasProvider implements MailProvider {
       // SmartReply mit ReplaceMime: unsere MIME geht unverändert raus, der Server markiert das Original als beantwortet
       try {
         const { folderId, serverId } = decodeItemId(opts.replyToMessageId);
-        await this.compose('SmartReply', mime, el('ComposeMail:Source', el('ComposeMail:FolderId', folderId), el('ComposeMail:ItemId', serverId)));
+        const longId = longIdOf(serverId);
+        await this.compose(
+          'SmartReply',
+          mime,
+          el('ComposeMail:Source', longId !== null ? el('ComposeMail:LongId', longId) : [el('ComposeMail:FolderId', folderId), el('ComposeMail:ItemId', serverId)]),
+        );
         await this.store.updateFlags(serverId, { answered: true });
         sent = true;
       } catch (e) {

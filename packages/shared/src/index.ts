@@ -314,6 +314,8 @@ export interface MessageListDTO {
   total: number;
   offset: number;
   hasMore: boolean;
+  /** Suche: es konnte nicht alles durchsucht werden (Ordner nicht lesbar, Server ohne Volltextsuche) */
+  incomplete?: boolean;
 }
 
 /* ---------------------------- Sortierung ---------------------------- */
@@ -367,6 +369,121 @@ export function compareSummaries(
 /** Gemeinsame Liste über mehrere Postfächer; failed = Postfächer, die nicht geladen werden konnten */
 export interface UnifiedMessageListDTO extends MessageListDTO {
   failed: string[];
+  /** Postfächer, die nur teilweise durchsucht werden konnten */
+  incompleteAccounts?: string[];
+}
+
+/* ------------------------------- Suche ------------------------------- */
+
+/** Längste erlaubte Sucheingabe */
+export const SEARCH_MAX_LENGTH = 500;
+
+/**
+ * Zerlegte Sucheingabe. Alle Bedingungen sind mit UND verknüpft; `words` darf irgendwo
+ * in der Nachricht stehen (Betreff, Absender, Empfänger, Text).
+ */
+export interface SearchQuery {
+  words: string[];
+  from: string[];
+  /** Empfänger: An oder Cc */
+  to: string[];
+  subject: string[];
+  attachment?: boolean;
+  /** Kalendertage YYYY-MM-DD, beide einschließlich */
+  since?: string;
+  until?: string;
+}
+
+type SearchField = 'from' | 'to' | 'subject' | 'has' | 'since' | 'until';
+
+const SEARCH_OPERATORS: Record<string, SearchField> = {
+  von: 'from',
+  from: 'from',
+  an: 'to',
+  to: 'to',
+  betreff: 'subject',
+  subject: 'subject',
+  hat: 'has',
+  has: 'has',
+  seit: 'since',
+  since: 'since',
+  bis: 'until',
+  until: 'until',
+};
+const SEARCH_OPERATOR_NAMES = {
+  de: { from: 'von', to: 'an', subject: 'betreff', has: 'hat:anhang', since: 'seit', until: 'bis' },
+  en: { from: 'from', to: 'to', subject: 'subject', has: 'has:attachment', since: 'since', until: 'until' },
+} as const;
+
+/** 2026-01-31 oder 31.1.2026 → 2026-01-31; ungültige Tage → null */
+function parseSearchDate(value: string): string | null {
+  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(value);
+  const de = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(value);
+  const [y, m, d] = iso ? [iso[1], iso[2], iso[3]] : de ? [de[3], de[2], de[1]] : [];
+  if (!y || !m || !d || Number(y) < 1000) return null;
+  const date = new Date(Date.UTC(Number(y), Number(m) - 1, Number(d)));
+  if (date.getUTCMonth() !== Number(m) - 1 || date.getUTCDate() !== Number(d)) return null;
+  return date.toISOString().slice(0, 10);
+}
+
+/**
+ * Sucheingabe zerlegen: Wörter, "genaue Wortfolge" und Operatoren (von:, an:, betreff:,
+ * hat:anhang, seit:, bis: – auch englisch). Unbekanntes wie „re:“ oder eine URL bleibt ein Suchwort.
+ */
+export function parseSearch(input: string): SearchQuery {
+  const q: SearchQuery = { words: [], from: [], to: [], subject: [] };
+  for (const m of input.matchAll(/(\p{L}+):"([^"]*)"|"([^"]*)"|\S+/gu)) {
+    if (m[3] !== undefined) {
+      if (m[3].trim()) q.words.push(m[3].trim());
+      continue;
+    }
+    const colon = m[0].indexOf(':');
+    const field = colon > 0 ? SEARCH_OPERATORS[m[0].slice(0, colon).toLowerCase()] : undefined;
+    const value = (m[2] ?? (field ? m[0].slice(colon + 1) : m[0])).replace(/"/g, '').trim();
+    const asWord = () => q.words.push(m[0].replace(/"/g, ''));
+    if (!field) {
+      if (m[0].replace(/"/g, '')) asWord();
+      continue;
+    }
+    if (!value) continue; // Operator wird gerade erst getippt
+    if (field === 'has') {
+      if (/^(anhang|anhänge|attachments?)$/i.test(value)) q.attachment = true;
+      else asWord();
+    } else if (field === 'since' || field === 'until') {
+      const day = parseSearchDate(value);
+      if (day) q[field] = day;
+      else asWord();
+    } else q[field].push(value);
+  }
+  return q;
+}
+
+export function isEmptySearch(q: SearchQuery): boolean {
+  return !q.words.length && !q.from.length && !q.to.length && !q.subject.length && !q.attachment && !q.since && !q.until;
+}
+
+/** Gegenstück zu parseSearch: Eingabetext aus den einzelnen Bedingungen */
+export function formatSearch(q: SearchQuery, language: 'de' | 'en' = 'de'): string {
+  const names = SEARCH_OPERATOR_NAMES[language];
+  const quote = (v: string) => (/\s/.test(v) ? `"${v}"` : v);
+  const clean = (list: string[]) => list.map((v) => v.replace(/"/g, '').trim()).filter(Boolean);
+  // ein Suchwort, das wie ein Operator aussieht, bleibt nur in Anführungszeichen ein Suchwort
+  const word = (v: string) => (parseSearch(v).words[0] === v ? quote(v) : `"${v}"`);
+  return [
+    ...clean(q.from).map((v) => `${names.from}:${quote(v)}`),
+    ...clean(q.to).map((v) => `${names.to}:${quote(v)}`),
+    ...clean(q.subject).map((v) => `${names.subject}:${quote(v)}`),
+    ...(q.attachment ? [names.has] : []),
+    ...(q.since ? [`${names.since}:${q.since}`] : []),
+    ...(q.until ? [`${names.until}:${q.until}`] : []),
+    ...clean(q.words).map(word),
+  ].join(' ');
+}
+
+/** Beginn eines Kalendertags (Ortszeit) bzw. `days` Tage später */
+export function searchDayStart(day: string, days = 0): Date {
+  const [y, m, d] = day.split('-').map(Number);
+  return new Date(y, m - 1, d + days);
 }
 
 /** Routen-Segmente der gemeinsamen Ansicht: /mail/all/inbox/:key */

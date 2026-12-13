@@ -22,7 +22,7 @@ Die Oberfläche orientiert sich an bekannten Office-Programmen (Menüband, Ordne
 - **PWA:** installierbar auf Desktop und Smartphone, Offline-App-Shell
 - **Mail:**
   - Ordnerbaum mit Ungelesen-Zählern, Favoriten
-  - Suche, Filter (Ungelesen/Gekennzeichnet)
+  - Suche im Ordner, im ganzen Postfach oder über alle Postfächer, mit Suchfiltern ([mehr](#suche)); Filter (Ungelesen/Gekennzeichnet)
   - Mehrfachauswahl, Drag & Drop zum Verschieben, Kontextmenüs
   - Verfassen mit Rich-Text, Anhängen (Drag & Drop, eingefügte Bilder) und Entwürfen (Auto-Speichern)
   - Große Anhänge als Nextcloud-Freigabelink, mit Ablaufdatum, Passwort und Leserechten ([mehr](#nextcloud-freigaben))
@@ -285,8 +285,33 @@ Postwerk spricht ActiveSync als Client: Protokollversion 16.1, 16.0, 14.1 oder 1
 - **Entwürfe** werden erst ab ActiveSync 16 auf dem Server gespeichert. Bei 14.x ist „Entwurf speichern“ ausgeblendet.
 - **Geräte-Richtlinien:** Postwerk meldet sich als Gerät „Postwerk“ an und bestätigt die Richtlinien des Servers,
   setzt sie aber nicht um. Fernlöschen wird ignoriert. Erfordert der Server eine Gerätefreigabe, muss ein Admin sie dort erteilen.
-- **Cache:** Nachrichtenlisten liegen in der Postwerk-Datenbank zwischen (`eas_*`-Tabellen). Die Suche läuft über diesen Cache.
+- **Cache:** Nachrichtenlisten liegen in der Postwerk-Datenbank zwischen (`eas_*`-Tabellen).
+  Die Suche fragt zusätzlich den Server (Volltext, höchstens 300 Treffer). Unterstützt er das nicht, durchsucht Postwerk
+  nur diesen Cache (Betreff, Absender, Empfänger, Textanfang) und weist darauf hin.
   Beim ersten Öffnen großer Ordner werden ältere Nachrichten beim Blättern nachgeladen.
+
+## Suche
+
+Das Suchfeld durchsucht zunächst den geöffneten Ordner. Über der Trefferliste lässt sich der Bereich auf das ganze Postfach
+oder alle Postfächer erweitern. Papierkorb und Spam bleiben dabei außen vor. Gibt es keine Treffer, kannst du sie zusätzlich
+durchsuchen.
+
+Mehrere Wörter müssen alle vorkommen, die Reihenfolge ist egal. `"offene Rechnung"` in Anführungszeichen sucht die genaue
+Wortfolge. Die Suchfilter (Regler-Symbol im Suchfeld) gibt es auch als Text:
+
+| Filter | Bedeutung |
+| --- | --- |
+| `von:anna` | Absender |
+| `an:bernd` | Empfänger (An oder Cc) |
+| `betreff:"Angebot 42"` | Betreff |
+| `hat:anhang` | nur mit Anhang |
+| `seit:2026-01-31`, `bis:31.12.2026` | Zeitraum, beide Tage eingeschlossen |
+
+Die englischen Namen `from:`, `to:`, `subject:`, `has:attachment`, `since:` und `until:` funktionieren ebenfalls.
+
+- **IMAP** durchsucht Ordner für Ordner. Bei vielen großen Ordnern dauert das, besonders mit `hat:anhang`.
+- **JMAP und ActiveSync** nutzen den Suchindex des Mailservers. Er entscheidet, ob auch Wortteile gefunden werden.
+- Ordnerübergreifend lassen sich höchstens 1000 Treffer durchblättern.
 
 ## Als App installieren
 

@@ -1,4 +1,4 @@
-import { compareSummaries, DEFAULT_MESSAGE_SORT, type AddressDTO, type MessageSort } from '@postwerk/shared';
+import { compareSummaries, DEFAULT_MESSAGE_SORT, parseSearch, searchDayStart, type AddressDTO, type MessageSort, type SearchQuery } from '@postwerk/shared';
 import type { Db } from '../../db/index.js';
 import type { EasItem as EasItemRow } from '../../generated/prisma/client';
 
@@ -42,6 +42,8 @@ export interface ItemQuery {
   offset: number;
   limit: number;
   search?: string;
+  /** Treffer der Serversuche: passen auch dann, wenn `search` im Cache nichts findet */
+  alsoIds?: string[];
   unreadOnly?: boolean;
   flaggedOnly?: boolean;
   /** Standard: Datum absteigend */
@@ -50,6 +52,50 @@ export interface ItemQuery {
 
 const DEFAULT_STATE: EasState = { policyKey: null, folderSyncKey: '0', protocolVersion: null };
 const DRAFTS_TYPE = 3;
+
+type Searchable = Pick<EasItem, 'from' | 'to' | 'subject' | 'preview' | 'date' | 'hasAttachments'>;
+
+const inText = (value: string, needle: string) => value.toLowerCase().includes(needle.toLowerCase());
+const inAddresses = (list: AddressDTO[], needle: string) => list.some((a) => inText(a.name ?? '', needle) || inText(a.address, needle));
+
+/** Feldbedingungen einer Suche (ohne die freien Suchwörter) */
+export function matchesFields(i: Searchable, q: SearchQuery): boolean {
+  return (
+    q.from.every((v) => inAddresses(i.from, v)) &&
+    q.to.every((v) => inAddresses(i.to, v)) &&
+    q.subject.every((v) => inText(i.subject, v)) &&
+    (!q.attachment || i.hasAttachments) &&
+    (!q.since || i.date >= searchDayStart(q.since).toISOString()) &&
+    (!q.until || i.date < searchDayStart(q.until, 1).toISOString())
+  );
+}
+
+function matchesSearch(i: Searchable, q: SearchQuery): boolean {
+  return matchesFields(i, q) && q.words.every((v) => inText(i.subject, v) || inText(i.preview, v) || inAddresses(i.from, v) || inAddresses(i.to, v));
+}
+
+/** Schreibweisen eines Suchworts: SQLite gleicht bei LIKE nur A–Z an, nicht Ä/ä */
+function spellings(v: string): string[] {
+  if (!/[^\x00-\x7f]/.test(v)) return [v];
+  const lower = v.toLowerCase();
+  return [...new Set([v, lower, v.toUpperCase(), lower.charAt(0).toUpperCase() + lower.slice(1)])];
+}
+
+/** Suche als Prisma-Bedingungen (alle müssen zutreffen) */
+function searchWhere(q: SearchQuery) {
+  const any = (fields: ('subject' | 'fromJson' | 'toJson' | 'preview')[], v: string) => ({
+    OR: fields.flatMap((f) => spellings(v).map((s) => ({ [f]: { contains: s } }))),
+  });
+  return [
+    ...q.words.map((v) => any(['subject', 'fromJson', 'toJson', 'preview'], v)),
+    ...q.from.map((v) => any(['fromJson'], v)),
+    ...q.to.map((v) => any(['toJson'], v)),
+    ...q.subject.map((v) => any(['subject'], v)),
+    ...(q.attachment ? [{ hasAttachments: true }] : []),
+    ...(q.since ? [{ date: { gte: searchDayStart(q.since).toISOString() } }] : []),
+    ...(q.until ? [{ date: { lt: searchDayStart(q.until, 1).toISOString() } }] : []),
+  ];
+}
 
 /** Synchronisationszustand und Nachrichten-Cache eines EAS-Postfachs */
 export interface EasStore {
@@ -76,7 +122,10 @@ export interface EasStore {
   deleteItem(serverId: string): Promise<void>;
   /** Nachricht nach dem Verschieben unter neuer ID im Zielordner ablegen */
   moveItem(serverId: string, folderId: string, newServerId: string): Promise<void>;
-  listItems(folderId: string, q: ItemQuery): Promise<{ items: EasItem[]; total: number }>;
+  /** Nachrichten eines Ordners bzw. mehrerer Ordner (Suche im ganzen Postfach) */
+  listItems(folderIds: string | string[], q: ItemQuery): Promise<{ items: EasItem[]; total: number }>;
+  /** Nachrichten eines Ordners mit genau diesen Empfangszeiten */
+  itemsByDate(folderId: string, dates: string[]): Promise<EasItem[]>;
 }
 
 /* ------------------------------------------------------------------ */
@@ -233,23 +282,23 @@ export class PrismaEasStore implements EasStore {
     if (it) await this.upsertItem({ ...it, folderId, serverId: newServerId });
   }
 
-  async listItems(folderId: string, q: ItemQuery) {
-    const s = q.search?.trim();
+  async itemsByDate(folderId: string, dates: string[]) {
+    if (!dates.length) return [];
+    const [rows, draft] = await Promise.all([
+      this.db.easItem.findMany({ where: { accountId: this.accountId, folderId, date: { in: dates } } }),
+      this.draftFolder(),
+    ]);
+    return rows.map((r) => toItem(r, draft));
+  }
+
+  async listItems(folderIds: string | string[], q: ItemQuery) {
+    const search = q.search ? searchWhere(parseSearch(q.search)) : [];
     const where = {
       accountId: this.accountId,
-      folderId,
+      folderId: typeof folderIds === 'string' ? folderIds : { in: folderIds },
       ...(q.unreadOnly ? { seen: false } : {}),
       ...(q.flaggedOnly ? { flagged: true } : {}),
-      ...(s
-        ? {
-            OR: [
-              { subject: { contains: s } },
-              { fromJson: { contains: s } },
-              { toJson: { contains: s } },
-              { preview: { contains: s } },
-            ],
-          }
-        : {}),
+      ...(search.length ? (q.alsoIds?.length ? { OR: [{ AND: search }, { serverId: { in: q.alsoIds } }] } : { AND: search }) : {}),
     };
     const sort = q.sort ?? DEFAULT_MESSAGE_SORT;
     if (sort.field === 'from' || sort.field === 'subject') {
@@ -372,13 +421,15 @@ class MemoryEasStore implements EasStore {
     this.items.delete(serverId);
     if (i) this.items.set(newServerId, { ...i, folderId, serverId: newServerId });
   }
-  async listItems(folderId: string, q: ItemQuery) {
-    const s = q.search?.trim().toLowerCase();
-    const hit = (i: EasItemInput) =>
-      !s ||
-      [i.subject, JSON.stringify(i.from), JSON.stringify(i.to), i.preview].some((v) => v.toLowerCase().includes(s));
+  async itemsByDate(folderId: string, dates: string[]) {
+    return [...this.items.values()].filter((i) => i.folderId === folderId && dates.includes(i.date)).map((i) => this.out(i));
+  }
+  async listItems(folderIds: string | string[], q: ItemQuery) {
+    const folders = [folderIds].flat();
+    const search = q.search ? parseSearch(q.search) : null;
+    const hit = (i: EasItemInput) => !search || matchesSearch(i, search) || !!q.alsoIds?.includes(i.serverId);
     const all = [...this.items.values()]
-      .filter((i) => i.folderId === folderId && (!q.unreadOnly || !i.seen) && (!q.flaggedOnly || i.flagged) && hit(i))
+      .filter((i) => folders.includes(i.folderId) && (!q.unreadOnly || !i.seen) && (!q.flaggedOnly || i.flagged) && hit(i))
       .sort((a, b) => {
         if (q.sort && (q.sort.field !== 'date' || q.sort.dir !== 'desc')) {
           const r = compareSummaries(a, b, q.sort);

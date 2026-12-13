@@ -21,7 +21,7 @@ import { useIsMobile } from '../lib/useIsMobile';
 
 /** Ohne Auswahl: erstes Postfach / Posteingang öffnen */
 function useDefaultSelection() {
-  const { accountId, mailboxId, unified, go } = useMailRoute();
+  const { listAccountId: accountId, listMailboxId: mailboxId, unified, go } = useMailRoute();
   const { data: accounts } = useAccounts();
   const target = unified ? undefined : (accountId ?? accounts?.[0]?.id);
   const { data: mailboxes } = useMailboxes(target);
@@ -116,7 +116,7 @@ export function MailPage() {
   const compose = useUi((s) => s.compose);
   const mobileView = useUi((s) => s.mobileView);
   const setMobileView = useUi((s) => s.setMobileView);
-  const { messageId, accountId, mailboxId, go, goList } = useMailRoute();
+  const { messageId, accountId, goList } = useMailRoute();
   const isMobile = useIsMobile();
   const hasCalendars = !!usePim().data?.calendars;
   const [params, setParams] = useSearchParams();

@@ -1,6 +1,9 @@
 import type { FastifyBaseLogger } from 'fastify';
 import {
+  compareSummaries,
   DEFAULT_MESSAGE_SORT,
+  parseSearch,
+  searchDayStart,
   type AddressDTO,
   type JmapConfig,
   type MailboxDTO,
@@ -11,6 +14,7 @@ import {
   type MessageSummaryDTO,
 } from '@postwerk/shared';
 import {
+  searchableMailboxes,
   sortMailboxes,
   type AccountRecord,
   type AccountSecrets,
@@ -20,6 +24,7 @@ import {
   type MessageWithFlags,
   type OutgoingMessage,
   type ProviderEvent,
+  type SearchOptions,
   type SendOptions,
   statusReporter,
 } from '../provider.js';
@@ -127,6 +132,29 @@ function toSummary(e: JmapEmail, mailboxId?: string, ext: (id: string) => string
     hasAttachments: !!e.hasAttachment,
     size: e.size ?? 0,
   };
+}
+
+/** Filter für Email/query: Ordner-Bedingung, Sucheingabe und Schnellfilter mit UND verknüpft */
+export function jmapFilter(base: Record<string, unknown> | null, opts: Pick<ListOptions, 'search' | 'unreadOnly' | 'flaggedOnly'>): Record<string, unknown> {
+  const conditions: Record<string, unknown>[] = base ? [base] : [];
+  if (opts.search) {
+    const q = parseSearch(opts.search);
+    const phrase = (v: string) => (/\s/.test(v) ? `"${v}"` : v);
+    conditions.push(
+      ...q.words.map((v) => ({ text: phrase(v) })),
+      ...q.from.map((v) => ({ from: phrase(v) })),
+      ...q.to.map((v) => ({ operator: 'OR', conditions: [{ to: phrase(v) }, { cc: phrase(v) }] })),
+      ...q.subject.map((v) => ({ subject: phrase(v) })),
+    );
+    if (q.attachment) conditions.push({ hasAttachment: true });
+    // UTCDate ohne Sekundenbruchteile (RFC 8620 §1.4)
+    const utc = (d: Date) => d.toISOString().replace(/\.\d+Z$/, 'Z');
+    if (q.since) conditions.push({ after: utc(searchDayStart(q.since)) });
+    if (q.until) conditions.push({ before: utc(searchDayStart(q.until, 1)) });
+  }
+  if (opts.unreadOnly) conditions.push({ notKeyword: '$seen' });
+  if (opts.flaggedOnly) conditions.push({ hasKeyword: '$flagged' });
+  return conditions.length === 1 ? conditions[0] : { operator: 'AND', conditions };
 }
 
 export class JmapProvider implements MailProvider {
@@ -279,45 +307,83 @@ export class JmapProvider implements MailProvider {
         const mb = await this.split(mailboxId);
         const accountId = mb.accountId;
         const ext = await this.extFor(accountId);
-        const conditions: Record<string, unknown>[] = [{ inMailbox: mb.id }];
-        if (opts.search) conditions.push({ text: opts.search });
-        if (opts.unreadOnly) conditions.push({ notKeyword: '$seen' });
-        if (opts.flaggedOnly) conditions.push({ hasKeyword: '$flagged' });
-        const filter = conditions.length === 1 ? conditions[0] : { operator: 'AND', conditions };
-        const r = await this.client.call([
-          [
-            'Email/query',
-            {
-              accountId,
-              filter,
-              sort: jmapSort(opts.sort),
-              position: opts.offset,
-              limit: opts.limit,
-              calculateTotal: true,
-            },
-            'q',
-          ],
-          [
-            'Email/get',
-            {
-              accountId,
-              '#ids': { resultOf: 'q', name: 'Email/query', path: '/ids' },
-              properties: SUMMARY_PROPS,
-            },
-            'g',
-          ],
-        ]);
-        const q = r.get('q')!;
-        const list = (r.get('g')!.list as JmapEmail[]) ?? [];
-        const order = new Map((q.ids as string[]).map((id, i) => [id, i]));
-        list.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
-        const total = (q.total as number) ?? list.length;
+        const filter = jmapFilter({ inMailbox: mb.id }, opts);
+        const { list, total } = await this.query(accountId, filter, opts);
         return {
           items: list.map((e) => toSummary(e, mailboxId, ext)),
           total,
           offset: opts.offset,
           hasMore: opts.offset + list.length < total,
         };
+      })(),
+    );
+  }
+
+  /** Email/query samt Zusammenfassungen in Trefferreihenfolge */
+  private async query(accountId: string, filter: Record<string, unknown>, opts: ListOptions): Promise<{ list: JmapEmail[]; total: number }> {
+    const r = await this.client.call([
+      [
+        'Email/query',
+        {
+          accountId,
+          filter,
+          sort: jmapSort(opts.sort),
+          position: opts.offset,
+          limit: opts.limit,
+          calculateTotal: true,
+        },
+        'q',
+      ],
+      [
+        'Email/get',
+        {
+          accountId,
+          '#ids': { resultOf: 'q', name: 'Email/query', path: '/ids' },
+          properties: SUMMARY_PROPS,
+        },
+        'g',
+      ],
+    ]);
+    const q = r.get('q')!;
+    const list = (r.get('g')!.list as JmapEmail[]) ?? [];
+    const order = new Map((q.ids as string[]).map((id, i) => [id, i]));
+    list.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+    return { list, total: (q.total as number) ?? list.length };
+  }
+
+  async searchMessages(opts: SearchOptions): Promise<MessageListDTO> {
+    return this.wrap(
+      (async () => {
+        const boxes = await this.listMailboxes();
+        const allowed = new Set(searchableMailboxes(boxes, opts.includeTrash).map((m) => m.id));
+        const accounts = (await this.client.mailAccounts()).slice(0, 16);
+        const primary = await this.aid();
+        const single = accounts.length === 1;
+        // Mehrere Konten (Freigaben): jedes ab 0 laden und zusammenführen
+        const results = await Promise.allSettled(
+          accounts.map(async ({ id: accountId }) => {
+            const ext = (id: string) => joinId(primary, accountId, id);
+            const excluded = [
+              ...new Set(boxes.filter((m) => !m.noSelect && !allowed.has(m.id)).map((m) => splitId(primary, m.id)).filter((m) => m.accountId === accountId).map((m) => m.id)),
+            ];
+            const filter = jmapFilter(excluded.length ? { inMailboxOtherThan: excluded } : null, opts);
+            const { list, total } = await this.query(accountId, filter, single ? opts : { ...opts, offset: 0, limit: opts.offset + opts.limit });
+            const items = list.map((e) => {
+              const ids = Object.keys(e.mailboxIds ?? {}).map(ext);
+              return toSummary(e, ids.find((id) => allowed.has(id)) ?? ids[0], ext);
+            });
+            return { items, total };
+          }),
+        );
+        const ok = results.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
+        const failed = results.find((r) => r.status === 'rejected');
+        if (failed && !ok.length) throw failed.reason;
+        if (failed) this.log.debug({ err: failed.reason }, 'Suche: freigegebenes Konto nicht durchsuchbar');
+        const total = ok.reduce((n, r) => n + r.total, 0);
+        const items = single
+          ? ok[0].items
+          : ok.flatMap((r) => r.items).sort((a, b) => compareSummaries(a, b, opts.sort)).slice(opts.offset, opts.offset + opts.limit);
+        return { items, total, offset: opts.offset, hasMore: opts.offset + items.length < total, ...(failed ? { incomplete: true } : {}) };
       })(),
     );
   }

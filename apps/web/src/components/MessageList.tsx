@@ -15,22 +15,27 @@ import {
   CornerUpLeft,
   ExternalLink,
   Inbox,
+  Folder,
+  SearchX,
 } from 'lucide-react';
 import { MESSAGE_SORT_FIELDS, type AccountDTO, type MessageSortField, type MessageSummaryDTO } from '@postwerk/shared';
-import { useAccounts, useMailboxes, useMessages, useUnifiedInbox } from '../api/hooks';
+import { useAccounts, useMailboxes, useMailboxMap, useMessages, useSearch, useUnifiedInbox } from '../api/hooks';
 import { msgKey, openMessageWindow, useMailActions, useMailRoute } from '../lib/mail';
 import { useIsMobile } from '../lib/useIsMobile';
 import { displayName, formatListDate, groupMessages, mailboxLabel } from '../lib/format';
 import { toast, useUi } from '../store/ui';
 import { Avatar, Spinner, useMenu } from './primitives';
+import { SearchScopes } from './SearchPanel';
 import { DRAG_TYPE, folderMenuItems } from './NavPane';
 
 interface RowProps {
   m: MessageSummaryDTO;
-  /** Listenschlüssel (in „Alle Posteingänge“ accountId:id) */
+  /** Listenschlüssel (über mehrere Ordner accountId:id) */
   rowKey: string;
-  /** Postfach der Nachricht – nur in der gemeinsamen Liste */
+  /** Postfach der Nachricht – nur in Listen über mehrere Postfächer */
   account?: AccountDTO;
+  /** Ordner der Nachricht – nur in der ordnerübergreifenden Suche */
+  folder?: string;
   focused: boolean;
   selected: boolean;
   showTo: boolean;
@@ -42,7 +47,7 @@ interface RowProps {
   onQuick: (action: 'delete' | 'seen' | 'flag', m: MessageSummaryDTO) => void;
 }
 
-const Row = memo(function Row({ m, rowKey, account, focused, selected, showTo, onClick, onOpenWindow, onCheck, onContext, onDragStart, onQuick }: RowProps) {
+const Row = memo(function Row({ m, rowKey, account, folder, focused, selected, showTo, onClick, onOpenWindow, onCheck, onContext, onDragStart, onQuick }: RowProps) {
   const { t } = useTranslation();
   const person = showTo ? m.to[0] : m.from[0];
   const name = showTo ? `${t('reader.to')}: ${m.to.map((a) => displayName(a)).join(', ') || '—'}` : displayName(person);
@@ -80,6 +85,11 @@ const Row = memo(function Row({ m, rowKey, account, focused, selected, showTo, o
               {account.name}
             </span>
           )}
+          {folder && (
+            <span className="m-folder" title={folder}>
+              <Folder size={11} /> {folder}
+            </span>
+          )}
         </div>
         {m.preview && <div className="m-preview">{m.preview}</div>}
       </div>
@@ -107,27 +117,36 @@ const SORT_LABEL: Record<MessageSortField, string> = {
 
 export function MessageList() {
   const { t } = useTranslation();
-  const { unified, accountId, mailboxId, messageKey, listKey, openKey, urlFor } = useMailRoute();
+  const { unified, listAccountId: accountId, listMailboxId: mailboxId, messageKey, listKey, openKey, urlFor } = useMailRoute();
   const isMobile = useIsMobile();
   const filter = useUi((s) => s.filter);
   const setFilter = useUi((s) => s.setFilter);
   const sort = useUi((s) => s.sort);
   const setSort = useUi((s) => s.setSort);
   const search = useUi((s) => s.search);
+  const scope = useUi((s) => s.searchScope);
+  const searchTrash = useUi((s) => s.searchTrash);
+  const setSearchScope = useUi((s) => s.setSearchScope);
+  const setSearchTrash = useUi((s) => s.setSearchTrash);
+  /** Suche über mehrere Ordner: Einträge tragen accountId, Schlüssel sind accountId:id */
+  const wide = !!search && scope !== 'folder';
   const selected = useUi((s) => s.selected);
   const anchorId = useUi((s) => s.anchorId);
   const setSelected = useUi((s) => s.setSelected);
   const { data: accounts } = useAccounts();
   const { data: mailboxes } = useMailboxes(unified ? undefined : accountId);
   const mailbox = unified ? undefined : mailboxes?.find((m) => m.id === mailboxId);
-  const single = useMessages(unified ? undefined : accountId, unified ? undefined : mailboxId, filter, search, sort);
-  const all = useUnifiedInbox(unified, filter, search, sort);
-  const q = (unified ? all : single) as typeof single;
-  const failed = unified ? (all.data?.pages[0]?.failed ?? []) : [];
+  const single = useMessages(wide ? undefined : accountId, mailboxId, filter, search, sort);
+  const all = useUnifiedInbox(unified && !wide, filter, search, sort);
+  const found = useSearch(wide, scope === 'all' ? null : accountId, search, searchTrash, filter, sort);
+  const q = (wide ? found : unified ? all : single) as typeof single;
+  const failed = (wide ? found : all).data?.pages[0]?.failed ?? [];
+  const incomplete = !!search && !!q.data?.pages[0]?.incomplete;
+  const folders = useMailboxMap(wide ? (scope === 'all' ? (accounts?.map((a) => a.id) ?? []) : accountId ? [accountId] : []) : []);
   const actions = useMailActions();
   // Ordner für „Verschieben nach…“: Postfach der ausgewählten Nachrichten
   const { data: moveMailboxes } = useMailboxes(actions.moveAccountId);
-  const keyOf = (m: MessageSummaryDTO) => (unified && m.accountId ? msgKey(m.accountId, m.id) : m.id);
+  const keyOf = (m: MessageSummaryDTO) => ((unified || wide) && m.accountId ? msgKey(m.accountId, m.id) : m.id);
   const messageId = messageKey;
   const menu = useMenu();
   const sentinel = useRef<HTMLDivElement>(null);
@@ -140,11 +159,12 @@ export function MessageList() {
       return seen.has(k) ? false : (seen.add(k), true);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q.data, unified]);
+  }, [q.data, unified, wide]);
   // Datums-Gruppen nur bei Sortierung nach Datum, sonst eine flache Liste
   const groups = useMemo(() => (sort.field === 'date' ? groupMessages(items) : items.length ? [{ group: '', items }] : []), [items, sort.field]);
   const total = q.data?.pages[0]?.total ?? 0;
-  const showTo = mailbox?.role === 'sent' || mailbox?.role === 'drafts';
+  const folderOf = (m: MessageSummaryDTO) => (wide ? folders.get(m.accountId ?? '')?.get(m.mailboxId) : mailbox);
+  const showTo = (m: MessageSummaryDTO) => ['sent', 'drafts'].includes(folderOf(m)?.role ?? '');
   const accountById = useMemo(() => new Map(accounts?.map((a) => [a.id, a])), [accounts]);
 
   useEffect(() => {
@@ -176,7 +196,7 @@ export function MessageList() {
   // Scroll-Position bei Ordnerwechsel zurücksetzen
   useEffect(() => {
     scroller.current?.scrollTo({ top: 0 });
-  }, [listKey, filter, search, sort]);
+  }, [listKey, filter, search, scope, searchTrash, sort]);
 
   const onClick = (e: React.MouseEvent, m: MessageSummaryDTO) => {
     const key = keyOf(m);
@@ -226,7 +246,7 @@ export function MessageList() {
       e.preventDefault();
       return;
     }
-    e.dataTransfer.setData(DRAG_TYPE, JSON.stringify({ accountId: acc, mailboxId: actions.currentOf(acc)?.id, ids }));
+    e.dataTransfer.setData(DRAG_TYPE, JSON.stringify({ accountId: acc, mailboxId: actions.groupByFolder(keys).length === 1 ? actions.folderOf(keys[0])?.id : undefined, ids }));
     e.dataTransfer.setData('text/plain', `${ids.length} E-Mail(s)`);
     e.dataTransfer.effectAllowed = 'move';
   };
@@ -340,6 +360,7 @@ export function MessageList() {
           {sort.dir === 'asc' ? <ArrowUp size={14} /> : <ArrowDown size={14} />}
         </button>
       </div>
+      {search && <SearchScopes />}
       <div ref={scroller} className={`list-scroll${selected.size > 0 ? ' multiselect' : ''}`} role="listbox" aria-multiselectable>
         {q.isLoading && (
           <div className="center-fill">
@@ -351,6 +372,11 @@ export function MessageList() {
             <div className="alert">
               {t('nav.unifiedFailed', { names: failed.map((id) => accountById.get(id)?.name ?? id).join(', ') })}
             </div>
+          </div>
+        )}
+        {incomplete && !q.error && (
+          <div style={{ padding: '8px 12px 0' }}>
+            <div className="alert info">{t('search.incomplete')}</div>
           </div>
         )}
         {q.error && (
@@ -365,8 +391,18 @@ export function MessageList() {
         )}
         {!q.isLoading && !q.error && items.length === 0 && (
           <div className="center-fill">
-            <Inbox size={40} strokeWidth={1.2} />
+            {search ? <SearchX size={40} strokeWidth={1.2} /> : <Inbox size={40} strokeWidth={1.2} />}
             {search ? t('list.emptySearch', { q: search }) : t('list.empty')}
+            {search && !wide && (
+              <button className="btn small" onClick={() => setSearchScope(unified ? 'all' : 'account')}>
+                {unified ? t('search.tryAll') : t('search.tryAccount')}
+              </button>
+            )}
+            {wide && !searchTrash && (
+              <button className="btn small" onClick={() => setSearchTrash(true)}>
+                {t('search.tryTrash')}
+              </button>
+            )}
           </div>
         )}
         {groups.map((g) => (
@@ -377,10 +413,11 @@ export function MessageList() {
                 key={keyOf(m)}
                 rowKey={keyOf(m)}
                 m={m}
-                account={unified && m.accountId ? accountById.get(m.accountId) : undefined}
+                account={(wide ? scope === 'all' && (accounts?.length ?? 0) > 1 : unified) && m.accountId ? accountById.get(m.accountId) : undefined}
+                folder={wide && folderOf(m) ? mailboxLabel(folderOf(m)!) : undefined}
                 focused={keyOf(m) === messageId && selected.size === 0}
                 selected={selected.has(keyOf(m))}
-                showTo={showTo}
+                showTo={showTo(m)}
                 onClick={onClick}
                 onOpenWindow={onOpenWindow}
                 onCheck={onCheck}

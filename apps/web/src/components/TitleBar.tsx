@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
-import { Bell, HelpCircle, LogOut, Search, Settings, Shield, Users, X, Moon, Sun } from 'lucide-react';
+import { Bell, HelpCircle, LogOut, Search, Settings, Shield, SlidersHorizontal, Users, X, Moon, Sun } from 'lucide-react';
+import { SEARCH_MAX_LENGTH } from '@postwerk/shared';
 import { api } from '../api/client';
-import { useMe, usePrefsMutation, useMailboxes } from '../api/hooks';
-import { useUi } from '../store/ui';
+import { useMe, usePrefsMutation } from '../api/hooks';
+import { useUi, type SearchScope } from '../store/ui';
 import { Avatar, useMenu } from './primitives';
 import { useMailRoute } from '../lib/mail';
-import { mailboxLabel } from '../lib/format';
+import { SearchPanel, useSearchScopes } from './SearchPanel';
 import { AppSwitcher, type AppSection } from './AppSwitcher';
 
 export type { AppSection };
@@ -24,9 +25,11 @@ export function TitleBar({ section, sideSwitch = false }: { section: AppSection;
   const setSearch = useUi((s) => s.setSearch);
   const openSettings = useUi((s) => s.openSettings);
   const setShortcutsOpen = useUi((s) => s.setShortcutsOpen);
-  const { accountId, mailboxId, listKey, unified } = useMailRoute();
-  const { data: mailboxes } = useMailboxes(unified ? undefined : accountId);
-  const folder = unified ? undefined : mailboxes?.find((m) => m.id === mailboxId);
+  const scope = useUi((s) => s.searchScope);
+  const { listKey } = useMailRoute();
+  const scopes = useSearchScopes();
+  const scopeLabel = (scopes.find((s) => s.value === scope) ?? scopes[0]).label;
+  const [filters, setFilters] = useState(false);
   const [value, setValue] = useState(search);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -36,9 +39,21 @@ export function TitleBar({ section, sideSwitch = false }: { section: AppSection;
 
   // Debounce
   useEffect(() => {
-    const h = setTimeout(() => value !== search && setSearch(value.trim()), 350);
+    const q = value.trim();
+    if (q === search) return;
+    // Viele Ordner zu durchsuchen dauert: erst bei einer Tipp-Pause und ab zwei Zeichen (Enter sucht sofort)
+    const wide = !!q && scope !== 'folder';
+    if (wide && q.length < 2) return;
+    const h = setTimeout(() => setSearch(q), wide ? 700 : 350);
     return () => clearTimeout(h);
-  }, [value, search, setSearch]);
+  }, [value, search, scope, setSearch]);
+
+  const closeFilters = useCallback(() => setFilters(false), []);
+  const applyFilters = (q: string, s: SearchScope) => {
+    setValue(q);
+    setSearch(q, s);
+    setFilters(false);
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -76,20 +91,18 @@ export function TitleBar({ section, sideSwitch = false }: { section: AppSection;
           value={value}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') setSearch(value.trim());
+            if (e.key === 'Enter') {
+              setSearch(value.trim());
+              setFilters(false);
+            }
             if (e.key === 'Escape') {
               setValue('');
               setSearch('');
               inputRef.current?.blur();
             }
           }}
-          placeholder={
-            unified
-              ? `${t('search.placeholder')} ${t('search.in', { folder: t('nav.allInboxes') })}`
-              : folder
-                ? `${t('search.placeholder')} ${t('search.in', { folder: mailboxLabel(folder) })}`
-                : t('search.placeholder')
-          }
+          placeholder={`${t('search.placeholder')} ${t('search.in', { folder: scopeLabel })}`}
+          maxLength={SEARCH_MAX_LENGTH}
           aria-label={t('search.placeholder')}
         />
         <Search size={16} className="s-icon" />
@@ -105,6 +118,16 @@ export function TitleBar({ section, sideSwitch = false }: { section: AppSection;
             <X size={16} />
           </button>
         )}
+        <button
+          className={`icon-btn s-filter${filters ? ' active' : ''}`}
+          title={t('search.filters')}
+          aria-label={t('search.filters')}
+          aria-expanded={filters}
+          onClick={() => setFilters((v) => !v)}
+        >
+          <SlidersHorizontal size={16} />
+        </button>
+        {filters && <SearchPanel value={value} onSearch={applyFilters} onClose={closeFilters} />}
       </div>
       <div className="tb-actions">
         <span className="hide-mobile" title={online ? 'Online' : t('toast.offline')} style={{ padding: '0 8px', display: 'inline-flex' }}>

@@ -409,7 +409,7 @@ a {
   height: 32px;
   border-radius: var(--radius);
   border: 1px solid transparent;
-  padding: 0 34px 0 36px;
+  padding: 0 64px 0 36px;
   background: rgba(255, 255, 255, 0.2);
   color: #fff;
   outline: none;
@@ -435,9 +435,109 @@ a {
 .titlebar .search input:focus ~ .s-icon {
   color: var(--accent);
 }
-.titlebar .search .s-clear {
+.titlebar .search .s-filter {
   position: absolute;
   right: 2px;
+  top: 2px;
+  width: 28px;
+  height: 28px;
+}
+.titlebar .search input:focus ~ .s-filter {
+  color: var(--text-2);
+}
+.titlebar .search .s-filter.active {
+  background: rgba(255, 255, 255, 0.25);
+}
+.search-panel {
+  position: absolute;
+  z-index: 60;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  padding: 14px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  box-shadow: var(--shadow-3);
+  max-height: calc(100vh - var(--titlebar-h) - 20px);
+  overflow: auto;
+}
+.search-panel .field {
+  display: grid;
+  grid-template-columns: 90px 1fr;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.titlebar .search .search-panel .input {
+  height: 34px;
+  padding: 0 10px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+}
+.titlebar .search .search-panel .input:focus {
+  border-color: var(--accent);
+}
+.search-dates {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.search-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 12px 94px;
+}
+.titlebar .search .search-check input {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  accent-color: var(--accent);
+}
+.search-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.center-fill > .btn:not(.primary) {
+  color: var(--text);
+}
+.search-scopes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border);
+  flex: none;
+}
+.search-scopes button {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.search-scopes button:hover {
+  background: var(--surface-hover);
+}
+.search-scopes button.active {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent);
+  font-weight: 600;
+}
+.titlebar .search .s-clear {
+  position: absolute;
+  right: 30px;
   top: 2px;
   width: 28px;
   height: 28px;
@@ -3563,6 +3663,34 @@ body.cal-dragging * {
   white-space: nowrap;
   font-size: 11px;
   color: var(--text-3);
+}
+
+.msg .m-folder {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  padding: 0 6px;
+  border-radius: var(--radius-s);
+  background: var(--surface-3);
+  color: var(--text-2);
+}
+.msg .m-folder svg {
+  vertical-align: -1px;
+}
+@media (max-width: 760px) {
+  .search-panel {
+    position: fixed;
+    top: calc(var(--titlebar-h) + 4px);
+    left: 8px;
+    right: 8px;
+  }
+  .search-dates {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
 }
 
 /* Terminübersicht rechts in der Mail-Ansicht */
