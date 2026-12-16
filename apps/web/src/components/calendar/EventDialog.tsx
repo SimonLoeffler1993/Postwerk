@@ -7,6 +7,7 @@ import { defaultCalendarOf, sourceLabel } from '../../lib/pim';
 import { addDays, browserTimezone, hm, parseYmd, ymd } from '../../lib/date';
 import { toast } from '../../store/ui';
 import { Dialog, Spinner } from '../primitives';
+import { LocationInput, rememberLocation } from '../LocationInput';
 import { RecipientInput } from '../RecipientInput';
 
 export type EventTarget =
@@ -239,6 +240,7 @@ export function EventDialog({ target, calendars, onClose }: { target: EventTarge
       });
       if (res.inviteError) toast(t('calendar.inviteFailed', { error: res.inviteError }), { kind: 'error' });
       else toast(t('calendar.saved'));
+      rememberLocation(form.location);
       onClose();
     } catch (e) {
       toast((e as Error).message, { kind: 'error' });
@@ -457,7 +459,7 @@ export function EventDialog({ target, calendars, onClose }: { target: EventTarge
 
           <div className="ev-row">
             <MapPin size={16} className="ev-icon" />
-            <input className="input" placeholder={t('calendar.location')} value={form.location} onChange={(e) => set('location', e.target.value)} />
+            <LocationInput value={form.location} onChange={(v) => set('location', v)} />
           </div>
 
           <div className="ev-row">

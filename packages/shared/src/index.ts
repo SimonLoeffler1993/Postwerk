@@ -771,6 +771,14 @@ export interface ContactHitDTO {
   addressbookId: string;
 }
 
+/** Vorschlag für den Ort eines Termins */
+export interface PlaceDTO {
+  /** wird ins Feld übernommen */
+  label: string;
+  /** Zusatz in der Liste, z.B. der Name des Kontakts */
+  detail?: string;
+}
+
 export interface InvitationDTO {
   method: string;
   uid: string;

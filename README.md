@@ -36,6 +36,7 @@ Die Oberfläche orientiert sich an bekannten Office-Programmen (Menüband, Ordne
   - Adressbuch mit Autovervollständigung im Empfängerfeld, Absender als Kontakt speichern
 - **Datenschutz:**
   - HTML-Mails werden bereinigt und in einer Sandbox ohne Skripte angezeigt.
+  - Adressvorschläge aus OpenStreetMap laufen über den Server und sind abschaltbar (`GEOCODER_URL=off`).
   - Externe Bilder sind standardmäßig blockiert und laufen nur über einen Proxy mit SSRF-Schutz.
 - **Sicherheit:**
   - Postfach-Passwörter sind mit AES-256-GCM verschlüsselt.
@@ -114,6 +115,7 @@ sucht die Server über JMAP-Discovery, Autoconfig, die Thunderbird-Datenbank und
 | `MAX_UPLOAD_MB`      | `25`                    | Maximale Größe pro Anhang |
 | `MAX_CLOUD_UPLOAD_MB`| `2048`                  | Maximale Dateigröße für Nextcloud-Links (nur für Benutzer mit verbundener Nextcloud) |
 | `AUTOCONFIG_ISPDB`   | `true`                  | Thunderbird-ISPDB für die Server-Erkennung abfragen (sendet nur die Domain) |
+| `GEOCODER_URL`       | `https://photon.komoot.io` | Photon-Server für Adressvorschläge im Termin, `off` schaltet sie ab ([mehr](#adressvorschläge)) |
 | `PROXY_ALLOW_PRIVATE`| `false`                 | Bild-Proxy darf private IP-Bereiche abrufen |
 | `TRUST_PROXY`        | `true`                  | `X-Forwarded-*`-Header des Reverse Proxys vertrauen (ohne Proxy auf `false` setzen) |
 | `SESSION_DAYS`       | `30`                    | Gültigkeit einer Anmeldung in Tagen |
@@ -264,6 +266,11 @@ synchronisierten Geräten zu sehen.
     Terminen) und Erinnerung. Bei Serien lässt sich ein einzelner Termin oder die ganze Serie ändern bzw. löschen.
   - Termine werden mit der Zeitzone des Browsers gespeichert. Komplexere Wiederholungsregeln und unbekannte
     Eigenschaften aus anderen Programmen bleiben beim Bearbeiten erhalten.
+  - <a id="adressvorschläge"></a>Das Feld *Ort* schlägt beim Tippen frühere Orte, Anschriften aus den Kontakten und
+    Adressen aus OpenStreetMap vor. Für letztere fragt der Postwerk-Server einen
+    [Photon](https://github.com/komoot/photon)-Server ab, der nur den eingetippten Text und die IP des Postwerk-Servers
+    sieht. Der voreingestellte öffentliche Server ist nur für gelegentliche Suchen gedacht; bei vielen Benutzern bitte
+    mit `GEOCODER_URL` einen eigenen angeben.
 - **Einladungen:**
   - Hat ein Termin Teilnehmer, verschickt Postwerk die Einladung über das gewählte Postfach (iMIP, `METHOD:REQUEST`).
     Bei Änderungen geht ein Update raus, beim Löschen bzw. Entfernen von Teilnehmern eine Absage. Die Nextcloud

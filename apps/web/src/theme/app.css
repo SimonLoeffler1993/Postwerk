@@ -2543,6 +2543,40 @@ table.simple th {
   text-decoration-color: var(--text-3);
 }
 
+.location-input {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+.location-input .suggestions {
+  right: 0;
+  min-width: 0;
+  max-height: 300px;
+  border: 1px solid var(--border);
+}
+.suggestion.place {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 8px;
+}
+.suggestion.place svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--text-3);
+}
+.suggestion.place span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.suggestion.place small {
+  display: block;
+}
+.place-credit {
+  padding: 4px 10px;
+  font-size: 11px;
+  color: var(--text-3);
+  text-align: right;
+}
 .suggestion .s-contact {
   color: var(--accent);
   margin-right: 6px;

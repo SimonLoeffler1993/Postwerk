@@ -19,6 +19,7 @@ import type { PimSources } from '../services/dav/sources.js';
 import type { DavAccountService } from '../services/dav/accounts.js';
 import type { CalendarService } from '../services/nextcloud/calendar.js';
 import type { ContactsService } from '../services/nextcloud/contacts.js';
+import type { Geocoder } from '../services/geocoder.js';
 import { accountForAddress, myAddresses, resolveSender, type InvitationService } from '../services/nextcloud/invitations.js';
 import { shiftSeries } from '../services/nextcloud/shift.js';
 import { attendeesOf, organizerOf } from '../services/nextcloud/ical.js';
@@ -30,6 +31,7 @@ interface Deps {
   calendar: CalendarService;
   contacts: ContactsService;
   invitations: InvitationService;
+  geocoder: Geocoder;
 }
 
 type CalParams = { Params: { cal: string } };
@@ -41,7 +43,7 @@ type MsgParams = { Params: { accountId: string; messageId: string } };
 const contactUpdateSchema = contactInputSchema.and(z.object({ etag: z.string().optional() }));
 
 /** Kalender, Kontakte und Einladungen über die Nextcloud und fremde CalDAV-/CardDAV-Konten */
-export default async function pimRoutes(app: FastifyInstance, { ctx, pim, davAccounts, calendar, contacts, invitations }: Deps) {
+export default async function pimRoutes(app: FastifyInstance, { ctx, pim, davAccounts, calendar, contacts, invitations, geocoder }: Deps) {
   app.addHook('preHandler', authGuard);
 
   /** Fehler beim Versand der Einladungen melden, ohne das Speichern rückgängig zu machen */
@@ -208,6 +210,19 @@ export default async function pimRoutes(app: FastifyInstance, { ctx, pim, davAcc
     if (!(await pim.hasContacts(user.id))) return [];
     return contacts.search(user.id, (req.query.q ?? '').slice(0, 200));
   });
+
+  // Orts-Vorschläge für Termine: Kontakte und Kartendienst getrennt, damit ein langsamer Dienst nicht aufhält
+  app.get<{ Querystring: { q?: string } }>('/api/contacts/places', async (req) => {
+    const user = requireUser(req);
+    if (!(await pim.hasContacts(user.id))) return [];
+    return contacts.searchPlaces(user.id, (req.query.q ?? '').slice(0, 200));
+  });
+
+  app.get<{ Querystring: { q?: string; lang?: string } }>(
+    '/api/places',
+    { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } },
+    async (req) => geocoder.search((req.query.q ?? '').slice(0, 200), req.query.lang),
+  );
 
   app.get<{ Querystring: { address?: string } }>('/api/contacts/by-email', async (req) => {
     const user = requireUser(req);

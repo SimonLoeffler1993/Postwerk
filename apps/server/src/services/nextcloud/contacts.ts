@@ -1,4 +1,4 @@
-import type { AddressbookDTO, ContactDTO, ContactHitDTO, ContactInput } from '@postwerk/shared';
+import type { AddressbookDTO, ContactDTO, ContactHitDTO, ContactInput, PlaceDTO, PostalAddressDTO } from '@postwerk/shared';
 import { badRequest, HttpError } from '../../lib/errors.js';
 import { decodeId, decodeSourceId, encodeId, encodeSourceId, text, type DavClient, type DavResource } from './dav.js';
 import type { PimSources } from '../dav/sources.js';
@@ -38,6 +38,15 @@ export function readOnlyFrom(props: Record<string, unknown>): boolean {
   const set = props['current-user-privilege-set'] as { privilege?: Record<string, unknown>[] } | undefined;
   if (!set?.privilege) return false;
   return !set.privilege.some((p) => 'write' in p || 'all' in p || 'write-content' in p);
+}
+
+/** Anschrift einzeilig: „Musterstr. 1, 12345 Berlin“, Land nur im Ausland */
+function postalLine(a: PostalAddressDTO): string {
+  const country = /^(deutschland|germany|de)$/i.test(a.country.trim()) ? '' : a.country;
+  return [a.street.replace(/\s*[\r\n]+\s*/g, ', '), `${a.postcode} ${a.city}`, country]
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .join(', ');
 }
 
 const SYSTEM_BOOK = /z-server-generated--system/;
@@ -213,6 +222,26 @@ export class ContactsService {
       .sort((a, b) => a.score - b.score || (a.name ?? a.address).localeCompare(b.name ?? b.address, 'de'))
       .slice(0, limit)
       .map(({ score: _s, ...h }) => h);
+  }
+
+  /** Orts-Vorschläge für Termine: Anschriften, gesucht über Name, Firma und Anschrift */
+  async searchPlaces(userId: string, q: string, limit = 5): Promise<PlaceDTO[]> {
+    const words = q.toLowerCase().split(/[\s,]+/).filter(Boolean);
+    if (!words.length) return [];
+    const c = await this.load(userId);
+    const hits = new Map<string, PlaceDTO>();
+    for (const b of c.books) {
+      for (const { fields: f } of c.contacts.get(bookKey(b))?.items ?? []) {
+        if (f.isGroup) continue;
+        for (const a of f.addresses) {
+          const label = postalLine(a);
+          const haystack = `${f.fn} ${f.org} ${label}`.toLowerCase();
+          if (!label || hits.has(label) || !words.every((w) => haystack.includes(w))) continue;
+          hits.set(label, { label, detail: f.fn || f.org || undefined });
+        }
+      }
+    }
+    return [...hits.values()].sort((a, b) => (a.detail ?? '').localeCompare(b.detail ?? '', 'de')).slice(0, limit);
   }
 
   /** Kontakt zu einer E-Mail-Adresse (für „Kontakt anzeigen“) */

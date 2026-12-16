@@ -21,6 +21,7 @@ import mailRoutes from './routes/mail.js';
 import miscRoutes from './routes/misc.js';
 import wsRoutes from './routes/ws.js';
 import nextcloudRoutes from './routes/nextcloud.js';
+import { Geocoder } from './services/geocoder.js';
 import pimRoutes from './routes/pim.js';
 import snippetRoutes from './routes/snippets.js';
 import { CalendarService } from './services/nextcloud/calendar.js';
@@ -150,7 +151,7 @@ export async function buildApp(db: Db, opts: { logger?: boolean } = {}): Promise
   await app.register(mailRoutes, { ctx, uploads, nextcloud });
   await app.register(miscRoutes, { ctx, uploads, nextcloud });
   await app.register(nextcloudRoutes, { nextcloud });
-  await app.register(pimRoutes, { ctx, pim, davAccounts, calendar, contacts, invitations });
+  await app.register(pimRoutes, { ctx, pim, davAccounts, calendar, contacts, invitations, geocoder: new Geocoder(config.geocoderUrl, app.log) });
   await app.register(snippetRoutes, { ctx });
   await app.register(wsRoutes, { ctx });
 
