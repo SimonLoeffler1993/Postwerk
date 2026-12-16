@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useParams } from 'react-router-dom';
-import { CalendarDays, ChevronLeft, ChevronRight, List, Lock, Plus } from 'lucide-react';
-import type { EventInstanceDTO } from '@postwerk/shared';
+import { CalendarDays, ChevronLeft, ChevronRight, List, Lock, Plus, Star } from 'lucide-react';
+import type { CalendarDTO, EventInstanceDTO } from '@postwerk/shared';
 import { useCalendars, useEvents, useMoveEvent, usePim, usePimSettings } from '../api/hooks';
 import { choiceDialog, toast } from '../store/ui';
 import { TitleBar } from '../components/TitleBar';
 import { AppSwitcher } from '../components/AppSwitcher';
 import { SettingsDialog } from '../components/SettingsDialog';
 import { PimNotConnected } from '../components/PimNotConnected';
-import { groupBySource } from '../lib/pim';
+import { defaultCalendarOf, groupBySource } from '../lib/pim';
 import { Spinner } from '../components/primitives';
 import { AgendaView, MiniMonth, MonthView, TimeGrid } from '../components/calendar/views';
 import { EventDialog, type EventTarget } from '../components/calendar/EventDialog';
@@ -50,6 +50,9 @@ export function CalendarPage() {
   const pimSave = usePimSettings();
   const move = useMoveEvent();
   const hidden = useMemo(() => new Set(pim.data?.settings.hiddenCalendars ?? []), [pim.data]);
+  const defaultCal = defaultCalendarOf(calendars.data, pim.data?.settings);
+  /** Stern nur anbieten, wenn es etwas auszuwählen gibt */
+  const canChooseDefault = (calendars.data?.filter((c) => !c.readOnly).length ?? 0) > 1;
   const { from, to } = rangeFor(view, date);
   const events = useEvents(from.toISOString(), to.toISOString(), connected);
   const [target, setTarget] = useState<EventTarget | null>(null);
@@ -87,6 +90,15 @@ export function CalendarPage() {
     else next.add(id);
     pimSave.mutate({ hiddenCalendars: [...next] });
   };
+
+  const makeDefault = (c: CalendarDTO) =>
+    pimSave.mutate(
+      { defaultCalendar: c.id },
+      {
+        onSuccess: () => toast(t('calendar.defaultSet', { name: c.name })),
+        onError: (err) => toast((err as Error).message, { kind: 'error' }),
+      },
+    );
 
   /** Termin per Ziehen verschoben bzw. Länge geändert: bei Serien und Teilnehmern nachfragen, dann speichern */
   const changeEvent = async (e: EventInstanceDTO, start: Date, end: Date) => {
@@ -165,18 +177,36 @@ export function CalendarPage() {
               {groupBySource(calendars.data ?? []).map(([source, list], _i, all) => (
                 <div key={source}>
                   <div className="nav-section-title">{all.length > 1 ? source : t('calendar.calendars')}</div>
-                  {list.map((c) => (
-                    <label key={c.id} className="cal-toggle">
-                      <input type="checkbox" checked={!hidden.has(c.id)} onChange={() => toggle(c.id)} style={{ accentColor: c.color }} />
-                      <span className="cal-swatch" style={{ background: c.color }} />
-                      <span className="f-name">{c.name}</span>
-                      {c.readOnly && (
-                        <span className="f-lock" title={t('pim.readOnly')}>
-                          <Lock size={12} />
-                        </span>
-                      )}
-                    </label>
-                  ))}
+                  {list.map((c) => {
+                    const isDefault = c.id === defaultCal?.id;
+                    const starLabel = isDefault ? t('calendar.defaultCalendar') : t('calendar.makeDefault');
+                    return (
+                      <div key={c.id} className="cal-row">
+                        <label className="cal-toggle">
+                          <input type="checkbox" checked={!hidden.has(c.id)} onChange={() => toggle(c.id)} style={{ accentColor: c.color }} />
+                          <span className="cal-swatch" style={{ background: c.color }} />
+                          <span className="f-name">{c.name}</span>
+                          {c.readOnly && (
+                            <span className="f-lock" title={t('pim.readOnly')}>
+                              <Lock size={12} />
+                            </span>
+                          )}
+                        </label>
+                        {canChooseDefault && !c.readOnly && (
+                          <button
+                            type="button"
+                            className={`icon-btn cal-star${isDefault ? ' active' : ''}`}
+                            aria-pressed={isDefault}
+                            aria-label={`${c.name}: ${starLabel}`}
+                            title={starLabel}
+                            onClick={() => c.id !== pim.data?.settings.defaultCalendar && makeDefault(c)}
+                          >
+                            <Star size={14} fill={isDefault ? 'currentColor' : 'none'} />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               ))}
             </div>

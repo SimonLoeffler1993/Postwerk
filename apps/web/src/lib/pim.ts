@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { formatAddress, type AddressDTO } from '@postwerk/shared';
+import { formatAddress, type AddressDTO, type CalendarDTO, type PimSettings } from '@postwerk/shared';
 import { useAccounts } from '../api/hooks';
 import { toast, useUi } from '../store/ui';
 
@@ -35,6 +35,17 @@ export function contactNewUrl(book: string, prefill: { name?: string; email?: st
   if (prefill.email) q.set('email', prefill.email);
   const qs = q.toString();
   return `/contacts/${encodeURIComponent(book)}/new${qs ? `?${qs}` : ''}`;
+}
+
+/** Kalender für neue Termine: Einstellung oder erster beschreibbarer (wie `defaultCalendarId` im Server) */
+export function defaultCalendarOf(calendars: CalendarDTO[] | undefined, settings: PimSettings | undefined): CalendarDTO | undefined {
+  const writable = calendars?.filter((c) => !c.readOnly) ?? [];
+  return writable.find((c) => c.id === settings?.defaultCalendar) ?? writable[0];
+}
+
+/** Name eines Kalenders bzw. Adressbuchs, bei mehreren Quellen mit Quelle: "Persönlich (Nextcloud)" */
+export function sourceLabel(item: { name: string; source: string }, all: { source: string }[]): string {
+  return all.some((x) => x.source !== item.source) ? `${item.name} (${item.source})` : item.name;
 }
 
 /** Kalender bzw. Adressbücher nach Quelle gruppieren (Reihenfolge der Quellen bleibt erhalten) */

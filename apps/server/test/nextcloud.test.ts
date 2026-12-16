@@ -344,6 +344,89 @@ describe('Nextcloud über die HTTP-API', () => {
     expect(eas.sent.length).toBe(sentBefore);
   });
 
+  describe('Anhänge empfangener Mails speichern', () => {
+    let url = '';
+    let ids: string[] = [];
+    const save = (folder: string, attachmentIds = ids) => req('POST', url, { folder, attachmentIds });
+
+    beforeAll(async () => {
+      nc.folders.add('/Ablage');
+      nc.folders.add('/Ablage/Rechnungen & Co');
+      const sent = await req('POST', `/api/accounts/${accountId}/send`, {
+        to: [{ address: 'anna@example.org' }],
+        subject: 'Zwei Anhänge',
+        html: '<p>Anbei</p>',
+        uploads: [
+          (await upload('Rechnung.pdf', Buffer.from('%PDF-eins'))).body.id,
+          (await upload('Foto.jpg', Buffer.from('JPEG-zwei'))).body.id,
+        ],
+      });
+      expect(sent.status).toBe(200);
+      // die gesendete MIME-Nachricht als empfangene Mail bereitstellen
+      const msg = eas.deliver('1', { subject: 'Zwei Anhänge', attachment: { name: 'x', content: 'x' } });
+      msg.mime = eas.sent.at(-1)!.mime;
+      const list = await req('GET', `/api/accounts/${accountId}/messages?mailbox=1`);
+      const id = list.body.items.find((i: { subject: string }) => i.subject === 'Zwei Anhänge').id;
+      const base = `/api/accounts/${accountId}/messages/${encodeURIComponent(id)}`;
+      url = `${base}/attachments/save`;
+      ids = (await req('GET', base)).body.attachments.map((a: { id: string }) => a.id);
+      expect(ids).toHaveLength(2);
+    });
+
+    it('speichert einzeln und gesammelt, ohne vorhandene Dateien zu überschreiben', async () => {
+      const one = await save('/Ablage/Rechnungen & Co/', [ids[0]]);
+      expect(one.status).toBe(200);
+      expect(one.body).toEqual({
+        folder: '/Ablage/Rechnungen & Co',
+        files: [{ name: 'Rechnung.pdf', path: '/Ablage/Rechnungen & Co/Rechnung.pdf' }],
+      });
+      const both = await save('/Ablage/Rechnungen & Co');
+      expect(both.body.files.map((f: { name: string }) => f.name)).toEqual(['Rechnung (2).pdf', 'Foto.jpg']);
+      expect(nc.files.get('/Ablage/Rechnungen & Co/Rechnung.pdf')!.content.toString()).toBe('%PDF-eins');
+      expect(nc.files.get('/Ablage/Rechnungen & Co/Foto.jpg')!.content.toString()).toBe('JPEG-zwei');
+    });
+
+    it('speichert auf der obersten Ebene', async () => {
+      const res = await save('/', [ids[1]]);
+      expect(res.body).toEqual({ folder: '/', files: [{ name: 'Foto.jpg', path: '/Foto.jpg' }] });
+      expect(nc.files.has('/Foto.jpg')).toBe(true);
+    });
+
+    it('lässt nichts zurück, wenn ein Upload scheitert', async () => {
+      const before = [...nc.files.keys()];
+      // erste Datei gelingt, die zweite wird abgelehnt
+      const set = vi.spyOn(nc.files, 'set').mockImplementationOnce((k, v) => {
+        nc.failNextUpload = 507;
+        return Map.prototype.set.call(nc.files, k, v) as typeof nc.files;
+      });
+      const res = await save('/Ablage');
+      expect(set).toHaveBeenCalledTimes(1);
+      set.mockRestore();
+      expect(res.status).toBe(502);
+      expect(res.body.error).toContain('Speicherplatz');
+      expect([...nc.files.keys()]).toEqual(before);
+    });
+
+    it('lehnt ungültige Ziele und unbekannte Anhänge ab', async () => {
+      const before = nc.files.size;
+      expect((await save('/Ablage/../Dokumente')).status).toBe(400);
+      expect((await save('/Foto.jpg')).status).toBe(400);
+      expect((await save('/gibt-es-nicht')).status).toBe(404);
+      expect((await save('/Ablage', ['gibt-es-nicht'])).status).toBe(404);
+      expect((await save('/Ablage', [])).status).toBe(400);
+      expect(nc.files.size).toBe(before);
+    });
+
+    it('meldet eine fehlende Nextcloud-Verbindung', async () => {
+      const row = (await db.nextcloudLink.findFirst())!;
+      await db.nextcloudLink.deleteMany();
+      const res = await save('/Ablage');
+      await db.nextcloudLink.create({ data: row });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toContain('Keine Nextcloud verbunden');
+    });
+  });
+
   it('Trennen widerruft das App-Passwort', async () => {
     expect((await req('DELETE', '/api/nextcloud')).status).toBe(200);
     expect(nc.revoked).toEqual([nc.appPassword]);

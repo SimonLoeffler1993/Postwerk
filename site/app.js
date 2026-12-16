@@ -40,6 +40,7 @@ const DEFAULTS = {
   sessionDays: 30,
   logLevel: 'info',
   ispdb: true,
+  geocoder: 'https://photon.komoot.io',
   onlyChanged: true,
   envMode: 'inline',
 };
@@ -106,6 +107,7 @@ function envVars() {
     ['MAX_CLOUD_UPLOAD_MB', s.maxCloudUpload, 2048, 'Max. Dateigröße für Nextcloud-Links', false],
     ['SESSION_DAYS', s.sessionDays, 30, 'Gültigkeit der Anmeldung in Tagen', false],
     ['AUTOCONFIG_ISPDB', s.ispdb, true, 'Thunderbird-ISPDB für die Server-Erkennung', false],
+    ['GEOCODER_URL', s.geocoder.trim(), 'https://photon.komoot.io', 'Photon-Server für Adressvorschläge („off“ = aus)', false],
     ['PROXY_ALLOW_PRIVATE', s.proxyAllowPrivate, false, 'Bild-Proxy darf private Netze abrufen', false],
     ['LOG_LEVEL', s.logLevel, 'info', null, false],
   ];

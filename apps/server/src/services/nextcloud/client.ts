@@ -269,9 +269,9 @@ export class NextcloudClient {
     throw davError(res, 'Ordner konnte nicht gelesen werden');
   }
 
-  async upload(path: string, stream: Readable, size: number, contentType: string): Promise<void> {
+  async upload(path: string, body: Buffer | Readable, size: number, contentType: string): Promise<void> {
     const res = await this.request('PUT', this.dav(path), {
-      body: stream,
+      body,
       length: size,
       headers: { 'Content-Type': contentType || 'application/octet-stream' },
       timeoutMs: UPLOAD_IDLE_MS,

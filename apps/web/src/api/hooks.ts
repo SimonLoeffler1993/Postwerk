@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import {
   useInfiniteQuery,
   useMutation,
@@ -34,6 +35,8 @@ import type {
   NextcloudLoginDTO,
   NextcloudSettings,
   NextcloudStatusDTO,
+  PlaceDTO,
+  SavedAttachmentsDTO,
   SetupStatusDTO,
   SnippetDTO,
   UnifiedMessageListDTO,
@@ -403,6 +406,16 @@ export function useNextcloudFiles(path: string, enabled = true) {
   });
 }
 
+/** Anhänge einer Nachricht in einem Nextcloud-Ordner speichern */
+export function useSaveAttachments(accountId: string, messageId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { attachmentIds: string[]; folder: string }) =>
+      api.post<SavedAttachmentsDTO>(`${accountUrl(accountId)}/messages/${encodeURIComponent(messageId)}/attachments/save`, input),
+    onSuccess: (r) => void qc.invalidateQueries({ queryKey: keys.ncFiles(r.folder) }),
+  });
+}
+
 export function useNextcloud(enabled = true) {
   return useQuery({
     queryKey: keys.nextcloud,
@@ -614,6 +627,42 @@ export function useContactByEmail(address: string | undefined, enabled = true) {
 export function searchContacts(q: string, signal?: AbortSignal) {
   return api.get<ContactHitDTO[]>(`/api/contacts/search?q=${encodeURIComponent(q)}`, { signal });
 }
+
+/** Wert erst übernehmen, wenn er sich eine Weile nicht geändert hat */
+function useDebounced(value: string, ms: number): string {
+  const [v, setV] = useState(value);
+  useEffect(() => {
+    const h = setTimeout(() => setV(value), ms);
+    return () => clearTimeout(h);
+  }, [value, ms]);
+  return v;
+}
+
+/** Orts-Vorschläge: Anschriften aus Kontakten und – sparsam abgefragt – der Kartendienst */
+export function usePlaceSuggestions(text: string, lang: string, active: boolean): { contacts: PlaceDTO[]; map: PlaceDTO[] } {
+  const { data: pim } = usePim();
+  const quick = useDebounced(text, 200);
+  const slow = useDebounced(text, 400);
+  const contactsOn = active && !!pim?.contacts && text.length >= 2 && quick.length >= 2;
+  const mapOn = active && text.length >= 4 && slow.length >= 4;
+  const contacts = useQuery({
+    queryKey: ['contactPlaces', quick.toLowerCase()],
+    queryFn: ({ signal }) => api.get<PlaceDTO[]>(`/api/contacts/places?q=${encodeURIComponent(quick)}`, { signal }),
+    enabled: contactsOn,
+    staleTime: 60_000,
+    placeholderData: (prev) => prev,
+  });
+  const map = useQuery({
+    queryKey: ['places', lang, slow.toLowerCase()],
+    queryFn: ({ signal }) => api.get<PlaceDTO[]>(`/api/places?q=${encodeURIComponent(slow)}&lang=${encodeURIComponent(lang)}`, { signal }),
+    enabled: mapOn,
+    staleTime: 60 * 60_000,
+    retry: false,
+    placeholderData: (prev) => prev,
+  });
+  return { contacts: (contactsOn && contacts.data) || NO_PLACES, map: (mapOn && map.data) || NO_PLACES };
+}
+const NO_PLACES: PlaceDTO[] = [];
 
 export function useSaveContact() {
   const qc = useQueryClient();

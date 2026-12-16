@@ -51,19 +51,30 @@ export function Menu({ anchor, items, onClose }: { anchor: MenuAnchor; items: Me
     const onDown = (e: MouseEvent) => {
       if (!ref.current?.contains(e.target as Node)) onClose();
     };
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') return onClose();
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      // Pfeiltasten wandern durch die Einträge, ohne Kürzel der Seite auszulösen
+      e.preventDefault();
+      e.stopPropagation();
+      const entries = [...(ref.current?.querySelectorAll<HTMLElement>('.menu-item:not(:disabled)') ?? [])];
+      if (!entries.length) return;
+      const i = entries.indexOf(document.activeElement as HTMLElement);
+      const next = e.key === 'ArrowDown' ? (i + 1) % entries.length : i <= 0 ? entries.length - 1 : i - 1;
+      entries[next].focus();
+    };
     const t = setTimeout(() => {
       document.addEventListener('mousedown', onDown);
       document.addEventListener('contextmenu', onDown);
     });
-    document.addEventListener('keydown', onKey);
+    document.addEventListener('keydown', onKey, true);
     window.addEventListener('blur', onClose);
     window.addEventListener('resize', onClose);
     return () => {
       clearTimeout(t);
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('contextmenu', onDown);
-      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('keydown', onKey, true);
       window.removeEventListener('blur', onClose);
       window.removeEventListener('resize', onClose);
     };

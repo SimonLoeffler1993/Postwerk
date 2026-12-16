@@ -10,19 +10,21 @@ import {
   MESSAGE_SORT_FIELDS,
   moveSchema,
   parseSearch,
+  saveAttachmentsSchema,
   SEARCH_MAX_LENGTH,
   UNIFIED_MAX,
   type AccountAccess,
   type DraftInput,
   type HeaderAnalysisDTO,
   type MessageDTO,
+  type SavedAttachmentsDTO,
   type UnifiedMessageListDTO,
 } from '@postwerk/shared';
 import { authGuard, requireUser, type AppContext } from '../context.js';
 import { parse } from '../lib/validate.js';
 import { badRequest, HttpError, mailServerError } from '../lib/errors.js';
 import { sanitizeEmailHtml, textToHtml } from '../lib/sanitize.js';
-import type { MailProvider, OutgoingAttachment, OutgoingMessage } from '../mail/provider.js';
+import type { AttachmentContent, MailProvider, OutgoingAttachment, OutgoingMessage } from '../mail/provider.js';
 import type { UploadStore } from '../services/uploads.js';
 import type { NextcloudService } from '../services/nextcloud/index.js';
 import { findCalendarPart } from '../services/nextcloud/invitations.js';
@@ -303,6 +305,24 @@ export default async function mailRoutes(
       .header('Cache-Control', 'private, max-age=3600');
     return reply.send(att.content);
   });
+
+  // Anhänge direkt vom Mailserver in die Nextcloud des Benutzers legen
+  app.post<{ Params: { accountId: string; messageId: string } }>(
+    '/api/accounts/:accountId/messages/:messageId/attachments/save',
+    async (req): Promise<SavedAttachmentsDTO> => {
+      const user = requireUser(req);
+      const { accountId, messageId } = req.params;
+      const { attachmentIds, folder } = parse(saveAttachmentsSchema, req.body);
+      // vorab prüfen, damit ohne Verbindung nichts vom Mailserver geladen wird
+      await nextcloud.requireLink(user.id);
+      const files: AttachmentContent[] = [];
+      await run(async () => {
+        const p = await ctx.manager.get(user.id, accountId);
+        for (const id of new Set(attachmentIds)) files.push(await p.getAttachment(messageId, id));
+      });
+      return nextcloud.saveFiles(user.id, folder, files);
+    },
+  );
 
   app.post<P>('/api/accounts/:accountId/messages/flags', async (req) => {
     const { ids, seen, flagged } = parse(flagsSchema, req.body);

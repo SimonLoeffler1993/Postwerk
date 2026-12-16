@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { AlertTriangle, CalendarCheck, CalendarDays, CalendarX, Check, HelpCircle, MapPin, Repeat, X } from 'lucide-react';
 import type { InvitationDTO, PartStat } from '@postwerk/shared';
 import { useApplyInvitation, useCalendars, useInvitation, usePim, useRespondInvitation } from '../api/hooks';
+import { defaultCalendarOf, sourceLabel } from '../lib/pim';
 import { eventBounds, fmt, fmtTime, sameDay, ymd } from '../lib/date';
 import { toast } from '../store/ui';
 import { Spinner } from './primitives';
@@ -28,7 +29,7 @@ export function InvitationBanner({ accountId, messageId }: { accountId: string; 
   const q = useInvitation(accountId, messageId, true);
   const inv = q.data;
   const calendars = useCalendars(!!inv?.connected && inv.method === 'REQUEST');
-  const defaultCal = usePim().data?.settings.defaultCalendar ?? null;
+  const defaultCal = defaultCalendarOf(calendars.data, usePim().data?.settings);
   const respond = useRespondInvitation(accountId, messageId);
   const apply = useApplyInvitation(accountId, messageId);
   const [calendarId, setCalendarId] = useState('');
@@ -49,8 +50,7 @@ export function InvitationBanner({ accountId, messageId }: { accountId: string; 
   const selectedCal =
     calendarId ||
     inv.existing?.calendarId ||
-    (defaultCal && writable.some((c) => c.id === defaultCal) ? defaultCal : '') ||
-    writable[0]?.id ||
+    defaultCal?.id ||
     '';
   const status = (p: PartStat) => t(`calendar.partstat.${p}`);
   const busy = respond.isPending || apply.isPending;
@@ -185,7 +185,7 @@ export function InvitationBanner({ accountId, messageId }: { accountId: string; 
                 >
                   {writable.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.name}
+                      {sourceLabel(c, writable)}
                     </option>
                   ))}
                 </select>

@@ -511,6 +511,12 @@ export interface NextcloudFileDTO {
   modified: string;
 }
 
+/** In der Nextcloud gespeicherte Anhänge (Namen können wegen vorhandener Dateien abweichen) */
+export interface SavedAttachmentsDTO {
+  folder: string;
+  files: { name: string; path: string }[];
+}
+
 /* ------------------------------------------------------------------ */
 /* Nextcloud: große Anhänge als Freigabelink                            */
 /* ------------------------------------------------------------------ */
@@ -763,6 +769,14 @@ export interface ContactHitDTO {
   address: string;
   contactId: string;
   addressbookId: string;
+}
+
+/** Vorschlag für den Ort eines Termins */
+export interface PlaceDTO {
+  /** wird ins Feld übernommen */
+  label: string;
+  /** Zusatz in der Liste, z.B. der Name des Kontakts */
+  detail?: string;
 }
 
 export interface InvitationDTO {
@@ -1138,6 +1152,13 @@ export const nextcloudLoginSchema = z.object({
 });
 
 export const nextcloudImportSchema = z.object({ path: z.string().min(1).max(2000) });
+
+/** Anhänge einer empfangenen Nachricht in einem Nextcloud-Ordner speichern */
+export const saveAttachmentsSchema = z.object({
+  attachmentIds: z.array(z.string().min(1)).min(1).max(100),
+  /** Zielordner relativ zum Benutzerordner, "/" = oberste Ebene */
+  folder: z.string().min(1).max(2000),
+});
 
 export const draftSchema = z.object({
   identityId: z.string().optional(),

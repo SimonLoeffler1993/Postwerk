@@ -1324,6 +1324,19 @@ a {
   width: 22px;
   height: 22px;
 }
+.attachment .a-action {
+  width: 28px;
+  height: 28px;
+}
+.a-save-all {
+  align-self: center;
+}
+@media (max-width: 760px) {
+  .attachment .a-action {
+    width: 36px;
+    height: 36px;
+  }
+}
 .attachment .a-body {
   display: flex;
   flex-direction: column;
@@ -2055,6 +2068,13 @@ a {
 .nc-item:hover {
   background: var(--surface-hover);
 }
+.nc-item.passive {
+  cursor: default;
+  opacity: 0.55;
+}
+.nc-item.passive:hover {
+  background: none;
+}
 .nc-item.selected {
   background: var(--accent-soft);
 }
@@ -2520,6 +2540,40 @@ table.simple th {
   text-decoration-color: var(--text-3);
 }
 
+.location-input {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+.location-input .suggestions {
+  right: 0;
+  min-width: 0;
+  max-height: 300px;
+  border: 1px solid var(--border);
+}
+.suggestion.place {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 8px;
+}
+.suggestion.place svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--text-3);
+}
+.suggestion.place span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.suggestion.place small {
+  display: block;
+}
+.place-credit {
+  padding: 4px 10px;
+  font-size: 11px;
+  color: var(--text-3);
+  text-align: right;
+}
 .suggestion .s-contact {
   color: var(--accent);
   margin-right: 6px;
@@ -2844,17 +2898,40 @@ table.simple th {
   display: flex;
   flex-direction: column;
 }
+.cal-row {
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-s);
+}
+.cal-row:hover {
+  background: var(--surface-hover);
+}
 .cal-toggle {
   display: flex;
+  flex: 1;
   align-items: center;
   gap: 8px;
   padding: 5px 10px;
-  border-radius: var(--radius-s);
   cursor: pointer;
   min-width: 0;
 }
-.cal-toggle:hover {
-  background: var(--surface-hover);
+/* Standardkalender: Stern der übrigen Kalender erst beim Überfahren bzw. Fokus */
+.cal-star {
+  width: 28px;
+  height: 28px;
+  opacity: 0;
+}
+.cal-star.active,
+.cal-row:hover .cal-star,
+.cal-star:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .cal-star {
+    width: 36px;
+    height: 36px;
+    opacity: 1;
+  }
 }
 .cal-toggle .f-name {
   flex: 1;

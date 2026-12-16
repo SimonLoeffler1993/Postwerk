@@ -3,9 +3,11 @@ import { useTranslation } from 'react-i18next';
 import { CalendarDays, Clock, Lock, MapPin, Repeat, Trash2, Users } from 'lucide-react';
 import type { AddressDTO, AttendeeDTO, CalendarDTO, EventDTO, RecurrenceDTO } from '@postwerk/shared';
 import { useAccounts, useDeleteEvent, useEvent, usePim, useSaveEvent } from '../../api/hooks';
+import { defaultCalendarOf, sourceLabel } from '../../lib/pim';
 import { addDays, browserTimezone, hm, parseYmd, ymd } from '../../lib/date';
 import { toast } from '../../store/ui';
 import { Dialog, Spinner } from '../primitives';
+import { LocationInput, rememberLocation } from '../LocationInput';
 import { RecipientInput } from '../RecipientInput';
 
 export type EventTarget =
@@ -13,6 +15,11 @@ export type EventTarget =
   | { kind: 'existing'; calendarId: string; id: string; recurrenceId: string | null };
 
 const WEEKDAYS = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'] as const;
+/**
+ * Uhrzeit in 5-Minuten-Schritten (Auswahl, Pfeiltasten); genaue Zeiten lassen sich weiter eintippen.
+ * Ohne `min` zählt der Browser die Schritte ab der aktuellen Uhrzeit statt ab der vollen Stunde.
+ */
+const TIME_STEP = { step: 300, min: '00:00' };
 const REMINDERS = [0, 5, 10, 15, 30, 60, 120, 1440, 2880, 10080];
 
 interface Form {
@@ -111,7 +118,7 @@ export function EventDialog({ target, calendars, onClose }: { target: EventTarge
   const del = useDeleteEvent();
   const writable = calendars.filter((c) => !c.readOnly);
   const pim = pimStatus.data?.settings;
-  const defaultCal = writable.find((c) => c.id === pim?.defaultCalendar) ?? writable[0];
+  const defaultCal = defaultCalendarOf(calendars, pim);
 
   const [form, setForm] = useState<Form | null>(() =>
     target.kind === 'new' && defaultCal ? formFromNew(target, defaultCal.id, pim?.defaultReminder ?? null) : null,
@@ -233,6 +240,7 @@ export function EventDialog({ target, calendars, onClose }: { target: EventTarge
       });
       if (res.inviteError) toast(t('calendar.inviteFailed', { error: res.inviteError }), { kind: 'error' });
       else toast(t('calendar.saved'));
+      rememberLocation(form.location);
       onClose();
     } catch (e) {
       toast((e as Error).message, { kind: 'error' });
@@ -348,12 +356,12 @@ export function EventDialog({ target, calendars, onClose }: { target: EventTarge
               <div className="ev-time-row">
                 <span className="ev-lbl">{t('calendar.start')}</span>
                 <input className="input" type="date" value={form.startDate} onChange={(e) => setStartDate(e.target.value)} />
-                {!form.allDay && <input className="input" type="time" value={form.startTime} onChange={(e) => setStartTime(e.target.value)} />}
+                {!form.allDay && <input className="input" type="time" {...TIME_STEP} value={form.startTime} onChange={(e) => setStartTime(e.target.value)} />}
               </div>
               <div className="ev-time-row">
                 <span className="ev-lbl">{t('calendar.end')}</span>
                 <input className="input" type="date" value={form.endDate} min={form.startDate} onChange={(e) => e.target.value && set('endDate', e.target.value)} />
-                {!form.allDay && <input className="input" type="time" value={form.endTime} onChange={(e) => e.target.value && set('endTime', e.target.value)} />}
+                {!form.allDay && <input className="input" type="time" {...TIME_STEP} value={form.endTime} onChange={(e) => e.target.value && set('endTime', e.target.value)} />}
               </div>
             </div>
           </div>
@@ -425,7 +433,7 @@ export function EventDialog({ target, calendars, onClose }: { target: EventTarge
               <select className="select" value={form.calendarId} onChange={(e) => set('calendarId', e.target.value)} aria-label={t('calendar.calendar')} disabled={!!occurrence}>
                 {(readOnly ? calendars : writable).map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name}
+                    {sourceLabel(c, calendars)}
                   </option>
                 ))}
               </select>
@@ -451,7 +459,7 @@ export function EventDialog({ target, calendars, onClose }: { target: EventTarge
 
           <div className="ev-row">
             <MapPin size={16} className="ev-icon" />
-            <input className="input" placeholder={t('calendar.location')} value={form.location} onChange={(e) => set('location', e.target.value)} />
+            <LocationInput value={form.location} onChange={(v) => set('location', v)} />
           </div>
 
           <div className="ev-row">

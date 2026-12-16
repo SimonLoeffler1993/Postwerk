@@ -34,6 +34,7 @@ services:
       # MAX_UPLOAD_MB: "25"           # max. Größe pro Anhang
       # MAX_CLOUD_UPLOAD_MB: "2048"   # max. Dateigröße für Nextcloud-Links
       # AUTOCONFIG_ISPDB: "true"      # Thunderbird-Datenbank für Server-Erkennung nutzen
+      # GEOCODER_URL: "off"           # Adressvorschläge im Termin (Standard: photon.komoot.io, OpenStreetMap)
       # LOG_LEVEL: "info"
     volumes:
       # :Z = SELinux-Label setzen (nötig auf Fedora/RHEL, sonst wirkungslos)
