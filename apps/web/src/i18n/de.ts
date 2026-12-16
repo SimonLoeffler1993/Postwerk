@@ -162,6 +162,8 @@ const de = {
     loadRemote: 'Bilder anzeigen',
     attachments: '{{count}} Anhänge',
     download: 'Herunterladen',
+    save: 'Speichern …',
+    saveToDevice: 'Auf dem Gerät speichern',
     saveToNextcloud: 'In Nextcloud speichern',
     saveAllToNextcloud: 'Alle in Nextcloud speichern',
     savedOne: '„{{name}}“ gespeichert in: {{folder}}',

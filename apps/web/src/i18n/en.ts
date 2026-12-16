@@ -164,6 +164,8 @@ const en: Dict = {
     loadRemote: 'Show images',
     attachments: '{{count}} attachments',
     download: 'Download',
+    save: 'Save …',
+    saveToDevice: 'Save to this device',
     saveToNextcloud: 'Save to Nextcloud',
     saveAllToNextcloud: 'Save all to Nextcloud',
     savedOne: '“{{name}}” saved to: {{folder}}',

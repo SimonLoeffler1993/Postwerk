@@ -1328,9 +1328,6 @@ a {
   width: 28px;
   height: 28px;
 }
-.attachment .a-action + .a-action {
-  margin-left: -6px;
-}
 .a-save-all {
   align-self: center;
 }

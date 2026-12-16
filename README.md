@@ -236,8 +236,8 @@ gespeichert und beim Trennen wieder widerrufen wird. Das eigene Nextcloud-Passwo
 - Erzwingt der Nextcloud-Administrator Passwörter oder eine maximale Ablaufzeit, übernimmt Postwerk diese Vorgaben
   und sperrt die betroffenen Felder.
 - In Entwürfen steht nur ein Platzhalter; hochgeladen wird erst beim Senden.
-- **Empfangene Anhänge speichern:** In der geöffneten Mail legt das Wolken-Symbol am Anhang (oder „Alle in Nextcloud
-  speichern“) die Dateien im gewählten Nextcloud-Ordner ab. Vorhandene Dateien werden nicht überschrieben; bei gleichem
+- **Empfangene Anhänge speichern:** Das Download-Symbol am Anhang fragt bei verbundener Nextcloud, ob die Datei auf
+  dem Gerät oder in einem Nextcloud-Ordner gespeichert wird. „Alle in Nextcloud speichern“ legt alle Anhänge zusammen ab. Vorhandene Dateien werden nicht überschrieben; bei gleichem
   Namen entsteht z.B. `Rechnung (2).pdf`.
 - Nextcloud-Instanzen im LAN und selbstsignierte Zertifikate (Option in den Einstellungen) werden unterstützt.
 

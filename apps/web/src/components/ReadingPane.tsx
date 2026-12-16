@@ -28,7 +28,7 @@ import {
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { parseMailto, type AddressDTO, type AttachmentDTO, type MessageDTO } from '@postwerk/shared';
-import { accountUrl, useAddressbooks, useContactByEmail, useMe, useMessage, useFlagMutation, useNextcloud, usePim, useSaveAttachments } from '../api/hooks';
+import { accountUrl, useAddressbooks, useContactByEmail, useMe, useMessage, useFlagMutation, usePim, useSaveAttachments } from '../api/hooks';
 import { useMailActions, useMailRoute } from '../lib/mail';
 import { displayName, escapeHtml, formatFullDate, formatSize } from '../lib/format';
 import { toast, useUi } from '../store/ui';
@@ -54,16 +54,17 @@ function AttachmentChip({
   accountId,
   messageId,
   att,
-  onSave,
+  onChoose,
 }: {
   accountId: string;
   messageId: string;
   att: AttachmentDTO;
-  /** in der Nextcloud speichern (nur bei verbundener Nextcloud) */
-  onSave?: () => void;
+  /** Ziel wählen lassen (bei verbundener Nextcloud); sonst wird direkt heruntergeladen */
+  onChoose?: (el: HTMLElement, downloadUrl: string) => void;
 }) {
   const { t } = useTranslation();
   const url = `${accountUrl(accountId)}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(att.id)}`;
+  const downloadUrl = `${url}?download=1`;
   const icon = att.contentType.startsWith('image/') ? (
     <FileImage size={20} className="a-icon" />
   ) : att.contentType.startsWith('text/') || att.contentType === 'application/pdf' ? (
@@ -85,29 +86,31 @@ function AttachmentChip({
         <span className="a-name">{att.filename}</span>
         <span className="a-size">{formatSize(att.size)}</span>
       </span>
-      <a
-        className="icon-btn a-action"
-        href={`${url}?download=1`}
-        download={att.filename}
-        onClick={(e) => e.stopPropagation()}
-        title={t('reader.download')}
-        aria-label={t('reader.download')}
-      >
-        <Download size={16} />
-      </a>
-      {onSave && (
+      {onChoose ? (
         <button
           type="button"
           className="icon-btn a-action"
           onClick={(e) => {
             e.stopPropagation();
-            onSave();
+            onChoose(e.currentTarget, downloadUrl);
           }}
-          title={t('reader.saveToNextcloud')}
-          aria-label={t('reader.saveToNextcloud')}
+          title={t('reader.save')}
+          aria-label={t('reader.save')}
+          aria-haspopup="menu"
         >
-          <CloudUpload size={16} />
+          <Download size={16} />
         </button>
+      ) : (
+        <a
+          className="icon-btn a-action"
+          href={downloadUrl}
+          download={att.filename}
+          onClick={(e) => e.stopPropagation()}
+          title={t('reader.download')}
+          aria-label={t('reader.download')}
+        >
+          <Download size={16} />
+        </a>
       )}
     </div>
   );
@@ -125,7 +128,6 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
   const actions = useMailActions();
   const menu = useMenu();
   const m = q.data;
-  const nc = useNextcloud(!!m?.attachments.length);
   const save = useSaveAttachments(accountId, messageId);
   /** Anhänge, für die gerade ein Nextcloud-Ordner gewählt wird */
   const [saving, setSaving] = useState<string[] | null>(null);
@@ -134,6 +136,7 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
   const navigate = useNavigate();
   const pim = usePim();
   const connected = !!pim.data?.contacts;
+  const ncConnected = !!pim.data?.nextcloud;
   const books = useAddressbooks(connected);
   const sender = m?.from[0];
   const known = useContactByEmail(sender?.address, connected);
@@ -162,6 +165,22 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
   }, [m?.id, m?.seen]);
 
   const onFlagError = (e: unknown) => toast((e as Error).message, { kind: 'error' });
+
+  /** Download-Symbol bei verbundener Nextcloud: Gerät oder Nextcloud */
+  const chooseTarget = (el: HTMLElement, att: AttachmentDTO, downloadUrl: string) =>
+    menu.open(el, [
+      {
+        label: t('reader.saveToDevice'),
+        icon: <Download size={16} />,
+        onClick: () => {
+          const a = document.createElement('a');
+          a.href = downloadUrl;
+          a.download = att.filename;
+          a.click();
+        },
+      },
+      { label: t('reader.saveToNextcloud'), icon: <CloudUpload size={16} />, onClick: () => setSaving([att.id]) },
+    ]);
 
   const saveTo = async (attachmentIds: string[], folder: string) => {
     try {
@@ -342,9 +361,15 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
       {m.attachments.length > 0 && (
         <div className="attachments">
           {m.attachments.map((a) => (
-            <AttachmentChip key={a.id} accountId={accountId} messageId={m.id} att={a} onSave={nc.data?.connected ? () => setSaving([a.id]) : undefined} />
+            <AttachmentChip
+              key={a.id}
+              accountId={accountId}
+              messageId={m.id}
+              att={a}
+              onChoose={ncConnected ? (el, downloadUrl) => chooseTarget(el, a, downloadUrl) : undefined}
+            />
           ))}
-          {nc.data?.connected && m.attachments.length > 1 && (
+          {ncConnected && m.attachments.length > 1 && (
             <button className="btn small a-save-all" onClick={() => setSaving(m.attachments.map((a) => a.id))}>
               <CloudUpload size={14} /> {t('reader.saveAllToNextcloud')}
             </button>
