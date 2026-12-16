@@ -26,6 +26,7 @@ Die Oberfläche orientiert sich an bekannten Office-Programmen (Menüband, Ordne
   - Mehrfachauswahl, Drag & Drop zum Verschieben, Kontextmenüs
   - Verfassen mit Rich-Text, Anhängen (Drag & Drop, eingefügte Bilder) und Entwürfen (Auto-Speichern)
   - Große Anhänge als Nextcloud-Freigabelink, mit Ablaufdatum, Passwort und Leserechten ([mehr](#nextcloud-freigaben))
+  - Empfangene Anhänge herunterladen oder direkt in der eigenen Nextcloud speichern ([mehr](#nextcloud-freigaben))
   - Identitäten und mehrere Signaturen pro Postfach, mit Standard-Signatur und Auswahl beim Verfassen
   - Abwesenheitsassistent pro Postfach, unabhängig vom Mailserver ([mehr](#abwesenheitsassistent))
   - Antworten, Allen antworten, Weiterleiten (inkl. Anhänge)
@@ -233,6 +234,9 @@ gespeichert und beim Trennen wieder widerrufen wird. Das eigene Nextcloud-Passwo
 - Erzwingt der Nextcloud-Administrator Passwörter oder eine maximale Ablaufzeit, übernimmt Postwerk diese Vorgaben
   und sperrt die betroffenen Felder.
 - In Entwürfen steht nur ein Platzhalter; hochgeladen wird erst beim Senden.
+- **Empfangene Anhänge speichern:** In der geöffneten Mail legt das Wolken-Symbol am Anhang (oder „Alle in Nextcloud
+  speichern“) die Dateien im gewählten Nextcloud-Ordner ab. Vorhandene Dateien werden nicht überschrieben; bei gleichem
+  Namen entsteht z.B. `Rechnung (2).pdf`.
 - Nextcloud-Instanzen im LAN und selbstsignierte Zertifikate (Option in den Einstellungen) werden unterstützt.
 
 ## Kalender & Kontakte
@@ -254,6 +258,8 @@ synchronisierten Geräten zu sehen.
 - **Kalender:**
   - Alle eigenen und geteilten Kalender mit Termin-Komponente werden angezeigt. Geteilte Kalender ohne Schreibrecht
     sind nur lesbar. Einzelne Kalender lassen sich ausblenden.
+  - Bei mehreren Kalendern legt der Stern in der Seitenleiste (oder Einstellungen → Kalender & Kontakte) den
+    Standardkalender für neue Termine und angenommene Einladungen fest.
   - Termine mit Wiederholung (täglich, wöchentlich mit Wochentagen, monatlich, jährlich; Ende am Datum oder nach N
     Terminen) und Erinnerung. Bei Serien lässt sich ein einzelner Termin oder die ganze Serie ändern bzw. löschen.
   - Termine werden mit der Zeitzone des Browsers gespeichert. Komplexere Wiederholungsregeln und unbekannte

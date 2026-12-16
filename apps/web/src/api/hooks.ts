@@ -34,6 +34,7 @@ import type {
   NextcloudLoginDTO,
   NextcloudSettings,
   NextcloudStatusDTO,
+  SavedAttachmentsDTO,
   SetupStatusDTO,
   SnippetDTO,
   UnifiedMessageListDTO,
@@ -400,6 +401,16 @@ export function useNextcloudFiles(path: string, enabled = true) {
     queryFn: () => api.get<NextcloudFileDTO[]>(`/api/nextcloud/files?path=${encodeURIComponent(path)}`),
     enabled,
     staleTime: 30_000,
+  });
+}
+
+/** Anhänge einer Nachricht in einem Nextcloud-Ordner speichern */
+export function useSaveAttachments(accountId: string, messageId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { attachmentIds: string[]; folder: string }) =>
+      api.post<SavedAttachmentsDTO>(`${accountUrl(accountId)}/messages/${encodeURIComponent(messageId)}/attachments/save`, input),
+    onSuccess: (r) => void qc.invalidateQueries({ queryKey: keys.ncFiles(r.folder) }),
   });
 }
 

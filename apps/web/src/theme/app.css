@@ -1324,6 +1324,22 @@ a {
   width: 22px;
   height: 22px;
 }
+.attachment .a-action {
+  width: 28px;
+  height: 28px;
+}
+.attachment .a-action + .a-action {
+  margin-left: -6px;
+}
+.a-save-all {
+  align-self: center;
+}
+@media (max-width: 760px) {
+  .attachment .a-action {
+    width: 36px;
+    height: 36px;
+  }
+}
 .attachment .a-body {
   display: flex;
   flex-direction: column;
@@ -2054,6 +2070,13 @@ a {
 }
 .nc-item:hover {
   background: var(--surface-hover);
+}
+.nc-item.passive {
+  cursor: default;
+  opacity: 0.55;
+}
+.nc-item.passive:hover {
+  background: none;
 }
 .nc-item.selected {
   background: var(--accent-soft);
@@ -2844,17 +2867,40 @@ table.simple th {
   display: flex;
   flex-direction: column;
 }
+.cal-row {
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-s);
+}
+.cal-row:hover {
+  background: var(--surface-hover);
+}
 .cal-toggle {
   display: flex;
+  flex: 1;
   align-items: center;
   gap: 8px;
   padding: 5px 10px;
-  border-radius: var(--radius-s);
   cursor: pointer;
   min-width: 0;
 }
-.cal-toggle:hover {
-  background: var(--surface-hover);
+/* Standardkalender: Stern der übrigen Kalender erst beim Überfahren bzw. Fokus */
+.cal-star {
+  width: 28px;
+  height: 28px;
+  opacity: 0;
+}
+.cal-star.active,
+.cal-row:hover .cal-star,
+.cal-star:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .cal-star {
+    width: 36px;
+    height: 36px;
+    opacity: 1;
+  }
 }
 .cal-toggle .f-name {
   flex: 1;

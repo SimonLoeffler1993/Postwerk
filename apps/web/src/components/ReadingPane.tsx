@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowLeft,
+  CloudUpload,
   Download,
   File,
   FileImage,
@@ -27,7 +28,7 @@ import {
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { parseMailto, type AddressDTO, type AttachmentDTO, type MessageDTO } from '@postwerk/shared';
-import { accountUrl, useAddressbooks, useContactByEmail, useMe, useMessage, useFlagMutation, usePim } from '../api/hooks';
+import { accountUrl, useAddressbooks, useContactByEmail, useMe, useMessage, useFlagMutation, useNextcloud, usePim, useSaveAttachments } from '../api/hooks';
 import { useMailActions, useMailRoute } from '../lib/mail';
 import { displayName, escapeHtml, formatFullDate, formatSize } from '../lib/format';
 import { toast, useUi } from '../store/ui';
@@ -40,12 +41,27 @@ import { Compose } from './Compose';
 import { InvitationBanner } from './InvitationBanner';
 import { MdnBanner } from './MdnBanner';
 import { HeaderDialog } from './HeaderDialog';
+import { NextcloudFolderPicker } from './NextcloudFilePicker';
+
+/** zuletzt gewählter Nextcloud-Ordner beim Speichern von Anhängen */
+const NC_FOLDER_KEY = 'pw.ncSaveFolder';
 
 function addrList(list: AddressDTO[]) {
   return list.map((a) => (a.name ? `${a.name} <${a.address}>` : a.address)).join(', ');
 }
 
-function AttachmentChip({ accountId, messageId, att }: { accountId: string; messageId: string; att: AttachmentDTO }) {
+function AttachmentChip({
+  accountId,
+  messageId,
+  att,
+  onSave,
+}: {
+  accountId: string;
+  messageId: string;
+  att: AttachmentDTO;
+  /** in der Nextcloud speichern (nur bei verbundener Nextcloud) */
+  onSave?: () => void;
+}) {
   const { t } = useTranslation();
   const url = `${accountUrl(accountId)}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(att.id)}`;
   const icon = att.contentType.startsWith('image/') ? (
@@ -62,22 +78,37 @@ function AttachmentChip({ accountId, messageId, att }: { accountId: string; mess
       tabIndex={0}
       title={att.filename}
       onClick={() => window.open(url, '_blank', 'noopener')}
-      onKeyDown={(e) => e.key === 'Enter' && window.open(url, '_blank', 'noopener')}
+      onKeyDown={(e) => e.key === 'Enter' && e.target === e.currentTarget && window.open(url, '_blank', 'noopener')}
     >
       {icon}
-      <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+      <span className="a-body">
         <span className="a-name">{att.filename}</span>
         <span className="a-size">{formatSize(att.size)}</span>
       </span>
       <a
-        className="icon-btn a-remove"
+        className="icon-btn a-action"
         href={`${url}?download=1`}
         download={att.filename}
         onClick={(e) => e.stopPropagation()}
         title={t('reader.download')}
+        aria-label={t('reader.download')}
       >
-        <Download size={14} />
+        <Download size={16} />
       </a>
+      {onSave && (
+        <button
+          type="button"
+          className="icon-btn a-action"
+          onClick={(e) => {
+            e.stopPropagation();
+            onSave();
+          }}
+          title={t('reader.saveToNextcloud')}
+          aria-label={t('reader.saveToNextcloud')}
+        >
+          <CloudUpload size={16} />
+        </button>
+      )}
     </div>
   );
 }
@@ -94,6 +125,10 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
   const actions = useMailActions();
   const menu = useMenu();
   const m = q.data;
+  const nc = useNextcloud(!!m?.attachments.length);
+  const save = useSaveAttachments(accountId, messageId);
+  /** Anhänge, für die gerade ein Nextcloud-Ordner gewählt wird */
+  const [saving, setSaving] = useState<string[] | null>(null);
   // Suchtreffer können aus einem anderen als dem links gewählten Ordner stammen
   const mailboxId = useMailRoute().mailboxId ?? m?.mailboxId;
   const navigate = useNavigate();
@@ -127,6 +162,22 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
   }, [m?.id, m?.seen]);
 
   const onFlagError = (e: unknown) => toast((e as Error).message, { kind: 'error' });
+
+  const saveTo = async (attachmentIds: string[], folder: string) => {
+    try {
+      const r = await save.mutateAsync({ attachmentIds, folder });
+      localStorage.setItem(NC_FOLDER_KEY, r.folder);
+      setSaving(null);
+      const target = r.folder === '/' ? t('ncPicker.root') : r.folder;
+      toast(
+        r.files.length === 1
+          ? t('reader.savedOne', { name: r.files[0].name, folder: target })
+          : t('reader.savedMany', { count: r.files.length, folder: target }),
+      );
+    } catch (e) {
+      toast((e as Error).message, { kind: 'error' });
+    }
+  };
 
   const onMailto = useCallback(
     (url: string) => useUi.getState().openCompose({ mode: 'new', accountId, ...parseMailto(url) }),
@@ -291,8 +342,13 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
       {m.attachments.length > 0 && (
         <div className="attachments">
           {m.attachments.map((a) => (
-            <AttachmentChip key={a.id} accountId={accountId} messageId={m.id} att={a} />
+            <AttachmentChip key={a.id} accountId={accountId} messageId={m.id} att={a} onSave={nc.data?.connected ? () => setSaving([a.id]) : undefined} />
           ))}
+          {nc.data?.connected && m.attachments.length > 1 && (
+            <button className="btn small a-save-all" onClick={() => setSaving(m.attachments.map((a) => a.id))}>
+              <CloudUpload size={14} /> {t('reader.saveAllToNextcloud')}
+            </button>
+          )}
         </div>
       )}
 
@@ -300,6 +356,14 @@ function MessageView({ accountId, messageId }: { accountId: string; messageId: s
         {m.html ? <MessageFrame html={m.html} plain={plain} original={original} onMailto={onMailto} /> : <p className="muted">—</p>}
       </div>
       {menu.element}
+      {saving && (
+        <NextcloudFolderPicker
+          initial={localStorage.getItem(NC_FOLDER_KEY) || '/'}
+          busy={save.isPending}
+          onPick={(folder) => void saveTo(saving, folder)}
+          onClose={() => setSaving(null)}
+        />
+      )}
       {showHeaders && <HeaderDialog accountId={accountId} messageId={m.id} subject={m.subject} onClose={() => setShowHeaders(false)} />}
     </div>
   );

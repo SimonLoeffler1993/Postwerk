@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { CalendarDays, Clock, Lock, MapPin, Repeat, Trash2, Users } from 'lucide-react';
 import type { AddressDTO, AttendeeDTO, CalendarDTO, EventDTO, RecurrenceDTO } from '@postwerk/shared';
 import { useAccounts, useDeleteEvent, useEvent, usePim, useSaveEvent } from '../../api/hooks';
+import { defaultCalendarOf, sourceLabel } from '../../lib/pim';
 import { addDays, browserTimezone, hm, parseYmd, ymd } from '../../lib/date';
 import { toast } from '../../store/ui';
 import { Dialog, Spinner } from '../primitives';
@@ -111,7 +112,7 @@ export function EventDialog({ target, calendars, onClose }: { target: EventTarge
   const del = useDeleteEvent();
   const writable = calendars.filter((c) => !c.readOnly);
   const pim = pimStatus.data?.settings;
-  const defaultCal = writable.find((c) => c.id === pim?.defaultCalendar) ?? writable[0];
+  const defaultCal = defaultCalendarOf(calendars, pim);
 
   const [form, setForm] = useState<Form | null>(() =>
     target.kind === 'new' && defaultCal ? formFromNew(target, defaultCal.id, pim?.defaultReminder ?? null) : null,
@@ -425,7 +426,7 @@ export function EventDialog({ target, calendars, onClose }: { target: EventTarge
               <select className="select" value={form.calendarId} onChange={(e) => set('calendarId', e.target.value)} aria-label={t('calendar.calendar')} disabled={!!occurrence}>
                 {(readOnly ? calendars : writable).map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name}
+                    {sourceLabel(c, calendars)}
                   </option>
                 ))}
               </select>

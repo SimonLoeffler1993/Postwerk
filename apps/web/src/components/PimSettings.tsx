@@ -4,6 +4,7 @@ import { CalendarDays, ChevronRight, Cloud, Plus, RefreshCw, Trash2 } from 'luci
 import type { DavAccountDTO, PimSettings } from '@postwerk/shared';
 import { useAddressbooks, useCalendars, useDavAccountDelete, useDavAccountRediscover, useDavAccountSave, usePim, usePimSettings } from '../api/hooks';
 import { confirmDialog, toast, useUi } from '../store/ui';
+import { sourceLabel } from '../lib/pim';
 import { Spinner } from './primitives';
 
 /** Einstellungen → Kalender & Kontakte: Quellen (Nextcloud, CalDAV/CardDAV-Konten) und Vorgaben */
@@ -189,8 +190,6 @@ function PimDefaults({ settings: pim, calendars: hasCals, contacts: hasBooks }: 
     n === 0 ? t('calendar.reminderAtStart') : n % 1440 === 0 ? t('calendar.reminderDays', { n: n / 1440 }) : n % 60 === 0 ? t('calendar.reminderHours', { n: n / 60 }) : t('calendar.reminderMinutes', { n });
   const change = (patch: Partial<PimSettings>) =>
     save.mutate(patch, { onSuccess: () => toast(t('nextcloud.saved')), onError: (e) => toast((e as Error).message, { kind: 'error' }) });
-  // bei mehreren Quellen den Namen der Quelle anzeigen
-  const multi = (list?: { source: string }[]) => new Set(list?.map((x) => x.source)).size > 1;
 
   return (
     <>
@@ -205,7 +204,7 @@ function PimDefaults({ settings: pim, calendars: hasCals, contacts: hasBooks }: 
                 ?.filter((c) => !c.readOnly)
                 .map((c) => (
                   <option key={c.id} value={c.id}>
-                    {multi(calendars.data) ? `${c.name} (${c.source})` : c.name}
+                    {sourceLabel(c, calendars.data)}
                   </option>
                 ))}
             </select>
@@ -220,7 +219,7 @@ function PimDefaults({ settings: pim, calendars: hasCals, contacts: hasBooks }: 
                 ?.filter((b) => !b.readOnly)
                 .map((b) => (
                   <option key={b.id} value={b.id}>
-                    {multi(books.data) ? `${b.name} (${b.source})` : b.name}
+                    {sourceLabel(b, books.data)}
                   </option>
                 ))}
             </select>

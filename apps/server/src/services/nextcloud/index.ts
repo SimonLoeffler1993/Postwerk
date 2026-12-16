@@ -15,6 +15,7 @@ import {
   type NextcloudSettings,
   type NextcloudStatusDTO,
   type PimSettings,
+  type SavedAttachmentsDTO,
   type UploadDTO,
 } from '@postwerk/shared';
 import type { z } from 'zod';
@@ -389,6 +390,34 @@ export class NextcloudService {
     } finally {
       dl.stream.destroy();
     }
+  }
+
+  /* ------------------------------ Anhänge speichern ------------------------------ */
+
+  /**
+   * Dateien (Anhänge einer empfangenen Mail) in einem vorhandenen Ordner ablegen. Vorhandene Dateien
+   * bleiben erhalten; schlägt eine Datei fehl, werden die bereits gespeicherten wieder entfernt.
+   */
+  async saveFiles(
+    userId: string,
+    folder: string,
+    files: { filename: string; contentType: string; content: Buffer }[],
+  ): Promise<SavedAttachmentsDTO> {
+    const l = await this.requireLink(userId);
+    const dir = normalizePath(folder);
+    if (!(await this.stat(l.client, l.creds.userId, dir)).isDir) throw badRequest('Das Ziel ist kein Ordner');
+    const saved: SavedAttachmentsDTO['files'] = [];
+    try {
+      for (const f of files) {
+        const target = await this.freeName(l.client, dir === '/' ? '' : dir, f.filename);
+        await l.client.upload(target, f.content, f.content.length, f.contentType);
+        saved.push({ name: path.posix.basename(target), path: target });
+      }
+    } catch (err) {
+      for (const s of saved) await l.client.remove(s.path).catch(() => undefined);
+      throw err instanceof HttpError ? err : new NextcloudError((err as Error).message);
+    }
+    return { folder: dir, files: saved };
   }
 
   /** Dateiname, der im Ordner noch nicht existiert: "datei.zip", "datei (2).zip", … */
