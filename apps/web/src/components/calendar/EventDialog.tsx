@@ -14,6 +14,11 @@ export type EventTarget =
   | { kind: 'existing'; calendarId: string; id: string; recurrenceId: string | null };
 
 const WEEKDAYS = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'] as const;
+/**
+ * Uhrzeit in 5-Minuten-Schritten (Auswahl, Pfeiltasten); genaue Zeiten lassen sich weiter eintippen.
+ * Ohne `min` zählt der Browser die Schritte ab der aktuellen Uhrzeit statt ab der vollen Stunde.
+ */
+const TIME_STEP = { step: 300, min: '00:00' };
 const REMINDERS = [0, 5, 10, 15, 30, 60, 120, 1440, 2880, 10080];
 
 interface Form {
@@ -349,12 +354,12 @@ export function EventDialog({ target, calendars, onClose }: { target: EventTarge
               <div className="ev-time-row">
                 <span className="ev-lbl">{t('calendar.start')}</span>
                 <input className="input" type="date" value={form.startDate} onChange={(e) => setStartDate(e.target.value)} />
-                {!form.allDay && <input className="input" type="time" value={form.startTime} onChange={(e) => setStartTime(e.target.value)} />}
+                {!form.allDay && <input className="input" type="time" {...TIME_STEP} value={form.startTime} onChange={(e) => setStartTime(e.target.value)} />}
               </div>
               <div className="ev-time-row">
                 <span className="ev-lbl">{t('calendar.end')}</span>
                 <input className="input" type="date" value={form.endDate} min={form.startDate} onChange={(e) => e.target.value && set('endDate', e.target.value)} />
-                {!form.allDay && <input className="input" type="time" value={form.endTime} onChange={(e) => e.target.value && set('endTime', e.target.value)} />}
+                {!form.allDay && <input className="input" type="time" {...TIME_STEP} value={form.endTime} onChange={(e) => e.target.value && set('endTime', e.target.value)} />}
               </div>
             </div>
           </div>
