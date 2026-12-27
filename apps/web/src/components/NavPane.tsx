@@ -142,10 +142,9 @@ function FolderItem({
           const data = JSON.parse(raw) as { accountId: string; ids: string[]; mailboxId: string };
           if (data.accountId !== account.id || data.mailboxId === mb.id || !canMoveInto(account, mb)) return;
           e.preventDefault();
-          move.mutate(
-            { accountId: account.id, ids: data.ids, targetMailboxId: mb.id },
-            { onError: (err) => toast((err as Error).message, { kind: 'error' }) },
-          );
+          move
+            .mutateAsync({ accountId: account.id, ids: data.ids, targetMailboxId: mb.id })
+            .catch((err) => toast((err as Error).message, { kind: 'error' }));
           useUi.getState().clearSelection();
           toast(t('toast.moved', { count: data.ids.length }));
         }}
