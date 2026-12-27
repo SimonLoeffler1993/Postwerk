@@ -117,7 +117,7 @@ sucht die Server über JMAP-Discovery, Autoconfig, die Thunderbird-Datenbank und
 | `AUTOCONFIG_ISPDB`   | `true`                  | Thunderbird-ISPDB für die Server-Erkennung abfragen (sendet nur die Domain) |
 | `GEOCODER_URL`       | `https://photon.komoot.io` | Photon-Server für Adressvorschläge im Termin, `off` schaltet sie ab ([mehr](#adressvorschläge)) |
 | `PROXY_ALLOW_PRIVATE`| `false`                 | Bild-Proxy darf private IP-Bereiche abrufen |
-| `TRUST_PROXY`        | `true`                  | `X-Forwarded-*`-Header des Reverse Proxys vertrauen (ohne Proxy auf `false` setzen) |
+| `TRUST_PROXY`        | `true`                  | `X-Forwarded-*`-Header des direkt vorgeschalteten Reverse Proxys vertrauen. Ohne Proxy auf `false` setzen, bei mehreren Proxys hintereinander deren IPs/Netze angeben (z.B. `172.18.0.0/16,10.0.0.5`) |
 | `SESSION_DAYS`       | `30`                    | Gültigkeit einer Anmeldung in Tagen |
 | `LOG_LEVEL`          | `info`                  | `debug`, `info`, `warn`, `error` |
 

@@ -237,7 +237,8 @@ export function useMailActions() {
     });
     if (!moving.length) return;
     for (const [acc, accIds] of groupIds(moving)) {
-      move.mutate({ accountId: acc, ids: accIds, targetMailboxId: target(acc)! }, { onError });
+      // mutateAsync: Callbacks von mutate() laufen nur für den letzten Aufruf, frühere Fehler gingen verloren
+      move.mutateAsync({ accountId: acc, ids: accIds, targetMailboxId: target(acc)! }).catch(onError);
     }
     advance(moving);
     toast(t('toast.moved', { count: moving.length }));
@@ -277,7 +278,7 @@ export function useMailActions() {
         batch.ids.push(...part);
         batches.set(k, batch);
       }
-      for (const batch of batches.values()) del.mutate(batch, { onError });
+      for (const batch of batches.values()) del.mutateAsync(batch).catch(onError);
       advance(ids);
       toast(t('toast.deleted', { count: ids.length }));
     },

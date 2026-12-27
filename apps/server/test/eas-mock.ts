@@ -40,6 +40,8 @@ export interface MockOptions {
   versions?: string;
   /** maximale Ping-Wartezeit im Mock (ms) */
   pingWaitMs?: number;
+  /** Server-IDs nur je Ordner eindeutig (1, 2, 3 … wie IMAP-UIDs) statt mit vorangestellter Ordner-ID */
+  idsPerFolder?: boolean;
 }
 
 const key = () => randomBytes(6).toString('hex');
@@ -76,10 +78,15 @@ export class MockEasServer {
   /** letzte Suchanfrage (FreeText) */
   lastSearch = '';
 
+  /** ab so vielen übertragenen Nachrichten antwortet Sync mit Status 5 (Serverfehler) */
+  syncFailsAfter = Infinity;
+
   private hierarchyKey = '';
   private hierarchyStates = new Map<string, Map<string, string>>();
   private syncStates = new Map<string, SyncState>();
   private nextId = 100;
+  private readonly idsPerFolder: boolean;
+  private folderCounters = new Map<string, number>();
   private events = new EventEmitter();
 
   constructor(opts: MockOptions = {}) {
@@ -87,6 +94,7 @@ export class MockEasServer {
     this.pass = opts.pass ?? 'geheim';
     this.versions = opts.versions ?? '12.1,14.0,14.1,16.0,16.1';
     this.pingWaitMs = opts.pingWaitMs ?? 1500;
+    this.idsPerFolder = opts.idsPerFolder ?? false;
     this.events.setMaxListeners(100);
     for (const f of [
       { id: '1', parent: '0', name: 'Posteingang', type: 2 },
@@ -116,10 +124,26 @@ export class MockEasServer {
     await this.app.close();
   }
 
+  /** interne ID: immer `ordner:nummer` */
+  private newId(folder: string) {
+    if (!this.idsPerFolder) return `${folder}:${this.nextId++}`;
+    const n = (this.folderCounters.get(folder) ?? 0) + 1;
+    this.folderCounters.set(folder, n);
+    return `${folder}:${n}`;
+  }
+
+  /** ID, wie sie der Client sieht – und zurück */
+  private wire(id: string) {
+    return this.idsPerFolder ? id.slice(id.indexOf(':') + 1) : id;
+  }
+  private local(folder: string | undefined, id: string) {
+    return this.idsPerFolder ? `${folder}:${id}` : id;
+  }
+
   /* ---------------- Testhelfer ---------------- */
 
   deliver(folder: string, m: { subject: string; from?: string; to?: string; cc?: string; date?: string; body?: string; attachment?: { name: string; content: string }; read?: boolean }) {
-    const id = `${folder}:${this.nextId++}`;
+    const id = this.newId(folder);
     const msg: MockMessage = {
       id,
       folder,
@@ -337,7 +361,7 @@ export class MockEasServer {
 
     for (const c of child(coll, 'AirSync:Commands')?.children ?? []) {
       const sid = text(c, 'AirSync:ServerId');
-      const m = sid ? this.messages.get(sid) : undefined;
+      const m = sid ? this.messages.get(this.local(folder, sid)) : undefined;
       if (c.tag === 'AirSync:Change') {
         if (!m || m.folder !== folder) {
           responses.push(el('AirSync:Change', el('AirSync:ServerId', sid ?? ''), el('AirSync:Status', 8)));
@@ -352,12 +376,12 @@ export class MockEasServer {
         known.delete(m.id);
         if (asMoves && folder !== '3') {
           this.messages.delete(m.id);
-          const nid = `3:${this.nextId++}`;
+          const nid = this.newId('3');
           this.messages.set(nid, { ...m, id: nid, folder: '3' });
         } else this.messages.delete(m.id);
       } else if (c.tag === 'AirSync:Add') {
         const d = child(c, 'AirSync:ApplicationData');
-        const nid = `${folder}:${this.nextId++}`;
+        const nid = this.newId(folder);
         const html = text(d, 'AirSyncBase:Body', 'AirSyncBase:Data') ?? '';
         const att = child(d, 'AirSyncBase:Attachments', 'AirSyncBase:Add');
         const msg: MockMessage = {
@@ -381,7 +405,7 @@ export class MockEasServer {
         (msg as MockMessage & { bcc?: string }).bcc = text(d, 'Email2:Bcc');
         this.messages.set(nid, msg);
         known.set(nid, { read: true, flagged: false, verb: 0 });
-        responses.push(el('AirSync:Add', el('AirSync:ClientId', text(c, 'AirSync:ClientId')!), el('AirSync:ServerId', nid), el('AirSync:Status', 1)));
+        responses.push(el('AirSync:Add', el('AirSync:ClientId', text(c, 'AirSync:ClientId')!), el('AirSync:ServerId', this.wire(nid)), el('AirSync:Status', 1)));
       }
     }
 
@@ -389,6 +413,9 @@ export class MockEasServer {
     const withBody = !!child(coll, 'AirSync:Options', 'AirSyncBase:BodyPreference');
     const cmds: WNode[] = [];
     const current = this.inFolder(folder).sort((a, b) => b.date.localeCompare(a.date));
+    if (st.known.size >= this.syncFailsAfter && current.some((m) => !known.has(m.id))) {
+      return wrap(el('AirSync:CollectionId', folder), el('AirSync:Status', 5));
+    }
     let more = false;
     for (const m of current) {
       const prev = known.get(m.id);
@@ -397,13 +424,13 @@ export class MockEasServer {
           more = true;
           break;
         }
-        cmds.push(el('AirSync:Add', el('AirSync:ServerId', m.id), this.appData(m, withBody)));
+        cmds.push(el('AirSync:Add', el('AirSync:ServerId', this.wire(m.id)), this.appData(m, withBody)));
         known.set(m.id, { read: m.read, flagged: m.flagged, verb: m.verb });
       } else if (prev.read !== m.read || prev.flagged !== m.flagged || prev.verb !== m.verb) {
         cmds.push(
           el(
             'AirSync:Change',
-            el('AirSync:ServerId', m.id),
+            el('AirSync:ServerId', this.wire(m.id)),
             el('AirSync:ApplicationData', el('Email:Read', m.read ? 1 : 0), m.flagged ? el('Email:Flag', el('Email:FlagStatus', 2)) : el('Email:Flag'), m.verb ? el('Email2:LastVerbExecuted', m.verb) : null),
           ),
         );
@@ -414,7 +441,7 @@ export class MockEasServer {
       const ids = new Set(current.map((m) => m.id));
       for (const id of [...known.keys()]) {
         if (!ids.has(id)) {
-          cmds.push(el('AirSync:Delete', el('AirSync:ServerId', id)));
+          cmds.push(el('AirSync:Delete', el('AirSync:ServerId', this.wire(id))));
           known.delete(id);
         }
       }
@@ -472,7 +499,8 @@ export class MockEasServer {
 
   private itemOps(b: WNode): WNode {
     const f = child(b, 'ItemOperations:Fetch')!;
-    const sid = text(f, 'AirSync:ServerId') ?? text(f, 'Search:LongId')!.replace(/^long-/, '');
+    const serverId = text(f, 'AirSync:ServerId');
+    const sid = serverId !== undefined ? this.local(text(f, 'AirSync:CollectionId'), serverId) : text(f, 'Search:LongId')!.replace(/^long-/, '');
     const m = this.messages.get(sid);
     if (!m) {
       return el('ItemOperations:ItemOperations', el('ItemOperations:Status', 1), el('ItemOperations:Response', el('ItemOperations:Fetch', el('ItemOperations:Status', 6))));
@@ -488,7 +516,7 @@ export class MockEasServer {
           'ItemOperations:Fetch',
           el('ItemOperations:Status', 1),
           el('AirSync:CollectionId', m.folder),
-          el('AirSync:ServerId', m.id),
+          el('AirSync:ServerId', this.wire(m.id)),
           el('AirSync:Class', 'Email'),
           el('ItemOperations:Properties', el('Email:Read', m.read ? 1 : 0), el('AirSyncBase:Body', el('AirSyncBase:Type', 4), el('AirSyncBase:Data', m.mime))),
         ),
@@ -501,7 +529,7 @@ export class MockEasServer {
     for (const mv of children(b, 'Move:Move')) {
       const src = text(mv, 'Move:SrcMsgId')!;
       const dst = text(mv, 'Move:DstFldId')!;
-      const m = this.messages.get(src);
+      const m = this.messages.get(this.local(text(mv, 'Move:SrcFldId'), src));
       if (!m || m.folder !== text(mv, 'Move:SrcFldId')) {
         out.push(el('Move:Response', el('Move:SrcMsgId', src), el('Move:Status', 1)));
         continue;
@@ -510,10 +538,10 @@ export class MockEasServer {
         out.push(el('Move:Response', el('Move:SrcMsgId', src), el('Move:Status', 2)));
         continue;
       }
-      this.messages.delete(src);
-      const nid = `${dst}:${this.nextId++}`;
+      this.messages.delete(m.id);
+      const nid = this.newId(dst);
       this.messages.set(nid, { ...m, id: nid, folder: dst });
-      out.push(el('Move:Response', el('Move:SrcMsgId', src), el('Move:Status', 3), el('Move:DstMsgId', nid)));
+      out.push(el('Move:Response', el('Move:SrcMsgId', src), el('Move:Status', 3), el('Move:DstMsgId', this.wire(nid))));
     }
     return el('Move:MoveItems', out);
   }
@@ -523,7 +551,7 @@ export class MockEasServer {
     const src = child(b, 'ComposeMail:Source');
     const source = src ? { folder: text(src, 'ComposeMail:FolderId')!, item: text(src, 'ComposeMail:ItemId')! } : undefined;
     if (source) {
-      const orig = this.messages.get(source.item);
+      const orig = this.messages.get(this.local(source.folder, source.item));
       if (!orig) return el(`ComposeMail:${cmd}`, el('ComposeMail:Status', 150));
       orig.verb = 1;
     }

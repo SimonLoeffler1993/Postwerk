@@ -71,7 +71,7 @@ export default async function authRoutes(app: FastifyInstance, { ctx }: { ctx: A
 
   app.get('/api/auth/me', { preHandler: authGuard }, async (req) => me(requireUser(req), req.session!.csrf));
 
-  app.post('/api/auth/password', { preHandler: authGuard }, async (req) => {
+  app.post('/api/auth/password', { preHandler: authGuard, config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) => {
     const user = requireUser(req);
     const { currentPassword, newPassword } = parse(changePasswordSchema, req.body);
     await ctx.users.changePassword(user.id, currentPassword, newPassword, req.session!.id);

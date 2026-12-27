@@ -40,6 +40,7 @@ import type {
   SetupStatusDTO,
   SnippetDTO,
   UnifiedMessageListDTO,
+  UnifiedPageDTO,
   UserPrefs,
 } from '@postwerk/shared';
 import { ALL_ACCOUNTS, DEFAULT_MESSAGE_SORT, UNIFIED_INBOX, UNIFIED_MAX, type MessageSort } from '@postwerk/shared';
@@ -157,19 +158,18 @@ export function useUnifiedInbox(enabled: boolean, filter: ListFilter = 'all', q 
   return useInfiniteQuery({
     queryKey: [...keys.messages(ALL_ACCOUNTS, UNIFIED_INBOX, filter, q, sort), srcs.join('|')],
     enabled: enabled && !pending && srcs.length > 0,
-    initialPageParam: 0,
+    // Position je Postfach; leer = von vorne
+    initialPageParam: [] as number[],
     queryFn: async ({ client, pageParam, signal }) => {
-      const params = new URLSearchParams({ offset: String(pageParam), limit: String(PAGE_SIZE) });
+      const params = new URLSearchParams({ limit: String(PAGE_SIZE) });
       for (const s of srcs) params.append('src', s);
+      for (const p of pageParam) params.append('pos', String(p));
       listParams(params, filter, q, sort);
-      const list = await api.get<UnifiedMessageListDTO>(`/api/messages/unified?${params}`, { signal });
+      const list = withoutRemoved(await api.get<UnifiedPageDTO>(`/api/messages/unified?${params}`, { signal }));
       syncOpenedFlags(client, list.items);
       return list;
     },
-    getNextPageParam: (last) => {
-      const next = last.offset + last.items.length;
-      return last.hasMore && next + PAGE_SIZE <= UNIFIED_MAX ? next : undefined;
-    },
+    getNextPageParam: (last) => last.next ?? undefined,
     staleTime: 15_000,
     retry: 1,
   });
@@ -183,7 +183,7 @@ export function useMessages(accountId?: string, mailboxId?: string, filter: List
     queryFn: async ({ client, pageParam, signal }) => {
       const params = new URLSearchParams({ mailbox: mailboxId!, offset: String(pageParam), limit: String(PAGE_SIZE) });
       listParams(params, filter, q, sort);
-      const list = await api.get<MessageListDTO>(`${acc(accountId!)}/messages?${params}`, { signal });
+      const list = withoutRemoved(await api.get<MessageListDTO>(`${acc(accountId!)}/messages?${params}`, { signal }), accountId);
       syncOpenedFlags(client, list.items, accountId);
       return list;
     },
@@ -214,7 +214,7 @@ export function useSearch(
       if (accountId) params.set('account', accountId);
       if (includeTrash) params.set('trash', '1');
       listParams(params, filter, q, sort);
-      const list = await api.get<UnifiedMessageListDTO>(`/api/messages/search?${params}`, { signal });
+      const list = withoutRemoved(await api.get<UnifiedMessageListDTO>(`/api/messages/search?${params}`, { signal }));
       syncOpenedFlags(client, list.items);
       return list;
     },
@@ -299,6 +299,21 @@ export function removeMessagesFromCache(qc: QueryClient, accountId: string, ids:
   );
 }
 
+/**
+ * Nachrichten, die gerade gelöscht oder verschoben werden, je Postfach. Der Server liefert sie bis dahin noch mit.
+ * Sie bleiben ausgeblendet, bis alle Aktionen des Postfachs fertig sind – sonst brächte eine früher
+ * gestartete Abfrage bereits gelöschte Nachrichten kurz zurück.
+ */
+const removals = new Map<string, { running: number; ids: Set<string> }>();
+
+/** Frisch geladene Liste ohne Nachrichten, die gerade entfernt werden */
+function withoutRemoved<T extends { items: MessageSummaryDTO[]; total: number }>(list: T, accountId?: string): T {
+  if (!removals.size) return list;
+  const items = list.items.filter((m) => !removals.get(m.accountId ?? accountId ?? '')?.ids.has(m.id));
+  const removed = list.items.length - items.length;
+  return removed ? { ...list, items, total: Math.max(0, list.total - removed) } : list;
+}
+
 export function adjustUnread(qc: QueryClient, accountId: string, mailboxId: string, delta: number) {
   qc.setQueryData<MailboxDTO[]>(keys.mailboxes(accountId), (list) =>
     list?.map((m) => (m.id === mailboxId ? { ...m, unread: Math.max(0, m.unread + delta) } : m)),
@@ -330,32 +345,45 @@ export function useFlagMutation() {
   });
 }
 
-export function useMoveMutation() {
+/** Nachrichten sofort aus den Listen nehmen; neu geladen wird erst, wenn keine Entfernung im Postfach mehr läuft */
+function useRemovalMutation<V extends { accountId: string; ids: string[] }>(mutationFn: (v: V) => Promise<unknown>) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (v: { accountId: string; ids: string[]; targetMailboxId: string }) =>
-      api.post(`${acc(v.accountId)}/messages/move`, { ids: v.ids, targetMailboxId: v.targetMailboxId }),
-    onMutate: (v) => removeMessagesFromCache(qc, v.accountId, v.ids),
-    onSettled: (_d, _e, v) => {
-      invalidateMessages(qc, v.accountId);
+    mutationFn,
+    onMutate: async ({ accountId, ids }: V) => {
+      const entry = removals.get(accountId) ?? { running: 0, ids: new Set<string>() };
+      entry.running++;
+      for (const id of ids) entry.ids.add(id);
+      removals.set(accountId, entry);
+      // Laufende Abfragen können die Nachrichten schon geladen haben
+      const cancelled = [['messages', accountId], ['messages', ALL_ACCOUNTS], SEARCH_KEY].map((queryKey) => qc.cancelQueries({ queryKey }));
+      removeMessagesFromCache(qc, accountId, ids);
+      await Promise.all(cancelled);
+    },
+    onError: (_e, { accountId, ids }) => {
+      for (const id of ids) removals.get(accountId)?.ids.delete(id);
+    },
+    onSettled: (_d, _e, { accountId }) => {
+      const entry = removals.get(accountId);
+      if (entry && --entry.running > 0) return;
+      removals.delete(accountId);
+      invalidateMessages(qc, accountId);
       void qc.invalidateQueries({ queryKey: SEARCH_KEY });
-      void qc.invalidateQueries({ queryKey: keys.mailboxes(v.accountId) });
+      void qc.invalidateQueries({ queryKey: keys.mailboxes(accountId) });
     },
   });
 }
 
+export function useMoveMutation() {
+  return useRemovalMutation((v: { accountId: string; ids: string[]; targetMailboxId: string }) =>
+    api.post(`${acc(v.accountId)}/messages/move`, { ids: v.ids, targetMailboxId: v.targetMailboxId }),
+  );
+}
+
 export function useDeleteMutation() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (v: { accountId: string; ids: string[]; permanent?: boolean }) =>
-      api.post(`${acc(v.accountId)}/messages/delete`, { ids: v.ids, permanent: v.permanent }),
-    onMutate: (v) => removeMessagesFromCache(qc, v.accountId, v.ids),
-    onSettled: (_d, _e, v) => {
-      invalidateMessages(qc, v.accountId);
-      void qc.invalidateQueries({ queryKey: SEARCH_KEY });
-      void qc.invalidateQueries({ queryKey: keys.mailboxes(v.accountId) });
-    },
-  });
+  return useRemovalMutation((v: { accountId: string; ids: string[]; permanent?: boolean }) =>
+    api.post(`${acc(v.accountId)}/messages/delete`, { ids: v.ids, permanent: v.permanent }),
+  );
 }
 
 export function usePrefsMutation() {

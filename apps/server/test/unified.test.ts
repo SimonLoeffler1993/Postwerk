@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MessageListDTO, MessageSummaryDTO } from '@postwerk/shared';
-import { mergeLists } from '../src/mail/unified.js';
+import { mergeLists, mergePage } from '../src/mail/unified.js';
 import { MockEasServer } from './eas-mock.js';
 
 const msg = (id: string, date: string): MessageSummaryDTO => ({
@@ -62,6 +62,43 @@ describe('gemeinsame Liste zusammenführen', () => {
   });
 });
 
+describe('Seite von „Alle Posteingänge“', () => {
+  const day = (d: number) => new Date(Date.UTC(2026, 0, 1) + d * 86_400_000).toISOString();
+  const down: PromiseSettledResult<MessageListDTO> = { status: 'rejected', reason: new Error('weg') };
+
+  it('blättert ohne Lücken und Doppelte bis zum Ende', () => {
+    const a = Array.from({ length: 23 }, (_, i) => msg(`a${i}`, day(100 - i * 2)));
+    const b = Array.from({ length: 9 }, (_, i) => msg(`b${i}`, day(99 - i * 5)));
+    const seen: string[] = [];
+    let pos: number[] | null = [0, 0];
+    while (pos) {
+      const r = mergePage([a, b].map((l, i) => ({ accountId: 'AB'[i], result: ok(l.slice(pos![i], pos![i] + 5), l.length - pos![i]) })), pos, 5);
+      seen.push(...r.items.map((m) => m.id));
+      pos = r.next;
+    }
+    expect(seen).toEqual([...a, ...b].sort((x, y) => y.date.localeCompare(x.date)).map((m) => m.id));
+  });
+
+  it('eine alte Mail am Anfang hält die neueren dahinter nicht auf', () => {
+    const a = [msg('alt', day(1)), msg('a1', day(50)), msg('a2', day(48))];
+    const b = [msg('b1', day(49)), msg('b2', day(47))];
+    const r = mergePage([{ accountId: 'A', result: ok(a) }, { accountId: 'B', result: ok(b) }], [0, 0], 3);
+    expect(r.items.map((m) => m.id)).toEqual(['alt', 'a1', 'b1']);
+    expect(r.next).toEqual([2, 1]);
+  });
+
+  it('ausgefallene Postfächer behalten ihre Position', () => {
+    const r = mergePage([{ accountId: 'A', result: down }, { accountId: 'B', result: ok([msg('b1', day(1))], 9) }], [50, 3], 1);
+    expect(r).toMatchObject({ failed: ['A'], next: [50, 4], hasMore: true });
+    expect(mergePage([{ accountId: 'A', result: down }], [50], 1)).toMatchObject({ items: [], failed: ['A'], next: null, hasMore: false });
+  });
+
+  it('beachtet hasMore und Abgleichfehler der Quellen', () => {
+    const value = { items: [msg('a', day(1))], total: 1, offset: 0, hasMore: true, syncError: 'Status 5' };
+    expect(mergePage([{ accountId: 'A', result: { status: 'fulfilled', value } }], [0], 50)).toMatchObject({ next: [1], hasMore: true, failed: ['A'], total: 1 });
+  });
+});
+
 describe('„Alle Posteingänge“ über die HTTP-API', () => {
   it('liefert Mails mehrerer Postfächer, fremde Postfächer nur als failed', async () => {
     const { buildApp } = await import('../src/app.js');
@@ -110,9 +147,27 @@ describe('„Alle Posteingänge“ über die HTTP-API', () => {
       expect(list.body).toMatchObject({ total: 3, hasMore: false, failed: [] });
 
       // Paging
-      const page2 = await call(admin, 'GET', `/api/messages/unified?${src([a1, a2])}&offset=1&limit=1`);
+      const page2 = await call(admin, 'GET', `/api/messages/unified?${src([a1, a2])}&pos=1&pos=0&limit=1`);
       expect(page2.body.items.map((m: { subject: string }) => m.subject)).toEqual(['Mitte']);
-      expect(page2.body.hasMore).toBe(true);
+      expect(page2.body).toMatchObject({ hasMore: true, next: [1, 1] });
+
+      // Weiter als 1000 Nachrichten zurück, lückenlos bis zur ältesten
+      for (let i = 0; i < 700; i++) {
+        m1.deliver('1', { subject: `A${i}`, date: new Date(Date.UTC(2025, 0, 1, 0, 2 * i)).toISOString() });
+        m2.deliver('1', { subject: `B${i}`, date: new Date(Date.UTC(2025, 0, 1, 0, 2 * i + 1)).toISOString() });
+      }
+      const all: { id: string; date: string }[] = [];
+      for (let next: number[] | null = [0, 0]; next; ) {
+        const page = await call(admin, 'GET', `/api/messages/unified?${src([a1, a2])}&${next.map((p) => `pos=${p}`).join('&')}&limit=100`);
+        expect(page.status).toBe(200);
+        all.push(...page.body.items);
+        next = page.body.next;
+      }
+      expect(all).toHaveLength(1403);
+      expect(all.at(-1)).toMatchObject({ subject: 'A0' });
+      expect(all.map((m) => m.date)).toEqual(all.map((m) => m.date).sort().reverse());
+      m1.messages.forEach((m, id) => m.date < '2026' && m1.messages.delete(id));
+      m2.messages.forEach((m, id) => m.date < '2026' && m2.messages.delete(id));
 
       // Sortierung über alle Postfächer
       const bySubject = await call(admin, 'GET', `/api/messages/unified?${src([a1, a2])}&sort=subject&dir=asc`);
@@ -136,7 +191,8 @@ describe('„Alle Posteingänge“ über die HTTP-API', () => {
 
       expect((await call(admin, 'GET', '/api/messages/unified')).status).toBe(400);
       expect((await call(admin, 'GET', `/api/messages/unified?src=ohne-doppelpunkt`)).status).toBe(400);
-      expect((await call(admin, 'GET', `/api/messages/unified?${src([a1])}&offset=990&limit=50`)).status).toBe(400);
+      expect((await call(admin, 'GET', `/api/messages/unified?${src([a1])}&offset=50&limit=50`)).status).toBe(400);
+      expect((await call(admin, 'GET', `/api/messages/unified?${src([a1, a2])}&pos=1`)).status).toBe(400);
     } finally {
       await app.close();
       await m1.stop();

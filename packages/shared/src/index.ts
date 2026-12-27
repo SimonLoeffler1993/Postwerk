@@ -316,6 +316,8 @@ export interface MessageListDTO {
   hasMore: boolean;
   /** Suche: es konnte nicht alles durchsucht werden (Ordner nicht lesbar, Server ohne Volltextsuche) */
   incomplete?: boolean;
+  /** Der Abgleich mit dem Server ist gescheitert, die Liste stammt aus dem Cache (ActiveSync) */
+  syncError?: string;
 }
 
 /* ---------------------------- Sortierung ---------------------------- */
@@ -371,6 +373,12 @@ export interface UnifiedMessageListDTO extends MessageListDTO {
   failed: string[];
   /** Postfächer, die nur teilweise durchsucht werden konnten */
   incompleteAccounts?: string[];
+}
+
+/** Seite von „Alle Posteingänge“ */
+export interface UnifiedPageDTO extends UnifiedMessageListDTO {
+  /** Positionen der nächsten Seite, je Postfach in der Reihenfolge der Anfrage; null = Ende */
+  next: number[] | null;
 }
 
 /* ------------------------------- Suche ------------------------------- */
@@ -489,7 +497,7 @@ export function searchDayStart(day: string, days = 0): Date {
 /** Routen-Segmente der gemeinsamen Ansicht: /mail/all/inbox/:key */
 export const ALL_ACCOUNTS = 'all';
 export const UNIFIED_INBOX = 'inbox';
-/** Höchstens so weit blättert die gemeinsame Ansicht */
+/** Höchstens so viele Treffer der ordnerübergreifenden Suche lassen sich durchblättern */
 export const UNIFIED_MAX = 1000;
 
 export interface UploadDTO {

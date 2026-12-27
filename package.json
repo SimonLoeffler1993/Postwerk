@@ -28,6 +28,17 @@
     "prettier": "^3.6.0",
     "typescript": "^5.9.3"
   },
+  "overrides": {
+    "@prisma/config": {
+      "effect": "3.22.6"
+    },
+    "prisma": {
+      "mysql2": "3.27.0"
+    },
+    "workbox-build": {
+      "glob": "^14.0.9"
+    }
+  },
   "allowScripts": {
     "better-sqlite3@12.11.1": true,
     "prisma@7.10.1": true,

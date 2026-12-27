@@ -8,27 +8,38 @@ import { config } from '../config.js';
 const MAX_BYTES = 10 * 1024 * 1024;
 const ALLOWED = /^image\/(png|jpe?g|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon|svg\+xml)$/i;
 
-/** Prüft, ob eine IP in einem privaten / lokalen Netz liegt (SSRF-Schutz) */
+const PRIVATE = new net.BlockList();
+for (const [addr, prefix] of [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 16],
+  ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['224.0.0.0', 3],
+] as const) {
+  PRIVATE.addSubnet(addr, prefix, 'ipv4');
+}
+for (const [addr, prefix] of [
+  ['::', 96], // unspezifiziert, Loopback und veraltete IPv4-kompatible Adressen
+  ['64:ff9b::', 96], // NAT64: dahinter kann jede IPv4-Adresse stecken
+  ['64:ff9b:1::', 48],
+  ['fc00::', 7],
+  ['fe80::', 10],
+  ['ff00::', 8],
+] as const) {
+  PRIVATE.addSubnet(addr, prefix, 'ipv6');
+}
+
+/**
+ * Prüft, ob eine IP in einem privaten / lokalen Netz liegt (SSRF-Schutz).
+ * IPv4-gemappte Adressen (::ffff:…) vergleicht BlockList auch mit den IPv4-Netzen.
+ */
 export function isPrivateIp(ip: string): boolean {
-  if (net.isIPv4(ip)) {
-    const [a, b] = ip.split('.').map(Number);
-    return (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 192 && b === 0) ||
-      (a === 198 && (b === 18 || b === 19)) ||
-      a >= 224
-    );
-  }
-  const v6 = ip.toLowerCase();
-  if (v6 === '::' || v6 === '::1') return true;
-  if (v6.startsWith('::ffff:')) return isPrivateIp(v6.slice(7));
-  return /^(fc|fd|fe8|fe9|fea|feb|ff)/.test(v6);
+  return PRIVATE.check(ip, net.isIPv4(ip) ? 'ipv4' : 'ipv6');
 }
 
 const safeLookup: LookupFunction = (hostname, options, callback) => {
@@ -49,7 +60,9 @@ function get(url: string, redirects: number): Promise<{ contentType: string; bod
     } catch {
       return resolve(null);
     }
-    if (net.isIP(u.hostname) && !config.proxyAllowPrivate && isPrivateIp(u.hostname)) return resolve(null);
+    // IPv6-Adressen stehen in URLs in eckigen Klammern; für IP-Adressen läuft kein Lookup, daher hier prüfen
+    const host = u.hostname.replace(/^\[|\]$/g, '');
+    if (net.isIP(host) && !config.proxyAllowPrivate && isPrivateIp(host)) return resolve(null);
     const mod = u.protocol === 'https:' ? https : u.protocol === 'http:' ? http : null;
     if (!mod) return resolve(null);
     const req = mod.get(
@@ -63,7 +76,14 @@ function get(url: string, redirects: number): Promise<{ contentType: string; bod
         const status = res.statusCode ?? 0;
         if (status >= 300 && status < 400 && res.headers.location && redirects > 0) {
           res.resume();
-          return resolve(get(new URL(res.headers.location, u).toString(), redirects - 1));
+          let next: string;
+          try {
+            next = new URL(res.headers.location, u).toString();
+          } catch {
+            // würde hier im Callback sonst den ganzen Prozess beenden
+            return resolve(null);
+          }
+          return resolve(get(next, redirects - 1));
         }
         const type = (res.headers['content-type'] ?? '').split(';')[0].trim();
         if (status !== 200 || !ALLOWED.test(type)) {

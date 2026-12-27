@@ -38,12 +38,18 @@ export interface EasItem {
 export type EasItemInput = Omit<EasItem, 'draft'>;
 export type EasFlags = { seen?: boolean; flagged?: boolean; answered?: boolean; mdnSent?: boolean };
 
+/** Eine Nachricht im Cache: Server-IDs sind bei manchen Servern nur je Ordner eindeutig */
+export interface EasItemRef {
+  folderId: string;
+  serverId: string;
+}
+
 export interface ItemQuery {
   offset: number;
   limit: number;
   search?: string;
   /** Treffer der Serversuche: passen auch dann, wenn `search` im Cache nichts findet */
-  alsoIds?: string[];
+  alsoIds?: EasItemRef[];
   unreadOnly?: boolean;
   flaggedOnly?: boolean;
   /** Standard: Datum absteigend */
@@ -52,6 +58,15 @@ export interface ItemQuery {
 
 const DEFAULT_STATE: EasState = { policyKey: null, folderSyncKey: '0', protocolVersion: null };
 const DRAFTS_TYPE = 3;
+
+const refKey = (r: EasItemRef) => `${r.folderId}\u0000${r.serverId}`;
+
+/** Nachrichten als Prisma-Bedingungen, je Ordner eine */
+function refsWhere(refs: EasItemRef[]) {
+  const byFolder = new Map<string, string[]>();
+  for (const r of refs) byFolder.set(r.folderId, [...(byFolder.get(r.folderId) ?? []), r.serverId]);
+  return [...byFolder].map(([folderId, ids]) => ({ folderId, serverId: { in: ids } }));
+}
 
 type Searchable = Pick<EasItem, 'from' | 'to' | 'subject' | 'preview' | 'date' | 'hasAttachments'>;
 
@@ -116,12 +131,12 @@ export interface EasStore {
   resetFolder(serverId: string): Promise<void>;
   counts(): Promise<Map<string, { total: number; unread: number }>>;
 
-  item(serverId: string): Promise<EasItem | undefined>;
+  item(ref: EasItemRef): Promise<EasItem | undefined>;
   upsertItem(i: EasItemInput): Promise<void>;
-  updateFlags(serverId: string, f: EasFlags): Promise<void>;
-  deleteItem(serverId: string): Promise<void>;
+  updateFlags(ref: EasItemRef, f: EasFlags): Promise<void>;
+  deleteItem(ref: EasItemRef): Promise<void>;
   /** Nachricht nach dem Verschieben unter neuer ID im Zielordner ablegen */
-  moveItem(serverId: string, folderId: string, newServerId: string): Promise<void>;
+  moveItem(from: EasItemRef, to: EasItemRef): Promise<void>;
   /** Nachrichten eines Ordners bzw. mehrerer Ordner (Suche im ganzen Postfach) */
   listItems(folderIds: string | string[], q: ItemQuery): Promise<{ items: EasItem[]; total: number }>;
   /** Nachrichten eines Ordners mit genau diesen Empfangszeiten */
@@ -150,7 +165,6 @@ const toItem = (r: EasItemRow, draftFolder: string | null): EasItem => ({
 });
 
 const itemData = (i: EasItemInput) => ({
-  folderId: i.folderId,
   date: i.date,
   subject: i.subject,
   fromJson: JSON.stringify(i.from),
@@ -171,8 +185,12 @@ export class PrismaEasStore implements EasStore {
     readonly accountId: string,
   ) {}
 
-  private key(serverId: string) {
+  private folderKey(serverId: string) {
     return { accountId_serverId: { accountId: this.accountId, serverId } };
+  }
+
+  private itemKey({ folderId, serverId }: EasItemRef) {
+    return { accountId_folderId_serverId: { accountId: this.accountId, folderId, serverId } };
   }
 
   /* ---------- Zustand ---------- */
@@ -215,7 +233,7 @@ export class PrismaEasStore implements EasStore {
   async upsertFolder(f: Pick<EasFolder, 'serverId' | 'parentId' | 'name' | 'type'>) {
     const data = { parentId: f.parentId, name: f.name, type: f.type };
     await this.db.easFolder.upsert({
-      where: this.key(f.serverId),
+      where: this.folderKey(f.serverId),
       create: { accountId: this.accountId, serverId: f.serverId, ...data },
       update: data,
     });
@@ -250,36 +268,36 @@ export class PrismaEasStore implements EasStore {
     return (await this.folderByType(DRAFTS_TYPE))?.serverId ?? null;
   }
 
-  async item(serverId: string) {
-    const r = await this.db.easItem.findUnique({ where: this.key(serverId) });
+  async item(ref: EasItemRef) {
+    const r = await this.db.easItem.findUnique({ where: this.itemKey(ref) });
     return r ? toItem(r, await this.draftFolder()) : undefined;
   }
 
   async upsertItem(i: EasItemInput) {
     const data = itemData(i);
     await this.db.easItem.upsert({
-      where: this.key(i.serverId),
-      create: { accountId: this.accountId, serverId: i.serverId, ...data },
+      where: this.itemKey(i),
+      create: { accountId: this.accountId, folderId: i.folderId, serverId: i.serverId, ...data },
       update: data,
     });
   }
 
-  async updateFlags(serverId: string, f: EasFlags) {
+  async updateFlags({ folderId, serverId }: EasItemRef, f: EasFlags) {
     if (f.seen === undefined && f.flagged === undefined && f.answered === undefined && f.mdnSent === undefined) return;
     await this.db.easItem.updateMany({
-      where: { accountId: this.accountId, serverId },
+      where: { accountId: this.accountId, folderId, serverId },
       data: { seen: f.seen, flagged: f.flagged, answered: f.answered, mdnSent: f.mdnSent },
     });
   }
 
-  async deleteItem(serverId: string) {
-    await this.db.easItem.deleteMany({ where: { accountId: this.accountId, serverId } });
+  async deleteItem({ folderId, serverId }: EasItemRef) {
+    await this.db.easItem.deleteMany({ where: { accountId: this.accountId, folderId, serverId } });
   }
 
-  async moveItem(serverId: string, folderId: string, newServerId: string) {
-    const it = await this.item(serverId);
-    await this.deleteItem(serverId);
-    if (it) await this.upsertItem({ ...it, folderId, serverId: newServerId });
+  async moveItem(from: EasItemRef, to: EasItemRef) {
+    const it = await this.item(from);
+    await this.deleteItem(from);
+    if (it) await this.upsertItem({ ...it, ...to });
   }
 
   async itemsByDate(folderId: string, dates: string[]) {
@@ -298,7 +316,7 @@ export class PrismaEasStore implements EasStore {
       folderId: typeof folderIds === 'string' ? folderIds : { in: folderIds },
       ...(q.unreadOnly ? { seen: false } : {}),
       ...(q.flaggedOnly ? { flagged: true } : {}),
-      ...(search.length ? (q.alsoIds?.length ? { OR: [{ AND: search }, { serverId: { in: q.alsoIds } }] } : { AND: search }) : {}),
+      ...(search.length ? (q.alsoIds?.length ? { OR: [{ AND: search }, ...refsWhere(q.alsoIds)] } : { AND: search }) : {}),
     };
     const sort = q.sort ?? DEFAULT_MESSAGE_SORT;
     if (sort.field === 'from' || sort.field === 'subject') {
@@ -306,18 +324,18 @@ export class PrismaEasStore implements EasStore {
       // aus den schlanken Spalten in JS bestimmen und nur die Seite vollständig laden
       const keys = await this.db.easItem.findMany({
         where,
-        select: { serverId: true, subject: true, fromJson: true, date: true, size: true },
+        select: { folderId: true, serverId: true, subject: true, fromJson: true, date: true, size: true },
       });
       const ordered = keys
-        .map((k) => ({ serverId: k.serverId, subject: k.subject, from: JSON.parse(k.fromJson) as AddressDTO[], date: k.date, size: k.size }))
+        .map((k) => ({ folderId: k.folderId, serverId: k.serverId, subject: k.subject, from: JSON.parse(k.fromJson) as AddressDTO[], date: k.date, size: k.size }))
         .sort((a, b) => compareSummaries(a, b, sort));
-      const ids = ordered.slice(q.offset, q.offset + q.limit).map((k) => k.serverId);
+      const page = ordered.slice(q.offset, q.offset + q.limit);
       const [rows, draft] = await Promise.all([
-        ids.length ? this.db.easItem.findMany({ where: { accountId: this.accountId, serverId: { in: ids } } }) : [],
+        page.length ? this.db.easItem.findMany({ where: { accountId: this.accountId, OR: refsWhere(page) } }) : [],
         this.draftFolder(),
       ]);
-      const pos = new Map(ids.map((id, i) => [id, i]));
-      rows.sort((a, b) => pos.get(a.serverId)! - pos.get(b.serverId)!);
+      const pos = new Map(page.map((k, i) => [refKey(k), i]));
+      rows.sort((a, b) => pos.get(refKey(a))! - pos.get(refKey(b))!);
       return { items: rows.map((r) => toItem(r, draft)), total: keys.length };
     }
     const dir = sort.dir;
@@ -338,6 +356,7 @@ export class PrismaEasStore implements EasStore {
 class MemoryEasStore implements EasStore {
   private st: EasState = { ...DEFAULT_STATE };
   private fld = new Map<string, EasFolder>();
+  /** Schlüssel: refKey */
   private items = new Map<string, EasItemInput>();
 
   constructor(readonly accountId: string) {}
@@ -400,26 +419,26 @@ class MemoryEasStore implements EasStore {
     return { ...i, from: [...i.from], to: [...i.to], draft: i.folderId === this.draftFolder() };
   }
 
-  async item(serverId: string) {
-    const i = this.items.get(serverId);
+  async item(ref: EasItemRef) {
+    const i = this.items.get(refKey(ref));
     return i && this.out(i);
   }
   async upsertItem(i: EasItemInput) {
     const { draft: _ignored, ...rest } = i as EasItem;
-    this.items.set(i.serverId, { mdnSent: this.items.get(i.serverId)?.mdnSent, ...rest });
+    this.items.set(refKey(i), { mdnSent: this.items.get(refKey(i))?.mdnSent, ...rest });
   }
-  async updateFlags(serverId: string, f: EasFlags) {
-    const i = this.items.get(serverId);
+  async updateFlags(ref: EasItemRef, f: EasFlags) {
+    const i = this.items.get(refKey(ref));
     if (!i) return;
     for (const k of ['seen', 'flagged', 'answered', 'mdnSent'] as const) if (f[k] !== undefined) i[k] = f[k]!;
   }
-  async deleteItem(serverId: string) {
-    this.items.delete(serverId);
+  async deleteItem(ref: EasItemRef) {
+    this.items.delete(refKey(ref));
   }
-  async moveItem(serverId: string, folderId: string, newServerId: string) {
-    const i = this.items.get(serverId);
-    this.items.delete(serverId);
-    if (i) this.items.set(newServerId, { ...i, folderId, serverId: newServerId });
+  async moveItem(from: EasItemRef, to: EasItemRef) {
+    const i = this.items.get(refKey(from));
+    this.items.delete(refKey(from));
+    if (i) this.items.set(refKey(to), { ...i, folderId: to.folderId, serverId: to.serverId });
   }
   async itemsByDate(folderId: string, dates: string[]) {
     return [...this.items.values()].filter((i) => i.folderId === folderId && dates.includes(i.date)).map((i) => this.out(i));
@@ -427,7 +446,7 @@ class MemoryEasStore implements EasStore {
   async listItems(folderIds: string | string[], q: ItemQuery) {
     const folders = [folderIds].flat();
     const search = q.search ? parseSearch(q.search) : null;
-    const hit = (i: EasItemInput) => !search || matchesSearch(i, search) || !!q.alsoIds?.includes(i.serverId);
+    const hit = (i: EasItemInput) => !search || matchesSearch(i, search) || !!q.alsoIds?.some((r) => refKey(r) === refKey(i));
     const all = [...this.items.values()]
       .filter((i) => folders.includes(i.folderId) && (!q.unreadOnly || !i.seen) && (!q.flaggedOnly || i.flagged) && hit(i))
       .sort((a, b) => {

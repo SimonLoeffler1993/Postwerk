@@ -52,6 +52,7 @@ Integration tests against real servers are skipped unless enabled: `IT_IMAP=1` (
 ## Conventions
 
 - **Language:** UI text, code comments, README and commit messages are in German, and UI text addresses the user with "du". Commit subjects follow `Bereich: Beschreibung`, e.g. `Kalender: …`.
+- **Commits:** Create a commit after every completed feature, fix or other change, once typecheck and tests pass. Keep unrelated changes in separate commits. Push only when asked.
 - **Translations:** Every UI string goes through i18next. Add each key to both `i18n/de.ts` and `i18n/en.ts`.
 - **Dependencies:** New server dependencies are pinned to exact versions, like Prisma and ical.js.
 - **Environment variables:** New ones must also be added to `site/app.js` (`envVars()`), the compose wizard on the GitHub Page, and to the table in the README.

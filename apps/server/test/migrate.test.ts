@@ -89,6 +89,7 @@ describe('Datenbank-Migrationen (Prisma)', () => {
       INSERT INTO identities (id, account_id, email, is_default) VALUES ('i1', 'a1', 'info@example.org', 1);
       INSERT INTO account_shares (account_id, group_id, permission) VALUES ('a1', 'g1', 'read');
       INSERT INTO eas_state (account_id, folder_sync_key) VALUES ('a1', '7');
+      INSERT INTO eas_folders (account_id, server_id, name, type, sync_key, complete) VALUES ('a1', '1', 'Posteingang', 2, '99', 1);
       INSERT INTO eas_items (account_id, folder_id, server_id, date, seen) VALUES ('a1', '1', '1:1', '2026-01-01', 1);
       INSERT INTO uploads (id, user_id, filename, content_type, size, created_at) VALUES ('up1', 'u1', 'a.txt', 'text/plain', 3, ${Date.now()});
       INSERT INTO settings (key, value) VALUES ('allowRegistration', 'true');
@@ -98,7 +99,7 @@ describe('Datenbank-Migrationen (Prisma)', () => {
     const db = track(openDb(f));
     const user = await db.user.findUniqueOrThrow({
       where: { id: 'u1' },
-      include: { sessions: true, accounts: { include: { identities: true, shares: true, easState: true, easItems: true } } },
+      include: { sessions: true, accounts: { include: { identities: true, shares: true, easState: true, easFolders: true, easItems: true } } },
     });
     expect(user).toMatchObject({ username: 'Anna', displayName: 'Anna A.', isAdmin: true, prefs: '{"theme":"dark"}' });
     expect(user.createdAt).toBeInstanceOf(Date);
@@ -107,7 +108,9 @@ describe('Datenbank-Migrationen (Prisma)', () => {
     expect(account.identities[0].isDefault).toBe(true);
     expect(account.shares[0].permission).toBe('read');
     expect(account.easState?.folderSyncKey).toBe('7');
-    expect(account.easItems[0].seen).toBe(true);
+    // Cache nach der Schlüsseländerung leer, Ordner bleiben und werden neu synchronisiert
+    expect(account.easItems).toEqual([]);
+    expect(account.easFolders).toMatchObject([{ name: 'Posteingang', syncKey: '0', complete: false }]);
     expect((await db.upload.findUniqueOrThrow({ where: { id: 'up1' } })).size).toBe(3n);
     expect(await db.setting.findUnique({ where: { key: 'allowRegistration' } })).toEqual({ key: 'allowRegistration', value: 'true' });
 

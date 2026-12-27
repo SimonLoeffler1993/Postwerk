@@ -101,7 +101,7 @@ function envVars() {
     ['TZ', s.tz, undefined, 'Zeitzone', true],
     ['PUID', s.puid, undefined, 'Besitzer der Dateien im Datenverzeichnis', true],
     ['PGID', s.pgid, undefined, null, true],
-    ['TRUST_PROXY', trust, true, trust ? 'X-Forwarded-*-Header des Proxys vertrauen' : 'Kein Proxy davor: weitergeleitete Header ignorieren', !trust],
+    ['TRUST_PROXY', trust, true, trust ? 'X-Forwarded-*-Header des direkt vorgeschalteten Proxys vertrauen' : 'Kein Proxy davor: weitergeleitete Header ignorieren', !trust],
     ['ALLOW_REGISTRATION', s.allowRegistration, false, 'Selbstregistrierung (Startwert)', false],
     ['MAX_UPLOAD_MB', s.maxUpload, 25, 'Max. Größe pro Anhang', false],
     ['MAX_CLOUD_UPLOAD_MB', s.maxCloudUpload, 2048, 'Max. Dateigröße für Nextcloud-Links', false],
