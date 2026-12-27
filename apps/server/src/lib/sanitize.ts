@@ -162,7 +162,9 @@ export function sanitizeEmailHtml(input: string, opts: SanitizeOptions): Sanitiz
       hasRemoteContent = true;
       return '';
     });
-    return `<style${attrs}>${rewriteCss(noImport)}</style>`;
+    // Durch das Entfernen kann ein neues "</style" entstehen, das den Block vorzeitig beenden würde
+    const safe = rewriteCss(noImport).replace(/<\//g, '<\\/');
+    return `<style${attrs}>${safe}</style>`;
   });
 
   return { html: cleaned, hasRemoteContent };

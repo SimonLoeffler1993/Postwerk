@@ -30,14 +30,22 @@ COPY package.json package-lock.json ./
 COPY packages/shared/package.json packages/shared/
 COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
-RUN npm ci --omit=dev --workspace=@postwerk/server --no-audit --no-fund
+# --omit=optional: sonst kommt die Prisma-CLI (samt mysql2, effect, TypeScript) als optionaler Peer
+# von @prisma/client mit. Der Server braucht sie nicht, Migrationen wendet er selbst an.
+RUN npm ci --omit=dev --omit=optional --workspace=@postwerk/server --no-audit --no-fund
 
 ########################  Runtime  ########################
-FROM node:${NODE_VERSION}-alpine
+FROM node:${NODE_VERSION}-alpine AS runtime
 LABEL org.opencontainers.image.title="Postwerk" \
       org.opencontainers.image.description="Selbst gehosteter Web-Mailer mit IMAP/SMTP und JMAP"
 
-RUN apk add --no-cache su-exec tzdata tini
+# Sicherheitsupdates für Pakete des Basisimages. npm, corepack und yarn werden zur Laufzeit nicht
+# gebraucht und bringen eigene, oft verwundbare Abhängigkeiten mit.
+RUN apk upgrade --no-cache \
+  && apk add --no-cache su-exec tzdata tini \
+  && rm -rf /usr/local/lib/node_modules /opt/yarn-* \
+    /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+    /usr/local/bin/yarn /usr/local/bin/yarnpkg
 
 WORKDIR /app
 ENV NODE_ENV=production \

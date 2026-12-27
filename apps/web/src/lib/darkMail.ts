@@ -144,7 +144,8 @@ function darkenSheet(css: string): string {
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(css);
     darkenRules(sheet.cssRules);
-    return Array.from(sheet.cssRules, (r) => r.cssText).join('\n');
+    // cssText löst Escapes auf: aus "\3c/style>" würde sonst ein echtes Ende des <style>-Blocks
+    return Array.from(sheet.cssRules, (r) => r.cssText).join('\n').replace(/<\//g, '<\\/');
   } catch {
     return css;
   }

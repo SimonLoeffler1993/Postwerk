@@ -1,4 +1,7 @@
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
+import { config } from '../src/config.js';
 import { SecretBox, hashPassword, verifyPassword } from '../src/lib/crypto.js';
 import { sanitizeEmailHtml, textToHtml } from '../src/lib/sanitize.js';
 import { buildMdn, buildRaw, decodePart, decodeQuotedPrintable, htmlToText, makePreview, parseRaw } from '../src/mail/mime.js';
@@ -6,7 +9,7 @@ import { decodeMsgId, encodeMsgId, sortUidsLocally } from '../src/mail/imap.js';
 import { jmapImportError, jmapSort } from '../src/mail/jmap/provider.js';
 import { mailServerError } from '../src/lib/errors.js';
 import { parseAutoconfigXml } from '../src/mail/autoconfig.js';
-import { isPrivateIp } from '../src/lib/imageProxy.js';
+import { fetchImage, isPrivateIp } from '../src/lib/imageProxy.js';
 import { parseAddressList, parseMailto } from '@postwerk/shared';
 
 describe('Passwörter', () => {
@@ -72,6 +75,13 @@ describe('HTML-Bereinigung', () => {
     expect(r.html).toBe('<p>-- </p><div data-signature><p>Anna</p></div>');
   });
 
+  it('lässt <style>-Blöcke nicht durch entferntes @import vorzeitig enden', () => {
+    const r = sanitizeEmailHtml('<style><@import a;/style><img src=x onerror=alert(1)></style><p>Hi</p>', opts(false));
+    expect(r.html.match(/<\/style/gi)).toHaveLength(1);
+    expect(r.html.indexOf('<img')).toBeLessThan(r.html.indexOf('</style'));
+    expect(r.html).toContain('<p>Hi</p>');
+  });
+
   it('ersetzt cid:-Bilder durch Anhang-URLs', () => {
     const r = sanitizeEmailHtml('<img src="cid:logo@x">', opts(false));
     expect(r.html).toContain('src="/att/1"');
@@ -102,6 +112,15 @@ describe('HTML-Bereinigung', () => {
 });
 
 describe('MIME', () => {
+  it('liest eine reine HTML-Mail ohne Textteil', async () => {
+    const raw = 'From: a@example.org\r\nTo: b@example.org\r\nSubject: Test\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Hallo <b>Welt</b></p><p>Zeile 2</p>';
+    const m = await parseRaw(Buffer.from(raw));
+    expect(m.html).toContain('<b>Welt</b>');
+    expect(m.text).toContain('Hallo Welt');
+    expect(m.text).toContain('Zeile 2');
+    expect(m.text).not.toContain('<');
+  });
+
   it('baut und parst eine Nachricht mit Anhang', async () => {
     const raw = await buildRaw(
       {
@@ -273,10 +292,52 @@ describe('Autokonfiguration', () => {
 
 describe('SSRF-Schutz', () => {
   it('erkennt private Adressen', () => {
-    for (const ip of ['127.0.0.1', '10.1.2.3', '192.168.178.1', '172.20.0.1', '169.254.1.1', '::1', 'fd00::1', '::ffff:192.168.0.1']) {
+    for (const ip of ['127.0.0.1', '10.1.2.3', '192.168.178.1', '172.20.0.1', '169.254.1.1', '0.0.0.0', '100.64.0.1', '198.19.0.1', '224.0.0.1', '255.255.255.255', '::', '::1', 'fd00::1', 'fe80::1', 'ff02::1', '::ffff:192.168.0.1', '::ffff:7f00:1', '64:ff9b::a00:1']) {
       expect(isPrivateIp(ip), ip).toBe(true);
     }
-    for (const ip of ['8.8.8.8', '1.1.1.1', '2a00:1450:4001::1']) expect(isPrivateIp(ip), ip).toBe(false);
+    for (const ip of ['8.8.8.8', '1.1.1.1', '172.32.0.1', '100.128.0.1', '2a00:1450:4001::1', '::ffff:8.8.8.8']) expect(isPrivateIp(ip), ip).toBe(false);
+  });
+
+  /** Lokaler Server auf allen Adressen; `hits` zählt, was ihn erreicht */
+  const withServer = async (handler: http.RequestListener, fn: (port: number, hits: () => number) => Promise<void>) => {
+    let n = 0;
+    const server = http.createServer((q, r) => {
+      n++;
+      handler(q, r);
+    });
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    try {
+      await fn((server.address() as AddressInfo).port, () => n);
+    } finally {
+      server.close();
+    }
+  };
+
+  it('Bild-Proxy erreicht keine lokalen Adressen, auch nicht über IPv6-Schreibweisen', async () => {
+    await withServer(
+      (_q, r) => r.writeHead(200, { 'content-type': 'image/png' }).end('x'),
+      async (port, hits) => {
+        for (const h of ['127.0.0.1', 'localhost', '[::1]', '[::ffff:127.0.0.1]', '[::ffff:7f00:1]']) {
+          expect(await fetchImage(`http://${h}:${port}/`), h).toBeNull();
+        }
+        expect(hits()).toBe(0);
+      },
+    );
+  });
+
+  it('Bild-Proxy übersteht eine ungültige Weiterleitung', async () => {
+    config.proxyAllowPrivate = true;
+    try {
+      await withServer(
+        (_q, r) => r.writeHead(302, { location: 'http://[' }).end(),
+        async (port, hits) => {
+          expect(await fetchImage(`http://127.0.0.1:${port}/`)).toBeNull();
+          expect(hits()).toBe(1);
+        },
+      );
+    } finally {
+      config.proxyAllowPrivate = false;
+    }
   });
 });
 

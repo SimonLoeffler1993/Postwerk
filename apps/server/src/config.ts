@@ -27,6 +27,17 @@ function geocoderUrl(v: string | undefined): string {
   return ['off', 'false', 'no', '0'].includes(url.toLowerCase()) ? '' : url;
 }
 
+/**
+ * Wessen X-Forwarded-*-Header gelten. Standard: nur die des direkten Gegenübers (Reverse Proxy).
+ * Alles davor in X-Forwarded-For kann der Client frei erfinden und so das Login-Limit umgehen.
+ * Bei mehreren Proxys hintereinander: deren IPs/Netze mit Komma getrennt angeben.
+ */
+function trustProxy(v: string | undefined): false | string | ((addr: string, hop: number) => boolean) {
+  const value = v?.trim();
+  if (value && /[.:]/.test(value)) return value;
+  return bool(value, true) && ((_addr, hop) => hop === 0);
+}
+
 export const config = {
   version: process.env.POSTWERK_VERSION ?? '0.1.0',
   port: Number(process.env.PORT ?? 8080),
@@ -34,7 +45,7 @@ export const config = {
   dataDir,
   secret: loadSecret(),
   publicUrl: (process.env.PUBLIC_URL ?? '').replace(/\/$/, ''),
-  trustProxy: bool(process.env.TRUST_PROXY, true),
+  trustProxy: trustProxy(process.env.TRUST_PROXY),
   allowRegistrationDefault: bool(process.env.ALLOW_REGISTRATION, false),
   useIspdb: bool(process.env.AUTOCONFIG_ISPDB, true),
   geocoderUrl: geocoderUrl(process.env.GEOCODER_URL),

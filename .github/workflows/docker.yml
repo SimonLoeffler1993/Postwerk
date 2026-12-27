@@ -2,6 +2,7 @@
 #
 #   Push/Merge auf main oder master → ghcr.io/<owner>/postwerk:latest + :sha-<kurz>
 #   Tag v1.2.3                     → :1.2.3 und :1.2
+#   Wöchentlich (Montag)           → :latest mit aktuellen Sicherheitsupdates
 #   Pull Request                   → nur bauen (Test), nichts veröffentlichen
 
 name: Docker-Image
@@ -15,6 +16,9 @@ on:
   pull_request:
     branches: [main, master]
     paths-ignore: ['site/**', '**.md', 'docs/**', '.github/workflows/pages.yml']
+  # Wöchentlich neu bauen, damit Sicherheitsupdates des Basisimages auch ohne Commit ankommen
+  schedule:
+    - cron: '17 4 * * 1'
   workflow_dispatch:
 
 concurrency:
@@ -90,6 +94,9 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
+          # aktuelles Basisimage holen und "apk upgrade" nicht aus dem Cache nehmen
+          pull: true
+          no-cache-filters: runtime
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
