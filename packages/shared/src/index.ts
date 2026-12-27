@@ -316,6 +316,8 @@ export interface MessageListDTO {
   hasMore: boolean;
   /** Suche: es konnte nicht alles durchsucht werden (Ordner nicht lesbar, Server ohne Volltextsuche) */
   incomplete?: boolean;
+  /** Der Abgleich mit dem Server ist gescheitert, die Liste stammt aus dem Cache (ActiveSync) */
+  syncError?: string;
 }
 
 /* ---------------------------- Sortierung ---------------------------- */

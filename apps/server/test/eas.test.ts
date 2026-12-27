@@ -319,6 +319,98 @@ describe('ActiveSync-Provider gegen Mock-Server', () => {
   }, 15_000);
 });
 
+describe.each(['Arbeitsspeicher', 'Datenbank'])('ActiveSync: Server-IDs nur je Ordner eindeutig (%s)', (kind) => {
+  let mock: MockEasServer;
+  let p: EasProvider;
+
+  beforeAll(async () => {
+    mock = await new MockEasServer({ idsPerFolder: true }).start();
+    for (let i = 0; i < 250; i++) mock.deliver('1', { subject: `Ein ${i}`, from: `${i % 2 ? 'berta' : 'anton'}@example.org`, date: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString() });
+    for (let i = 0; i < 120; i++) mock.deliver('4', { subject: `Aus ${i}`, date: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(), read: true });
+    let store: EasStore = memoryStore('eas-ids');
+    if (kind === 'Datenbank') {
+      const { openDb } = await import('../src/db/index.js');
+      const { PrismaEasStore } = await import('../src/mail/eas/store.js');
+      const db = openDb(':memory:');
+      const user = await db.user.create({ data: { id: 'u-ids', username: 'ids', passwordHash: 'x' } });
+      const acc = await db.account.create({ data: { id: 'a-ids', userId: user.id, name: 'x', email: 'anna@example.org', protocol: 'eas', config: '{}', secret: 'x' } });
+      store = new PrismaEasStore(db, acc.id);
+    }
+    p = new EasProvider({ ...account(mock.url), id: `eas-ids-${kind}` }, { password: 'geheim' }, store, log);
+  });
+  afterAll(() => mock.stop());
+
+  const subjects = async (folder: string, extra = {}) => (await p.listMessages(folder, { offset: 0, limit: 500, ...extra })).items.map((i) => i.subject);
+  const find = async (folder: string, subject: string) => (await p.listMessages(folder, { offset: 0, limit: 500 })).items.find((i) => i.subject === subject)!;
+
+  it('andere Ordner verdrängen keine Mails aus dem Posteingang', async () => {
+    expect(await subjects('1')).toHaveLength(250);
+    expect(await subjects('4')).toHaveLength(120);
+    const inbox = await subjects('1');
+    expect(inbox).toHaveLength(250);
+    expect(inbox.at(-1)).toBe('Ein 0');
+    // Sortierung nach Absender lädt die Seite über die IDs nach
+    expect(await subjects('1', { sort: { field: 'from', dir: 'asc' } })).toHaveLength(250);
+  });
+
+  it('Lesen, Markieren, Verschieben und Löschen treffen nur den eigenen Ordner', async () => {
+    const [ein, aus] = [await find('1', 'Ein 5'), await find('4', 'Aus 5')];
+    expect(decodeItemId(ein.id).serverId).toBe(decodeItemId(aus.id).serverId);
+    expect((await p.getMessage(ein.id)).summary.subject).toBe('Ein 5');
+    expect((await p.getMessage(aus.id)).summary.subject).toBe('Aus 5');
+
+    await p.setFlags([ein.id], { flagged: true });
+    expect(await find('1', 'Ein 5')).toMatchObject({ flagged: true });
+    expect(await find('4', 'Aus 5')).toMatchObject({ flagged: false });
+
+    await p.markMdnSent(ein.id);
+    expect((await find('1', 'Ein 5')).mdnSent).toBe(true);
+    expect((await find('4', 'Aus 5')).mdnSent).toBe(false);
+
+    await p.delete([(await find('4', 'Aus 6')).id], true);
+    expect(await subjects('4')).not.toContain('Aus 6');
+    expect(await subjects('1')).toContain('Ein 6');
+
+    // gleiche ID aus zwei Ordnern in einem Rutsch
+    await p.move([ein.id, aus.id], '7');
+    expect((await subjects('7')).sort()).toEqual(['Aus 5', 'Ein 5']);
+    expect(await subjects('1')).toHaveLength(249);
+    expect(await subjects('4')).toHaveLength(118);
+  });
+
+  it('Suchtreffer des Servers werden nicht mit anderen Ordnern verwechselt', async () => {
+    mock.deliver('1', { subject: 'Volltext', body: `${'x '.repeat(300)}Nadel` });
+    await p.listMessages('1', { offset: 0, limit: 1 });
+    const r = await p.searchMessages({ search: 'nadel', offset: 0, limit: 50 });
+    expect(r.items.map((i) => i.subject)).toEqual(['Volltext']);
+  });
+});
+
+describe('ActiveSync: Abgleich bricht mittendrin ab', () => {
+  it('liefert den Cache, meldet den Fehler und macht danach weiter', async () => {
+    const mock = await new MockEasServer().start();
+    try {
+      for (let i = 0; i < 400; i++) mock.deliver('1', { subject: `M ${i}`, date: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString() });
+      mock.syncFailsAfter = 200;
+      const p = new EasProvider({ ...account(mock.url), id: 'eas-abbruch' }, { password: 'geheim' }, memoryStore(), log);
+      expect((await p.listMessages('1', { offset: 0, limit: 50 })).items).toHaveLength(50);
+
+      const cached = await p.listMessages('1', { offset: 150, limit: 50 });
+      expect(cached.items.at(-1)?.subject).toBe('M 200');
+      expect(cached).toMatchObject({ hasMore: true, syncError: expect.stringContaining('Status 5') });
+      await expect(p.listMessages('1', { offset: 200, limit: 50 })).rejects.toThrow(/Status 5/);
+
+      mock.syncFailsAfter = Infinity;
+      const rest = await p.listMessages('1', { offset: 200, limit: 200 });
+      expect(rest.items.at(-1)?.subject).toBe('M 0');
+      expect(rest.hasMore).toBe(false);
+      expect(rest.syncError).toBeUndefined();
+    } finally {
+      await mock.stop();
+    }
+  });
+});
+
 describe('ActiveSync 14.1', () => {
   it('nutzt 14.1 und lehnt Entwürfe ab', async () => {
     const mock = await new MockEasServer({ versions: '12.1,14.0,14.1' }).start();

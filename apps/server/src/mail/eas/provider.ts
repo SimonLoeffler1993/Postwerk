@@ -3,7 +3,7 @@ import addressparser from 'nodemailer/lib/addressparser/index.js';
 import type { FastifyBaseLogger } from 'fastify';
 import { compareSummaries, isEmptySearch, parseSearch, searchDayStart } from '@postwerk/shared';
 import type { AddressDTO, EasConfig, MailboxDTO, MailboxRole, MessageListDTO, MessageSummaryDTO } from '@postwerk/shared';
-import { HttpError, badRequest, notFound } from '../../lib/errors.js';
+import { HttpError, badRequest, mailServerError, notFound } from '../../lib/errors.js';
 import { LruCache } from '../../lib/lru.js';
 import { buildRaw, htmlToText, makePreview, parseRaw } from '../mime.js';
 import {
@@ -22,7 +22,7 @@ import {
   statusReporter,
 } from '../provider.js';
 import { EasClient, EasError } from './client.js';
-import { matchesFields, type EasItem, type EasStore } from './store.js';
+import { matchesFields, type EasItem, type EasItemRef, type EasStore } from './store.js';
 import { child, children, el, num, text, type WNode } from './wbxml.js';
 
 /** Ordnertypen mit E-Mails (MS-ASCMD 2.2.3.186.3) */
@@ -42,7 +42,7 @@ const SEARCH_SYNC_FOLDERS = 10;
 interface ServerHits {
   at: number;
   /** im Cache gefundene Treffer */
-  ids: string[];
+  ids: EasItemRef[];
   /** Treffer ohne Cache-Eintrag: nur über ihre LongId lesbar */
   extra: EasItem[];
   /** false = der Server unterstützt die Suche nicht */
@@ -446,9 +446,9 @@ export class EasProvider implements MailProvider {
             if (child(data, 'Email:Flag')) f.flagged = text(data, 'Email:Flag', 'Email:FlagStatus') === '2';
             const verb = num(data, 'Email2:LastVerbExecuted');
             if (verb !== undefined) f.answered = verb === 1 || verb === 2;
-            await this.store.updateFlags(serverId, f);
+            await this.store.updateFlags({ folderId, serverId }, f);
           } else if (c.tag === 'AirSync:Delete' || c.tag === 'AirSync:SoftDelete') {
-            await this.store.deleteItem(serverId);
+            await this.store.deleteItem({ folderId, serverId });
           }
         }
 
@@ -470,10 +470,22 @@ export class EasProvider implements MailProvider {
     const needed = opts.offset + opts.limit;
     const cached = (await this.store.counts()).get(mailboxId)?.total ?? 0;
     const rounds = folder.complete || needed <= cached ? 3 : Math.min(20, Math.ceil((needed - cached) / WINDOW) + 2);
-    await this.syncFolder(mailboxId, { maxRounds: rounds });
+    let failed: unknown;
+    try {
+      await this.syncFolder(mailboxId, { maxRounds: rounds });
+    } catch (err) {
+      if (err instanceof HttpError || (err instanceof EasError && (err.httpStatus === 401 || err.httpStatus === 403))) throw err;
+      this.log.warn(
+        { err, account: this.account.id, folderId: mailboxId, status: err instanceof EasError ? err.status : undefined, cached, complete: folder.complete },
+        'ActiveSync: Ordnerabgleich fehlgeschlagen, zeige den Cache',
+      );
+      failed = err;
+    }
     const complete = (await this.store.folder(mailboxId))?.complete ?? true;
     const r = await this.listWithServerSearch([mailboxId], opts, mailboxId);
-    return { ...r, hasMore: r.hasMore || !complete };
+    // Der Cache bleibt lesbar; erst wo er endet, wird der Fehler zum Ergebnis
+    if (failed && !r.items.length) throw failed;
+    return { ...r, hasMore: r.hasMore || !complete, ...(failed ? { syncError: mailServerError(failed).message } : {}) };
   }
 
   async searchMessages(opts: SearchOptions): Promise<MessageListDTO> {
@@ -591,15 +603,19 @@ export class EasProvider implements MailProvider {
   }
 
   /** Suchtreffer den Cache-Einträgen zuordnen (Ordner, Empfangszeit, Betreff, Absender) */
-  private async resolveHits(found: EasItem[]): Promise<{ ids: string[]; extra: EasItem[] }> {
+  private async resolveHits(found: EasItem[]): Promise<{ ids: EasItemRef[]; extra: EasItem[] }> {
     const byFolder = new Map<string, EasItem[]>();
     for (const h of found) byFolder.set(h.folderId, [...(byFolder.get(h.folderId) ?? []), h]);
-    const ids = new Set<string>();
+    const ids: EasItemRef[] = [];
     const match = async (folderId: string, hits: EasItem[]) => {
       const items = await this.store.itemsByDate(folderId, [...new Set(hits.map((h) => h.date))]);
+      const used = new Set(ids.filter((r) => r.folderId === folderId).map((r) => r.serverId));
       return hits.filter((h) => {
-        const it = items.find((i) => !ids.has(i.serverId) && i.date === h.date && i.subject === h.subject && i.from[0]?.address === h.from[0]?.address);
-        if (it) ids.add(it.serverId);
+        const it = items.find((i) => !used.has(i.serverId) && i.date === h.date && i.subject === h.subject && i.from[0]?.address === h.from[0]?.address);
+        if (it) {
+          used.add(it.serverId);
+          ids.push({ folderId, serverId: it.serverId });
+        }
         return !it;
       });
     };
@@ -613,7 +629,7 @@ export class EasProvider implements MailProvider {
       }
       extra.push(...open);
     }
-    return { ids: [...ids], extra };
+    return { ids, extra };
   }
 
   private async fetchMime(folderId: string, serverId: string): Promise<{ raw: Buffer; props?: WNode }> {
@@ -636,7 +652,7 @@ export class EasProvider implements MailProvider {
     const fetch = child(res!, 'ItemOperations:Response', 'ItemOperations:Fetch');
     const st = num(fetch, 'ItemOperations:Status');
     if (st === 6 || st === 8) {
-      await this.store.deleteItem(serverId);
+      await this.store.deleteItem({ folderId, serverId });
       throw notFound('Nachricht nicht gefunden');
     }
     if (st !== 1) throw new EasError(`Abruf fehlgeschlagen (Status ${st ?? '–'})`, st);
@@ -659,7 +675,7 @@ export class EasProvider implements MailProvider {
     const { folderId, serverId } = decodeItemId(id);
     const { raw, props } = await this.raw(id);
     const parsed = await parseRaw(raw);
-    const cached = await this.store.item(serverId);
+    const cached = await this.store.item({ folderId, serverId });
     const summary: MessageSummaryDTO = cached
       ? toSummary(cached)
       : {
@@ -714,7 +730,7 @@ export class EasProvider implements MailProvider {
       const commands = serverIds.map((sid) => el('AirSync:Change', el('AirSync:ServerId', sid), el('AirSync:ApplicationData', data)));
       const r = await this.syncFolder(folderId, { commands, maxRounds: 1 });
       this.checkResponses(r.responses, 'Markieren');
-      for (const sid of serverIds) await this.store.updateFlags(sid, flags);
+      for (const serverId of serverIds) await this.store.updateFlags({ folderId, serverId }, flags);
     }
   }
 
@@ -722,29 +738,27 @@ export class EasProvider implements MailProvider {
     this.searchCache.clear();
     await this.ensureFolders();
     await this.folderOrThrow(targetMailboxId);
-    const moves: { folderId: string; serverId: string }[] = [];
-    for (const [folderId, sids] of groupByFolder(ids)) {
-      if (folderId === targetMailboxId) continue;
-      for (const serverId of sids) moves.push({ folderId, serverId });
-    }
-    if (!moves.length) return;
-    const res = await this.client.command(
-      'MoveItems',
-      el(
-        'Move:MoveItems',
-        moves.map((m) => el('Move:Move', el('Move:SrcMsgId', m.serverId), el('Move:SrcFldId', m.folderId), el('Move:DstFldId', targetMailboxId))),
-      ),
-    );
     let failed = 0;
-    for (const r of children(res ?? undefined, 'Move:Response')) {
-      const src = text(r, 'Move:SrcMsgId')!;
-      const st = num(r, 'Move:Status');
-      if (st === 3) {
-        const dst = text(r, 'Move:DstMsgId') || src;
-        await this.store.moveItem(src, targetMailboxId, dst);
-      } else {
-        failed++;
-        this.log.warn({ src, status: st }, 'ActiveSync: Verschieben fehlgeschlagen');
+    // Je Quellordner eine Anfrage: Die Antwort nennt nur die alte ID, nicht den Ordner
+    for (const [folderId, serverIds] of groupByFolder(ids)) {
+      if (folderId === targetMailboxId) continue;
+      const res = await this.client.command(
+        'MoveItems',
+        el(
+          'Move:MoveItems',
+          serverIds.map((sid) => el('Move:Move', el('Move:SrcMsgId', sid), el('Move:SrcFldId', folderId), el('Move:DstFldId', targetMailboxId))),
+        ),
+      );
+      for (const r of children(res ?? undefined, 'Move:Response')) {
+        const src = text(r, 'Move:SrcMsgId')!;
+        const st = num(r, 'Move:Status');
+        if (st === 3) {
+          const dst = text(r, 'Move:DstMsgId') || src;
+          await this.store.moveItem({ folderId, serverId: src }, { folderId: targetMailboxId, serverId: dst });
+        } else {
+          failed++;
+          this.log.warn({ src, folderId, status: st }, 'ActiveSync: Verschieben fehlgeschlagen');
+        }
       }
     }
     if (failed) throw new EasError(`${failed} Nachricht(en) konnten nicht verschoben werden`);
@@ -759,7 +773,7 @@ export class EasProvider implements MailProvider {
       const commands = serverIds.map((sid) => el('AirSync:Delete', el('AirSync:ServerId', sid)));
       const r = await this.syncFolder(folderId, { commands, maxRounds: 1, deletesAsMoves: !hard });
       this.checkResponses(r.responses, 'Löschen');
-      for (const sid of serverIds) await this.store.deleteItem(sid);
+      for (const serverId of serverIds) await this.store.deleteItem({ folderId, serverId });
       for (const sid of serverIds) this.raws.delete(encodeItemId(folderId, sid));
     }
   }
@@ -781,7 +795,7 @@ export class EasProvider implements MailProvider {
           mime,
           el('ComposeMail:Source', longId !== null ? el('ComposeMail:LongId', longId) : [el('ComposeMail:FolderId', folderId), el('ComposeMail:ItemId', serverId)]),
         );
-        await this.store.updateFlags(serverId, { answered: true });
+        await this.store.updateFlags({ folderId, serverId }, { answered: true });
         sent = true;
       } catch (e) {
         if (e instanceof EasError && e.httpStatus === 401) throw e;
@@ -805,8 +819,7 @@ export class EasProvider implements MailProvider {
   }
 
   async markMdnSent(id: string): Promise<void> {
-    const { serverId } = decodeItemId(id);
-    await this.store.updateFlags(serverId, { mdnSent: true });
+    await this.store.updateFlags(decodeItemId(id), { mdnSent: true });
   }
 
   private async compose(cmd: 'SendMail' | 'SmartReply', mime: Buffer, source: WNode | null, saveInSent = true) {

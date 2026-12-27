@@ -278,7 +278,8 @@ model EasItem {
 
   account Account @relation(fields: [accountId], references: [id], onDelete: Cascade, onUpdate: NoAction)
 
-  @@id([accountId, serverId])
+  /// Server-IDs sind nicht bei jedem Server über Ordner hinweg eindeutig
+  @@id([accountId, folderId, serverId])
   @@index([accountId, folderId, date(sort: Desc)], map: "idx_eas_items_folder")
   @@map("eas_items")
 }
