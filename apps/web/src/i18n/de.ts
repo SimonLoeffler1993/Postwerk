@@ -823,6 +823,7 @@ const de = {
     tryAll: 'Alle Postfächer durchsuchen',
     tryTrash: 'Auch in Papierkorb und Spam suchen',
     withTrash: 'inkl. Papierkorb und Spam',
+    capped: 'Es gibt mehr als {{max}} Treffer. Grenze die Suche ein, z. B. mit „seit:“ oder „von:“.',
     incomplete: 'Nicht alles konnte durchsucht werden – möglicherweise fehlen Treffer.',
   },
 };

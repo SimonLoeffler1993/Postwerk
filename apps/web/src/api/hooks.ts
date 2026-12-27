@@ -40,6 +40,7 @@ import type {
   SetupStatusDTO,
   SnippetDTO,
   UnifiedMessageListDTO,
+  UnifiedPageDTO,
   UserPrefs,
 } from '@postwerk/shared';
 import { ALL_ACCOUNTS, DEFAULT_MESSAGE_SORT, UNIFIED_INBOX, UNIFIED_MAX, type MessageSort } from '@postwerk/shared';
@@ -157,19 +158,18 @@ export function useUnifiedInbox(enabled: boolean, filter: ListFilter = 'all', q 
   return useInfiniteQuery({
     queryKey: [...keys.messages(ALL_ACCOUNTS, UNIFIED_INBOX, filter, q, sort), srcs.join('|')],
     enabled: enabled && !pending && srcs.length > 0,
-    initialPageParam: 0,
+    // Position je Postfach; leer = von vorne
+    initialPageParam: [] as number[],
     queryFn: async ({ client, pageParam, signal }) => {
-      const params = new URLSearchParams({ offset: String(pageParam), limit: String(PAGE_SIZE) });
+      const params = new URLSearchParams({ limit: String(PAGE_SIZE) });
       for (const s of srcs) params.append('src', s);
+      for (const p of pageParam) params.append('pos', String(p));
       listParams(params, filter, q, sort);
-      const list = withoutRemoved(await api.get<UnifiedMessageListDTO>(`/api/messages/unified?${params}`, { signal }));
+      const list = withoutRemoved(await api.get<UnifiedPageDTO>(`/api/messages/unified?${params}`, { signal }));
       syncOpenedFlags(client, list.items);
       return list;
     },
-    getNextPageParam: (last) => {
-      const next = last.offset + last.items.length;
-      return last.hasMore && next + PAGE_SIZE <= UNIFIED_MAX ? next : undefined;
-    },
+    getNextPageParam: (last) => last.next ?? undefined,
     staleTime: 15_000,
     retry: 1,
   });

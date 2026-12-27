@@ -375,6 +375,12 @@ export interface UnifiedMessageListDTO extends MessageListDTO {
   incompleteAccounts?: string[];
 }
 
+/** Seite von „Alle Posteingänge“ */
+export interface UnifiedPageDTO extends UnifiedMessageListDTO {
+  /** Positionen der nächsten Seite, je Postfach in der Reihenfolge der Anfrage; null = Ende */
+  next: number[] | null;
+}
+
 /* ------------------------------- Suche ------------------------------- */
 
 /** Längste erlaubte Sucheingabe */
@@ -491,7 +497,7 @@ export function searchDayStart(day: string, days = 0): Date {
 /** Routen-Segmente der gemeinsamen Ansicht: /mail/all/inbox/:key */
 export const ALL_ACCOUNTS = 'all';
 export const UNIFIED_INBOX = 'inbox';
-/** Höchstens so weit blättert die gemeinsame Ansicht */
+/** Höchstens so viele Treffer der ordnerübergreifenden Suche lassen sich durchblättern */
 export const UNIFIED_MAX = 1000;
 
 export interface UploadDTO {

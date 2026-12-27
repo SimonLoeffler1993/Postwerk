@@ -825,6 +825,7 @@ const en: Dict = {
     tryAll: 'Search all mailboxes',
     tryTrash: 'Also search trash and spam',
     withTrash: 'incl. trash and spam',
+    capped: 'There are more than {{max}} results. Narrow the search, e.g. with “since:” or “from:”.',
     incomplete: 'Not everything could be searched – some results may be missing.',
   },
 };

@@ -18,7 +18,7 @@ import {
   Folder,
   SearchX,
 } from 'lucide-react';
-import { MESSAGE_SORT_FIELDS, type AccountDTO, type MessageSortField, type MessageSummaryDTO } from '@postwerk/shared';
+import { MESSAGE_SORT_FIELDS, UNIFIED_MAX, type AccountDTO, type MessageSortField, type MessageSummaryDTO, type UnifiedMessageListDTO } from '@postwerk/shared';
 import { useAccounts, useMailboxes, useMailboxMap, useMessages, useSearch, useUnifiedInbox } from '../api/hooks';
 import { msgKey, openMessageWindow, useMailActions, useMailRoute } from '../lib/mail';
 import { useIsMobile } from '../lib/useIsMobile';
@@ -140,7 +140,14 @@ export function MessageList() {
   const all = useUnifiedInbox(unified && !wide, filter, search, sort);
   const found = useSearch(wide, scope === 'all' ? null : accountId, search, searchTrash, filter, sort);
   const q = (wide ? found : unified ? all : single) as typeof single;
-  const failed = (wide ? found : all).data?.pages[0]?.failed ?? [];
+  const pages = q.data?.pages ?? [];
+  // Ein Postfach kann auch erst beim Nachladen ausfallen – oben sähe man das nicht, daher auch am Listenende
+  const failedIn = (list: typeof pages) => (wide || unified ? [...new Set((list as Partial<UnifiedMessageListDTO>[]).flatMap((p) => p.failed ?? []))] : []);
+  const failed = failedIn(pages.slice(0, 1));
+  const failedLater = failedIn(pages.slice(1));
+  const syncError = unified || wide ? undefined : pages[0]?.syncError;
+  /** Suche: mehr Treffer als sich durchblättern lassen */
+  const capped = wide && !q.hasNextPage && (pages[0]?.total ?? 0) > UNIFIED_MAX;
   const incomplete = !!search && !!q.data?.pages[0]?.incomplete;
   const folders = useMailboxMap(wide ? (scope === 'all' ? (accounts?.map((a) => a.id) ?? []) : accountId ? [accountId] : []) : []);
   const actions = useMailActions();
@@ -178,13 +185,13 @@ export function MessageList() {
     if (!el) return;
     const io = new IntersectionObserver(
       (entries) => {
-        if (entries[0].isIntersecting && q.hasNextPage && !q.isFetchingNextPage) void q.fetchNextPage();
+        if (entries[0].isIntersecting && q.hasNextPage && !q.isFetchingNextPage && !q.isFetchNextPageError) void q.fetchNextPage();
       },
       { root: scroller.current, rootMargin: '400px' },
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [q.hasNextPage, q.isFetchingNextPage, q.fetchNextPage, q]);
+  }, [q.hasNextPage, q.isFetchingNextPage, q.isFetchNextPageError, q.fetchNextPage, q]);
 
   // Fokussierte Nachricht sichtbar halten
   useEffect(() => {
@@ -379,7 +386,12 @@ export function MessageList() {
             <div className="alert info">{t('search.incomplete')}</div>
           </div>
         )}
-        {q.error && (
+        {syncError && !q.error && (
+          <div style={{ padding: '8px 12px 0' }}>
+            <div className="alert">{syncError}</div>
+          </div>
+        )}
+        {q.error && !q.isFetchNextPageError && (
           <div style={{ padding: 12 }}>
             <div className="alert">
               <span style={{ flex: 1 }}>{(q.error as Error).message}</span>
@@ -389,7 +401,7 @@ export function MessageList() {
             </div>
           </div>
         )}
-        {!q.isLoading && !q.error && items.length === 0 && (
+        {!q.isLoading && !q.error && !q.hasNextPage && items.length === 0 && (
           <div className="center-fill">
             {search ? <SearchX size={40} strokeWidth={1.2} /> : <Inbox size={40} strokeWidth={1.2} />}
             {search ? t('list.emptySearch', { q: search }) : t('list.empty')}
@@ -432,6 +444,25 @@ export function MessageList() {
         {q.isFetchingNextPage && (
           <div className="list-footer">
             <Spinner />
+          </div>
+        )}
+        {(q.isFetchNextPageError || failedLater.length > 0) && !q.isFetchingNextPage && (
+          <div style={{ padding: 12 }}>
+            <div className="alert">
+              <span style={{ flex: 1 }}>
+                {q.isFetchNextPageError
+                  ? (q.error as Error).message
+                  : t('nav.unifiedFailed', { names: failedLater.map((id) => accountById.get(id)?.name ?? id).join(', ') })}
+              </span>
+              <button className="btn small" onClick={() => void (q.isFetchNextPageError ? q.fetchNextPage() : q.refetch())}>
+                {t('common.retry')}
+              </button>
+            </div>
+          </div>
+        )}
+        {capped && (
+          <div style={{ padding: 12 }}>
+            <div className="alert info">{t('search.capped', { max: UNIFIED_MAX })}</div>
           </div>
         )}
       </div>

@@ -32,7 +32,7 @@ import { cloudLinksHtml, cloudPlaceholderHtml, insertCloudBlock } from '../servi
 import { config } from '../config.js';
 import { addressedIdentity, buildMdn, inlineDataImages, wrapHtml } from '../mail/mime.js';
 import { analyzeHeaders } from '../mail/header-analysis.js';
-import { mergeLists } from '../mail/unified.js';
+import { mergeLists, mergePage } from '../mail/unified.js';
 
 const SAFE_INLINE = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', 'application/pdf', 'text/plain']);
 
@@ -123,28 +123,39 @@ export default async function mailRoutes(
     );
   });
 
-  /** „Alle Posteingänge“: src = accountId:mailboxId (mehrfach). Account-IDs enthalten kein ':'. */
+  /**
+   * „Alle Posteingänge“: src = accountId:mailboxId (mehrfach). Account-IDs enthalten kein ':'.
+   * pos = Position je src in gleicher Reihenfolge (aus `next` der vorigen Seite), ohne Angabe von vorne.
+   */
   const unifiedQuery = listQuery.omit({ mailbox: true }).extend({
     limit: z.coerce.number().int().min(1).max(100).default(50),
     src: z
       .union([z.string(), z.array(z.string())])
       .transform((v) => (Array.isArray(v) ? v : [v]))
       .pipe(z.array(z.string().regex(/^[^:]+:.+$/)).min(1).max(50)),
+    pos: z
+      .union([z.string(), z.array(z.string())])
+      .transform((v) => (Array.isArray(v) ? v : [v]))
+      .pipe(z.array(z.string().regex(/^\d{1,9}$/).transform(Number)).max(50))
+      .optional(),
   });
 
   app.get('/api/messages/unified', async (req) => {
     const user = requireUser(req);
     const q = parse(unifiedQuery, req.query);
-    if (q.offset + q.limit > UNIFIED_MAX) throw badRequest(`Die gemeinsame Ansicht reicht höchstens ${UNIFIED_MAX} Nachrichten zurück`);
+    // Vor der Umstellung auf pos geladene Oberfläche: Seite 1 wäre die falsche Antwort
+    if (q.offset > 0) throw badRequest('Postwerk wurde aktualisiert – bitte die Seite neu laden');
+    const positions = q.pos ?? q.src.map(() => 0);
+    if (positions.length !== q.src.length) throw badRequest('pos und src müssen gleich viele Werte haben');
     const sources = q.src.map((s) => {
       const i = s.indexOf(':');
       return { accountId: s.slice(0, i), mailboxId: s.slice(i + 1) };
     });
     const results = await Promise.allSettled(
-      sources.map(async ({ accountId, mailboxId }) =>
+      sources.map(async ({ accountId, mailboxId }, i) =>
         (await ctx.manager.get(user.id, accountId)).listMessages(mailboxId, {
-          offset: 0,
-          limit: q.offset + q.limit,
+          offset: positions[i],
+          limit: q.limit,
           search: q.q || undefined,
           unreadOnly: q.unread === '1',
           flaggedOnly: q.flagged === '1',
@@ -155,16 +166,16 @@ export default async function mailRoutes(
     results.forEach((r, i) => {
       if (r.status === 'rejected' && !(r.reason instanceof HttpError)) req.log.warn({ err: r.reason, accountId: sources[i].accountId }, 'gemeinsame Liste: Postfach nicht erreichbar');
     });
-    return mergeLists(
+    return mergePage(
       sources.map((s, i) => ({ accountId: s.accountId, result: results[i] })),
-      q.offset,
+      positions,
       q.limit,
       { field: q.sort, dir: q.dir },
     );
   });
 
   /** Ordnerübergreifende Suche: in den Postfächern `account` (mehrfach), ohne Angabe in allen zugänglichen */
-  const searchQuery = unifiedQuery.omit({ src: true }).extend({
+  const searchQuery = unifiedQuery.omit({ src: true, pos: true }).extend({
     q: z.string().trim().min(1).max(SEARCH_MAX_LENGTH),
     account: z
       .union([z.string(), z.array(z.string())])
